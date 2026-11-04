@@ -1,0 +1,18 @@
+{
+  "name": "smile-and-wave",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Chrome extension that listens to video calls and re-voices what the other side says in calm, polite language, in real time.",
+  "type": "module",
+  "scripts": {
+    "vendor": "node scripts/build-vendor.mjs",
+    "icons": "node scripts/make-icons.mjs",
+    "test": "node --test \"test/unit/*.test.mjs\"",
+    "test:e2e": "node test/e2e/run-e2e.mjs"
+  },
+  "devDependencies": {
+    "@anthropic-ai/sdk": "1.4.0",
+    "esbuild": "0.28.2",
+    "ws": "8.22.1"
+  }
+}

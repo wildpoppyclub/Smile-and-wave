@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Smile &amp; Wave settings</title>
+    <link rel="stylesheet" href="../ui/base.css" />
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <div class="page">
+      <aside class="nav">
+        <div class="brand">
+          <img src="../icons/icon48.png" alt="" width="36" height="36" />
+          <div>
+            <strong>Smile &amp; Wave</strong>
+            <span>Settings</span>
+          </div>
+        </div>
+        <nav aria-label="Sections">
+          <a href="#setup">Setup</a>
+          <a href="#try">Try it</a>
+          <a href="#rewrite">Rewriting</a>
+          <a href="#voice">Voice</a>
+          <a href="#listening">Listening</a>
+          <a href="#display">Captions &amp; video</a>
+          <a href="#privacy">Privacy</a>
+          <a href="#advanced">Advanced</a>
+        </nav>
+      </aside>
+
+      <main class="content">
+        <header class="hero">
+          <h1>Calm calls, whatever they say.</h1>
+          <p>
+            Smile &amp; Wave listens to the other side of your video call, rewrites each thing they say into calm, polite
+            language with Claude, and speaks it to you in a gentle voice, a second or so later. Requests, deadlines,
+            numbers and consequences are kept. Insults, swearing and sarcasm are not.
+          </p>
+          <ol class="how">
+            <li><span>1</span><p>Join your call in Chrome: Meet, Zoom, Teams, Webex or any web app.</p></li>
+            <li><span>2</span><p>Click the Smile &amp; Wave icon and press <b>Start on this tab</b>.</p></li>
+            <li><span>3</span><p>Put on headphones. You hear the polite version; the real call stays faintly underneath.</p></li>
+          </ol>
+        </header>
+
+        <section id="setup" class="card section">
+          <div class="section-head">
+            <h2>Setup</h2>
+            <p>Keys stay on this computer (Chrome's local extension storage) and are only sent to the service they belong to.</p>
+          </div>
+
+          <div class="key-row">
+            <div class="key-label">
+              <label for="deepgramApiKey">Deepgram API key <span class="req">required</span></label>
+              <p>Live speech-to-text for the call audio. <a href="https://console.deepgram.com/" target="_blank" rel="noopener">Get a key</a></p>
+            </div>
+            <div class="key-input">
+              <input type="password" id="deepgramApiKey" data-setting="deepgramApiKey" autocomplete="off" spellcheck="false" placeholder="Paste your Deepgram key" />
+              <button class="btn btn-secondary btn-small reveal-key" data-for="deepgramApiKey" type="button">Show</button>
+              <button class="btn btn-secondary btn-small" id="testDeepgram" type="button">Test</button>
+            </div>
+            <p class="key-status" id="deepgramStatus"></p>
+          </div>
+
+          <div class="key-row">
+            <div class="key-label">
+              <label for="anthropicApiKey">Claude API key <span class="req">recommended</span></label>
+              <p>Rewrites what they say. Without it, a basic built-in filter only strips swearing and insults. <a href="https://platform.claude.com/" target="_blank" rel="noopener">Get a key</a></p>
+            </div>
+            <div class="key-input">
+              <input type="password" id="anthropicApiKey" data-setting="anthropicApiKey" autocomplete="off" spellcheck="false" placeholder="sk-ant-…" />
+              <button class="btn btn-secondary btn-small reveal-key" data-for="anthropicApiKey" type="button">Show</button>
+              <button class="btn btn-secondary btn-small" id="testClaude" type="button">Test</button>
+            </div>
+            <p class="key-status" id="claudeStatus"></p>
+          </div>
+
+          <div class="key-row">
+            <div class="key-label">
+              <label for="elevenlabsApiKey">ElevenLabs API key <span class="opt">optional</span></label>
+              <p>Only needed for ElevenLabs voices. <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noopener">Get a key</a></p>
+            </div>
+            <div class="key-input">
+              <input type="password" id="elevenlabsApiKey" data-setting="elevenlabsApiKey" autocomplete="off" spellcheck="false" placeholder="Paste your ElevenLabs key" />
+              <button class="btn btn-secondary btn-small reveal-key" data-for="elevenlabsApiKey" type="button">Show</button>
+              <button class="btn btn-secondary btn-small" id="testEleven" type="button">Test</button>
+            </div>
+            <p class="key-status" id="elevenStatus"></p>
+          </div>
+        </section>
+
+        <section id="try" class="card section">
+          <div class="section-head">
+            <h2>Try it</h2>
+            <p>Type something a difficult client might say, or speak into your microphone, and hear what Smile &amp; Wave would play you.</p>
+          </div>
+          <div class="try-grid">
+            <div class="try-input">
+              <label for="tryText" class="small-label">They said</label>
+              <textarea id="tryText" rows="4">Are you guys completely incompetent? I told you three times the invoice was wrong. Fix it by Friday or I'm calling my lawyer.</textarea>
+              <div class="try-actions">
+                <button class="btn btn-primary" id="tryBtn" type="button">Rewrite and play</button>
+                <button class="btn btn-secondary" id="micBtn" type="button">Test with my microphone</button>
+              </div>
+              <p class="hint">The microphone test uses your Deepgram and Claude keys just like a call. Use headphones.</p>
+            </div>
+            <div class="try-output" aria-live="polite">
+              <span class="small-label">You hear</span>
+              <div id="tryResult" class="result empty">The polite version appears here.</div>
+              <div id="tryMeta" class="result-meta"></div>
+              <div id="micLog" class="mic-log" hidden></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="rewrite" class="card section">
+          <div class="section-head">
+            <h2>Rewriting</h2>
+            <p>How Claude reshapes what you hear.</p>
+          </div>
+
+          <fieldset class="field">
+            <legend>Model</legend>
+            <div class="choice-grid" id="modelChoices"></div>
+            <p class="hint">Every model keeps the substance. Opus 5.5 is the most capable at reading sarcasm and subtext; Haiku 5.5 answers fastest, so you wait least. Use "Try it" above to compare the delay.</p>
+          </fieldset>
+
+          <div class="field">
+            <span class="field-label">Tone</span>
+            <div class="segmented" data-setting="softening" role="radiogroup" aria-label="Tone">
+              <button role="radio" data-value="light" type="button">Light</button>
+              <button role="radio" data-value="polite" type="button">Polite</button>
+              <button role="radio" data-value="gracious" type="button">Gracious</button>
+            </div>
+            <p class="hint" id="softeningNote"></p>
+          </div>
+
+          <fieldset class="field">
+            <legend>Phrasing</legend>
+            <div class="choice-grid two" id="perspectiveChoices"></div>
+          </fieldset>
+
+          <div class="field two-col">
+            <div>
+              <label class="field-label" for="outputLanguage">Language you hear</label>
+              <select id="outputLanguage" data-setting="outputLanguage"></select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="customInstructions">Extra instructions <span class="opt">optional</span></label>
+            <textarea id="customInstructions" data-setting="customInstructions" rows="3" placeholder="e.g. Keep product names exactly as said: Atlas, Nimbus. Our client Dana tends to say 'ASAP'; keep the urgency."></textarea>
+          </div>
+        </section>
+
+        <section id="voice" class="card section">
+          <div class="section-head">
+            <h2>Voice</h2>
+            <p>How the polite version is played to you.</p>
+          </div>
+
+          <label class="switch-row">
+            <span>
+              <strong>Speak the polite version</strong>
+              <small>Off = captions only.</small>
+            </span>
+            <input type="checkbox" class="switch" data-setting="speak" />
+          </label>
+
+          <div class="field two-col">
+            <div>
+              <label class="field-label" for="ttsProvider">Voice service</label>
+              <select id="ttsProvider" data-setting="ttsProvider"></select>
+              <p class="hint" id="ttsProviderNote"></p>
+            </div>
+            <div>
+              <div data-provider="browser">
+                <label class="field-label" for="browserVoice">Voice</label>
+                <select id="browserVoice" data-setting="browserVoice"></select>
+              </div>
+              <div data-provider="deepgram">
+                <label class="field-label" for="deepgramVoice">Voice</label>
+                <select id="deepgramVoice" data-setting="deepgramVoice"></select>
+              </div>
+              <div data-provider="elevenlabs">
+                <label class="field-label" for="elevenlabsVoiceId">Voice</label>
+                <div class="inline">
+                  <select id="elevenVoiceSelect" aria-label="Your ElevenLabs voices"><option value="">Load your voices →</option></select>
+                  <button class="btn btn-secondary btn-small" id="loadEleven" type="button">Load</button>
+                </div>
+                <input type="text" id="elevenlabsVoiceId" data-setting="elevenlabsVoiceId" placeholder="or paste a voice ID" spellcheck="false" />
+                <label class="field-label sub" for="elevenlabsModel">ElevenLabs model</label>
+                <select id="elevenlabsModel" data-setting="elevenlabsModel"></select>
+              </div>
+            </div>
+          </div>
+
+          <div class="field two-col">
+            <div>
+              <label class="field-label" for="speechRate">Speaking speed <output data-for="speechRate"></output></label>
+              <input type="range" id="speechRate" data-setting="speechRate" min="0.8" max="1.4" step="0.05" />
+            </div>
+            <div>
+              <label class="field-label" for="maxBacklogSec">Catch up after <output data-for="maxBacklogSec"></output></label>
+              <input type="range" id="maxBacklogSec" data-setting="maxBacklogSec" min="6" max="30" step="1" />
+              <p class="hint">If someone rants faster than it can be spoken, older lines are shown but not voiced.</p>
+            </div>
+          </div>
+
+          <label class="switch-row">
+            <span>
+              <strong>A different voice for each speaker</strong>
+              <small>Helps when several people are on the other side.</small>
+            </span>
+            <input type="checkbox" class="switch" data-setting="voicePerSpeaker" />
+          </label>
+
+          <div class="field">
+            <label class="field-label" for="originalVolume">Real call audio underneath <output data-for="originalVolume"></output></label>
+            <input type="range" id="originalVolume" data-setting="originalVolume" data-scale="100" min="0" max="100" step="5" />
+            <p class="hint">0% replaces their voice completely. A little keeps you aware of who is talking and of anything that isn't speech.</p>
+          </div>
+
+          <button class="btn btn-secondary btn-small" id="previewVoice" type="button">Preview voice</button>
+        </section>
+
+        <section id="listening" class="card section">
+          <div class="section-head">
+            <h2>Listening</h2>
+            <p>Live transcription of the call (Deepgram Nova-3).</p>
+          </div>
+          <div class="field two-col">
+            <div>
+              <label class="field-label" for="sttLanguage">Language spoken on the call</label>
+              <select id="sttLanguage" data-setting="sttLanguage"></select>
+            </div>
+            <div>
+              <label class="field-label" for="endpointingMs">Pause before a line is sent <output data-for="endpointingMs"></output></label>
+              <input type="range" id="endpointingMs" data-setting="endpointingMs" min="150" max="900" step="50" />
+              <p class="hint">Shorter is snappier. Longer cuts people off less.</p>
+            </div>
+          </div>
+          <label class="switch-row">
+            <span>
+              <strong>Tell speakers apart</strong>
+              <small>Labels lines "Speaker 1", "Speaker 2"… (speaker diarization).</small>
+            </span>
+            <input type="checkbox" class="switch" data-setting="diarize" />
+          </label>
+        </section>
+
+        <section id="display" class="card section">
+          <div class="section-head">
+            <h2>Captions &amp; video</h2>
+            <p>The floating panel on the call page. Drag it by its top bar.</p>
+          </div>
+          <label class="switch-row">
+            <span><strong>Show polite captions</strong><small>Turn off to keep only the status bar.</small></span>
+            <input type="checkbox" class="switch" data-setting="showCaptions" />
+          </label>
+          <div class="field two-col">
+            <div>
+              <label class="field-label" for="captionSize">Caption size <output data-for="captionSize"></output></label>
+              <input type="range" id="captionSize" data-setting="captionSize" min="12" max="32" step="1" />
+            </div>
+            <div>
+              <label class="field-label" for="captionCount">Lines kept on screen <output data-for="captionCount"></output></label>
+              <input type="range" id="captionCount" data-setting="captionCount" min="1" max="6" step="1" />
+            </div>
+          </div>
+          <label class="switch-row">
+            <span><strong>Mood meter</strong><small>Shows how heated the conversation is, even when the words are softened.</small></span>
+            <input type="checkbox" class="switch" data-setting="showMood" />
+          </label>
+          <label class="switch-row">
+            <span><strong>Let me check the original wording</strong><small>Adds an "Original" link to each caption. Hidden until you click it.</small></span>
+            <input type="checkbox" class="switch" data-setting="allowReveal" />
+          </label>
+          <div class="field two-col">
+            <div>
+              <label class="field-label" for="softenVideo">Soften faces on video</label>
+              <select id="softenVideo" data-setting="softenVideo">
+                <option value="off">Off</option>
+                <option value="heated">When things get heated</option>
+                <option value="always">Always</option>
+              </select>
+              <p class="hint">Blurs and desaturates the video tiles on the page so an angry face is less in yours. Applies to every video on the page, including your own.</p>
+            </div>
+          </div>
+        </section>
+
+        <section id="privacy" class="card section">
+          <div class="section-head">
+            <h2>Privacy</h2>
+          </div>
+          <ul class="facts">
+            <li>Call audio is streamed to Deepgram for transcription while Smile &amp; Wave is running, and each transcribed line is sent to Claude to be rewritten. Nothing goes anywhere else.</li>
+            <li>Nothing is recorded to disk. The transcript below lives in Chrome's session memory and is wiped when the browser closes.</li>
+            <li>Laws on transcribing calls vary. Some places need everyone on the call to agree. Check what applies to you.</li>
+          </ul>
+          <label class="switch-row">
+            <span><strong>Keep a transcript of the current call</strong><small>Lets you export what was said vs. what you heard, e.g. for a manager.</small></span>
+            <input type="checkbox" class="switch" data-setting="keepTranscript" />
+          </label>
+          <div class="inline">
+            <button class="btn btn-secondary btn-small" id="exportTranscript" type="button">Export last transcript</button>
+            <button class="btn btn-danger btn-small" id="clearTranscript" type="button">Clear transcript</button>
+          </div>
+        </section>
+
+        <section id="advanced" class="card section">
+          <details>
+            <summary><h2>Advanced</h2></summary>
+            <p class="hint">Point a service at a company gateway or proxy. Leave empty for the defaults. A custom address must allow requests from browser extensions (CORS).</p>
+            <div class="field">
+              <label class="field-label" for="anthropicBaseUrl">Claude API base URL</label>
+              <input type="url" id="anthropicBaseUrl" data-setting="anthropicBaseUrl" placeholder="https://api.anthropic.com" spellcheck="false" />
+            </div>
+            <div class="field">
+              <label class="field-label" for="deepgramBaseUrl">Deepgram base URL</label>
+              <input type="url" id="deepgramBaseUrl" data-setting="deepgramBaseUrl" placeholder="https://api.deepgram.com" spellcheck="false" />
+            </div>
+            <div class="field">
+              <label class="field-label" for="elevenlabsBaseUrl">ElevenLabs base URL</label>
+              <input type="url" id="elevenlabsBaseUrl" data-setting="elevenlabsBaseUrl" placeholder="https://api.elevenlabs.io" spellcheck="false" />
+            </div>
+            <div class="field">
+              <label class="field-label" for="sttModel">Deepgram model</label>
+              <input type="text" id="sttModel" data-setting="sttModel" placeholder="nova-3" spellcheck="false" />
+            </div>
+            <button class="btn btn-secondary btn-small" id="shortcuts" type="button">Change the keyboard shortcut</button>
+          </details>
+        </section>
+
+        <footer class="page-foot">
+          <span id="version"></span>
+          <span>Changes save automatically.</span>
+        </footer>
+      </main>
+    </div>
+    <div id="toast" class="toast" role="status" hidden>Saved</div>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

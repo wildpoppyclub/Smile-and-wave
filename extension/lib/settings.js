@@ -1,0 +1,128 @@
+// Settings live in chrome.storage.local under one key. This module has no
+// chrome.* calls at import time so it can be used from the offscreen document
+// (which only receives settings by message) and from Node unit tests.
+
+export const SETTINGS_KEY = 'settings';
+
+export const DEFAULT_SETTINGS = Object.freeze({
+  // API keys (stored locally on this device only, never synced).
+  anthropicApiKey: '',
+  deepgramApiKey: '',
+  elevenlabsApiKey: '',
+
+  // Rewrite (Claude)
+  model: 'claude-opus-5-5',
+  softening: 'polite', // light | polite | gracious
+  perspective: 'first', // first | third
+  outputLanguage: 'same',
+  customInstructions: '',
+
+  // Listening (Deepgram speech-to-text)
+  sttModel: 'nova-3',
+  sttLanguage: 'en',
+  diarize: true,
+  endpointingMs: 300,
+
+  // Voice (text-to-speech)
+  speak: true,
+  ttsProvider: 'browser', // browser | deepgram | elevenlabs
+  browserVoice: '',
+  deepgramVoice: 'aura-2-thalia-en',
+  elevenlabsVoiceId: '',
+  elevenlabsModel: 'eleven_flash_v2_5',
+  voicePerSpeaker: true,
+  speechRate: 1.05,
+  maxBacklogSec: 12,
+
+  // Mix
+  originalVolume: 0.1, // 0..1, how loud the real call audio stays underneath
+
+  // Overlay
+  showCaptions: true,
+  captionSize: 18,
+  captionCount: 3,
+  showMood: true,
+  allowReveal: true,
+
+  // Video
+  softenVideo: 'off', // off | heated | always
+
+  // Transcript
+  keepTranscript: true,
+
+  // Advanced: alternative endpoints (e.g. a company gateway). Empty = default.
+  anthropicBaseUrl: '',
+  deepgramBaseUrl: '',
+  elevenlabsBaseUrl: '',
+});
+
+const NUMBER_RANGES = {
+  endpointingMs: [100, 2000],
+  speechRate: [0.5, 2],
+  maxBacklogSec: [4, 60],
+  originalVolume: [0, 1],
+  captionSize: [12, 40],
+  captionCount: [1, 6],
+};
+
+/** Merge stored values over the defaults, dropping unknown keys and fixing types. */
+export function normalizeSettings(stored) {
+  const out = { ...DEFAULT_SETTINGS };
+  if (!stored || typeof stored !== 'object') return out;
+  for (const [key, def] of Object.entries(DEFAULT_SETTINGS)) {
+    if (!(key in stored)) continue;
+    const v = stored[key];
+    if (typeof def === 'number') {
+      const n = Number(v);
+      if (!Number.isFinite(n)) continue;
+      const range = NUMBER_RANGES[key];
+      out[key] = range ? Math.min(range[1], Math.max(range[0], n)) : n;
+    } else if (typeof def === 'boolean') {
+      out[key] = Boolean(v);
+    } else if (typeof def === 'string') {
+      out[key] = typeof v === 'string' ? v : String(v ?? '');
+    }
+  }
+  for (const k of ['anthropicApiKey', 'deepgramApiKey', 'elevenlabsApiKey']) out[k] = out[k].trim();
+  return out;
+}
+
+/** Which keys are needed for the current configuration but missing. */
+export function missingKeys(settings) {
+  const missing = [];
+  if (!settings.deepgramApiKey) missing.push('deepgram');
+  if (!settings.anthropicApiKey) missing.push('anthropic');
+  if (settings.speak && settings.ttsProvider === 'elevenlabs' && !settings.elevenlabsApiKey) missing.push('elevenlabs');
+  return missing;
+}
+
+/** The subset of settings the in-page overlay needs (never includes keys). */
+export function overlayPrefs(settings) {
+  return {
+    showCaptions: settings.showCaptions,
+    captionSize: settings.captionSize,
+    captionCount: settings.captionCount,
+    showMood: settings.showMood,
+    allowReveal: settings.allowReveal,
+    softenVideo: settings.softenVideo,
+  };
+}
+
+export async function loadSettings() {
+  const { [SETTINGS_KEY]: stored } = await chrome.storage.local.get(SETTINGS_KEY);
+  return normalizeSettings(stored);
+}
+
+export async function saveSettings(patch) {
+  const current = await loadSettings();
+  const next = normalizeSettings({ ...current, ...patch });
+  await chrome.storage.local.set({ [SETTINGS_KEY]: next });
+  return next;
+}
+
+/** Keys that only affect playback/overlay and can be applied without reconnecting. */
+export const LIVE_KEYS = new Set([
+  'speak', 'ttsProvider', 'browserVoice', 'deepgramVoice', 'elevenlabsVoiceId', 'elevenlabsModel',
+  'voicePerSpeaker', 'speechRate', 'maxBacklogSec', 'originalVolume',
+  'showCaptions', 'captionSize', 'captionCount', 'showMood', 'allowReveal', 'softenVideo', 'keepTranscript',
+]);

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Weekly sync · Mock Meet</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #202124; font: 14px/1.4 system-ui, sans-serif; color: #e8eaed; }
+  .stage { position: absolute; inset: 16px 16px 88px; display: grid; grid-template-columns: 2.2fr 1fr; gap: 12px; }
+  .tile { position: relative; border-radius: 14px; overflow: hidden; background: #3c4043; }
+  .tile video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .name { position: absolute; left: 14px; bottom: 12px; font-weight: 600; text-shadow: 0 1px 3px rgba(0,0,0,.6); }
+  .side { display: grid; grid-template-rows: 1fr 1fr; gap: 12px; }
+  .bar { position: absolute; left: 0; right: 0; bottom: 0; height: 80px; display: flex; align-items: center; justify-content: center; gap: 12px; }
+  .bar span { width: 46px; height: 46px; border-radius: 50%; background: #3c4043; display: grid; place-items: center; font-size: 18px; }
+  .bar span.end { width: 64px; border-radius: 24px; background: #ea4335; }
+  .clock { position: absolute; left: 20px; bottom: 28px; color: #bdc1c6; }
+</style>
+</head>
+<body>
+  <div class="stage">
+    <div class="tile"><video id="v1" autoplay muted playsinline></video><div class="name">Dana Whitfield (Client)</div></div>
+    <div class="side">
+      <div class="tile"><video id="v2" autoplay muted playsinline></video><div class="name">Marco (Client)</div></div>
+      <div class="tile"><video id="v3" autoplay muted playsinline></video><div class="name">You</div></div>
+    </div>
+  </div>
+  <div class="clock">10:32 · Weekly sync</div>
+  <div class="bar"><span>🎙</span><span>📷</span><span>🖐</span><span class="end">✆</span></div>
+  <audio id="call" src="/fixtures/speech.wav" autoplay loop></audio>
+<script>
+  // Fake participant video: soft gradient + initials, drawn to a canvas stream.
+  function tile(id, initials, hue, speaking) {
+    const c = document.createElement('canvas');
+    c.width = 640; c.height = 400;
+    const g = c.getContext('2d');
+    const v = document.getElementById(id);
+    v.srcObject = c.captureStream(15);
+    let t = 0;
+    function draw() {
+      t += 1;
+      const grad = g.createLinearGradient(0, 0, 640, 400);
+      grad.addColorStop(0, `hsl(${hue}, 35%, 32%)`);
+      grad.addColorStop(1, `hsl(${hue + 40}, 30%, 18%)`);
+      g.fillStyle = grad; g.fillRect(0, 0, 640, 400);
+      const pulse = speaking() ? 10 + 6 * Math.sin(t / 3) : 0;
+      g.beginPath(); g.arc(320, 190, 70 + pulse, 0, Math.PI * 2);
+      g.fillStyle = `hsla(${hue}, 70%, 70%, ${speaking() ? 0.35 : 0})`; g.fill();
+      g.beginPath(); g.arc(320, 190, 70, 0, Math.PI * 2);
+      g.fillStyle = `hsl(${hue}, 45%, 55%)`; g.fill();
+      g.fillStyle = '#fff'; g.font = '600 52px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText(initials, 320, 192);
+      requestAnimationFrame(draw);
+    }
+    draw();
+  }
+  const audio = document.getElementById('call');
+  const talking = () => { const x = audio.currentTime % 8; return x > 0.2 && x < 4.6; };
+  tile('v1', 'DW', 200, talking);
+  tile('v2', 'M', 20, () => { const x = audio.currentTime % 8; return x > 2.4 && x < 2.9; });
+  tile('v3', 'You', 140, () => false);
+  audio.play().catch(() => {});
+</script>
+</body>
+</html>

@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { cannedReply, messageEvents, sse, utteranceFrom } from '../mocks/anthropic-mock.mjs';
+import { MockDoc } from '../mocks/gdocs-model.mjs';
 
 const require = createRequire(import.meta.url);
 const { WebSocketServer } = require('ws');
@@ -100,8 +101,35 @@ function readBody(req) {
   });
 }
 
+function notesFor(body) {
+  const transcript = (body.messages?.[0]?.content || '').match(/<transcript>\n([\s\S]*?)\n<\/transcript>/)?.[1] || '';
+  const count = transcript.split('\n').filter((l) => /^\[\d\d:\d\d\]/.test(l)).length;
+  return `Summary
+The client says the invoice is still wrong after three reminders and wants it fixed by Friday (${count} lines so far).
+
+Decisions
+• None yet
+
+Action items
+• Fix the invoice (Friday)
+
+Open questions
+• None yet
+
+Mood
+Frustrated; mentioned involving a lawyer.`;
+}
+
 export async function startMockServer({ cert, key, fixturesDir, port = 0 }) {
-  const log = { anthropic: [], models: 0, speak: [], eleven: [], listen: [], projects: [], pages: 0 };
+  const log = { anthropic: [], notes: [], models: 0, speak: [], eleven: [], listen: [], projects: [], pages: 0, auth: [], docsCalls: [] };
+  // Fake Google: one token per sign-in, mapped to whichever email the test chose next.
+  const google = { nextEmail: 'ty@example.com', tokens: new Map(), docs: new Map(), redirectUri: null };
+  const bearer = (req) => (req.headers.authorization || '').replace(/^Bearer /, '');
+  const googleUser = (req) => google.tokens.get(bearer(req)) || null;
+  const json = (res, status, body) => {
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(body));
+  };
 
   async function route(req, res) {
     const host = (req.headers.host || '').split(':')[0];
@@ -134,6 +162,14 @@ export async function startMockServer({ cert, key, fixturesDir, port = 0 }) {
       }
       if (url.pathname === '/v1/messages' && req.method === 'POST') {
         const body = JSON.parse(await readBody(req));
+        if (/You keep the shared notes/.test(body.system?.[0]?.text || '')) {
+          log.notes.push({ headers: req.headers, body });
+          return json(res, 200, {
+            id: 'msg_notes', type: 'message', role: 'assistant', model: body.model,
+            content: [{ type: 'text', text: notesFor(body) }],
+            stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 500, output_tokens: 80 },
+          });
+        }
         const utterance = utteranceFrom(body);
         log.anthropic.push({ url: req.url, headers: req.headers, body, utterance });
         return sse(res, messageEvents({ model: body.model, text: cannedReply(utterance), thinking: true }), { delayMs: 8 });
@@ -166,6 +202,89 @@ export async function startMockServer({ cert, key, fixturesDir, port = 0 }) {
         log.eleven.push({ voice: m[1], query: Object.fromEntries(url.searchParams), body, key: req.headers['xi-api-key'] });
         return streamPcm(res, tonePcm(0.3));
       }
+    }
+
+    // --- Google sign-in (implicit OAuth) ------------------------------------
+    if (host === 'accounts.google.com' && url.pathname === '/o/oauth2/v2/auth') {
+      const q = url.searchParams;
+      log.auth.push(Object.fromEntries(q));
+      const redirect = q.get('redirect_uri');
+      const okScopes = ['https://www.googleapis.com/auth/documents', 'https://www.googleapis.com/auth/drive.file'].every((sc) => (q.get('scope') || '').split(' ').includes(sc));
+      if (!q.get('client_id') || q.get('response_type') !== 'token' || !okScopes || !/^https:\/\/[a-p]{32}\.chromiumapp\.org\/$/.test(redirect || '')) {
+        res.writeHead(400, { 'content-type': 'text/plain' });
+        return res.end('bad auth request');
+      }
+      google.redirectUri = redirect;
+      const token = `ya29.mock-${google.tokens.size + 1}`;
+      google.tokens.set(token, google.nextEmail);
+      const frag = new URLSearchParams({ access_token: token, token_type: 'Bearer', expires_in: '3599', scope: q.get('scope'), state: q.get('state') || '' });
+      res.writeHead(302, { location: `${redirect}#${frag}` });
+      return res.end();
+    }
+    if (host === 'oauth2.googleapis.com' && url.pathname === '/revoke') {
+      google.tokens.delete(new URLSearchParams(await readBody(req)).get('token'));
+      return json(res, 200, {});
+    }
+    if (host === 'www.googleapis.com' && url.pathname === '/oauth2/v3/userinfo') {
+      const email = googleUser(req);
+      return email ? json(res, 200, { email, name: email.split('@')[0] }) : json(res, 401, { error: 'invalid_token' });
+    }
+
+    // --- Google Docs ---------------------------------------------------------
+    if (host === 'docs.googleapis.com') {
+      const email = googleUser(req);
+      if (!email) return json(res, 401, { error: { code: 401, message: 'Request had invalid authentication credentials.' } });
+      if (url.pathname === '/v1/documents' && req.method === 'POST') {
+        const body = JSON.parse(await readBody(req));
+        const doc = new MockDoc(body.title, email);
+        google.docs.set(doc.documentId, doc);
+        log.docsCalls.push({ op: 'create', email, id: doc.documentId });
+        return json(res, 200, { documentId: doc.documentId, title: doc.title, revisionId: `rev${doc.revision}` });
+      }
+      const m = url.pathname.match(/^\/v1\/documents\/([^/:]+)(:batchUpdate)?$/);
+      const doc = m && google.docs.get(decodeURIComponent(m[1]));
+      if (!doc) return json(res, 404, { error: { code: 404, message: 'Requested entity was not found.' } });
+      const allowed = doc.permissions.some((p) => p.emailAddress === email && ['owner', 'writer'].includes(p.role));
+      if (!allowed) return json(res, 403, { error: { code: 403, message: 'The caller does not have permission' } });
+      if (m[2] && req.method === 'POST') {
+        const body = JSON.parse(await readBody(req));
+        log.docsCalls.push({ op: 'batchUpdate', email, id: doc.documentId, n: body.requests.length, writeControl: body.writeControl || null });
+        try {
+          doc.apply(body.requests);
+        } catch (e) {
+          return json(res, 400, { error: { code: 400, message: String(e.message) } });
+        }
+        return json(res, 200, { documentId: doc.documentId, replies: [], writeControl: { requiredRevisionId: `rev${doc.revision}` } });
+      }
+      log.docsCalls.push({ op: 'get', email, id: doc.documentId, fields: url.searchParams.get('fields') });
+      return json(res, 200, doc.toJSON());
+    }
+
+    // --- Google Drive sharing -----------------------------------------------
+    if (host === 'www.googleapis.com' && url.pathname.startsWith('/drive/v3/files/')) {
+      const email = googleUser(req);
+      if (!email) return json(res, 401, { error: { code: 401, message: 'Invalid Credentials' } });
+      const m = url.pathname.match(/^\/drive\/v3\/files\/([^/]+)\/permissions(?:\/([^/]+))?$/);
+      const doc = m && google.docs.get(decodeURIComponent(m[1]));
+      if (!doc || doc.owner !== email) return json(res, 404, { error: { code: 404, message: 'File not found.' } });
+      if (req.method === 'POST') {
+        const body = JSON.parse(await readBody(req));
+        const p = { id: `perm-${doc.permissions.length + 1}`, type: body.type, role: body.role, emailAddress: body.emailAddress, notified: url.searchParams.get('sendNotificationEmail') === 'true', message: url.searchParams.get('emailMessage') || '' };
+        doc.permissions.push(p);
+        return json(res, 200, p);
+      }
+      if (req.method === 'DELETE' && m[2]) {
+        doc.permissions = doc.permissions.filter((p) => p.id !== decodeURIComponent(m[2]));
+        res.writeHead(204);
+        return res.end();
+      }
+      return json(res, 200, { permissions: doc.permissions });
+    }
+    if (host === 'docs.google.com') {
+      const m = url.pathname.match(/^\/document\/d\/([^/]+)/);
+      const doc = m && google.docs.get(m[1]);
+      res.writeHead(doc ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' });
+      return res.end(`<!doctype html><title>${doc ? doc.title : 'Not found'} - Google Docs</title><pre>${doc ? doc.text.replace(/</g, '&lt;') : ''}</pre>`);
     }
 
     res.writeHead(404, { 'content-type': 'text/plain' });
@@ -225,6 +344,7 @@ export async function startMockServer({ cert, key, fixturesDir, port = 0 }) {
   return {
     port: server.address().port,
     log,
+    google,
     close: () => new Promise((r) => {
       for (const c of wss.clients) c.terminate();
       server.close(() => r());

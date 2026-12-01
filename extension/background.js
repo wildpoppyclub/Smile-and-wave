@@ -2,6 +2,8 @@
 // popup, the offscreen document (where the audio pipeline runs) and the
 // caption overlay in the call tab.
 
+import { docIdFromLink, docUrl, GoogleDocsClient, ROLES } from './lib/gdocs.js';
+import { getAccessToken, googleStatus, redirectUrl, signIn, signOut } from './lib/google-auth.js';
 import { loadSettings, missingKeys, normalizeSettings, overlayPrefs, saveSettings, SETTINGS_KEY } from './lib/settings.js';
 import { formatTranscript, transcriptFilename } from './lib/transcript.js';
 
@@ -14,22 +16,26 @@ const MAX_TRANSCRIPT = 2000;
 let session = null;
 let transcript = [];
 let lastMeta = null;
+let lastDoc = null; // most recent live doc, kept after the call for sharing/opening
+let lastNotes = ''; // latest AI notes text, for the .odt export
 let stateReady = null;
 let persistTimer = null;
 let cachedSettings = null;
 
 function loadState() {
-  stateReady ??= chrome.storage.session.get(['session', 'transcript', 'lastMeta']).then((r) => {
+  stateReady ??= chrome.storage.session.get(['session', 'transcript', 'lastMeta', 'lastDoc', 'lastNotes']).then((r) => {
     session = r.session || null;
     transcript = r.transcript || [];
     lastMeta = r.lastMeta || null;
+    lastDoc = r.lastDoc || null;
+    lastNotes = r.lastNotes || '';
   });
   return stateReady;
 }
 
 function persist(immediate = false) {
   clearTimeout(persistTimer);
-  const write = () => chrome.storage.session.set({ session, transcript, lastMeta });
+  const write = () => chrome.storage.session.set({ session, transcript, lastMeta, lastDoc, lastNotes });
   if (immediate) return write();
   persistTimer = setTimeout(write, 400);
   return Promise.resolve();
@@ -187,13 +193,18 @@ async function startSession(tabId, streamId, pageHost = '') {
     title: tab?.title || '',
     basicMode: !s.anthropicApiKey,
     lastCaption: null,
+    doc: null,
   };
   transcript = [];
+  lastNotes = '';
   lastMeta = { host: session.host, startedAt: session.startedAt };
   await persist(true);
   await injectOverlay(tabId, s);
   updateBadge();
   broadcast({ type: 'saw:state', session });
+  if (s.liveNotesAuto && s.googleClientId && (await googleStatus()).connected) {
+    startDoc().catch((e) => reportDocError(e));
+  }
   return { ok: true, session };
 }
 
@@ -220,7 +231,15 @@ async function stopSession(reason = 'user', message = '') {
 
 async function onPipelineEvent(event) {
   await loadState();
-  if (!session) return;
+  if (!session) {
+    // The final notes pass runs while the session is already winding down.
+    if (event.kind === 'notes') {
+      lastNotes = event.text || '';
+      await persist(true);
+      broadcast({ type: 'saw:event', event: { kind: 'notes', at: event.at, doc: null } });
+    }
+    return;
+  }
   const s = await settings();
   switch (event.kind) {
     case 'status':
@@ -263,6 +282,22 @@ async function onPipelineEvent(event) {
     case 'notice':
       broadcast({ type: 'saw:event', event });
       break;
+    case 'doc': {
+      if (event.state === 'stopped') {
+        if (session.doc?.documentId === event.documentId) session.doc = null;
+      } else if (session.doc?.documentId === event.documentId) {
+        session.doc = { ...session.doc, state: event.state, lines: event.lines, notes: event.notes, message: event.message || '', lastSyncAt: event.lastSyncAt || session.doc.lastSyncAt || null };
+      }
+      persist();
+      broadcast({ type: 'saw:event', event: { ...event, doc: session.doc } });
+      break;
+    }
+    case 'notes':
+      lastNotes = event.text || '';
+      if (session.doc) session.doc.notesAt = event.at;
+      persist();
+      broadcast({ type: 'saw:event', event: { kind: 'notes', at: event.at, doc: session.doc } });
+      break;
     case 'fatal':
       notifyTab(session.tabId, { type: 'saw:event', event: { kind: 'notice', level: 'error', message: event.message } });
       await stopSession('error', event.message);
@@ -274,6 +309,110 @@ async function onPipelineEvent(event) {
       break;
   }
   notifyTab(session.tabId, { type: 'saw:event', event });
+}
+
+// ---------------------------------------------------------------------------
+// Live notes (shared Google Doc)
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function docsClient(s) {
+  return new GoogleDocsClient({ getToken: ({ force } = {}) => getAccessToken({ clientId: s.googleClientId, force }) });
+}
+
+function reportDocError(e) {
+  const message = `Live notes: ${e?.message || e}`;
+  broadcast({ type: 'saw:event', event: { kind: 'notice', level: 'error', message } });
+  if (session) notifyTab(session.tabId, { type: 'saw:event', event: { kind: 'notice', level: 'error', message } });
+}
+
+async function attachDoc(doc, { keepNotes }) {
+  const resp = await toOffscreen('live-doc-start', { ...doc, keepNotes }, { retries: 2 });
+  if (!resp?.ok) throw new Error(resp?.error || 'Could not start the live doc.');
+  session.doc = { ...doc, state: 'ready', lines: 0, notes: keepNotes, message: '', lastSyncAt: null, notesAt: null };
+  lastDoc = { documentId: doc.documentId, url: doc.url, title: doc.title, role: doc.role };
+  await persist(true);
+  const event = { kind: 'doc', state: 'ready', ...session.doc };
+  broadcast({ type: 'saw:event', event: { ...event, doc: session.doc } });
+  notifyTab(session.tabId, { type: 'saw:event', event });
+  return session.doc;
+}
+
+async function startDoc() {
+  await loadState();
+  if (!session) throw new Error('Start Smile & Wave on the call tab first.');
+  if (session.doc) return session.doc;
+  const s = await settings();
+  if (!s.googleClientId) throw new Error('Add your Google OAuth client ID in Settings ▸ Live notes first.');
+  const started = new Date(session.startedAt);
+  const when = `${started.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })} ${pad2(started.getHours())}:${pad2(started.getMinutes())}`;
+  const title = `Call notes · ${session.host || 'call'} · ${when}`;
+  const { email } = await googleStatus();
+  const subtitle = `Written live by Smile & Wave${email ? ` for ${email}` : ''}. Started ${started.toLocaleString()}.`;
+  const { documentId } = await docsClient(s).createCallDoc({ title, subtitle });
+  return attachDoc({ documentId, url: docUrl(documentId), title, role: 'owner' }, { keepNotes: s.liveNotesSummary });
+}
+
+async function joinDoc(link, keepNotes) {
+  await loadState();
+  if (!session) throw new Error('Start Smile & Wave on the call tab first.');
+  const id = docIdFromLink(link);
+  if (!id) throw new Error("That doesn't look like a Google Docs link.");
+  const s = await settings();
+  if (!s.googleClientId) throw new Error('Add your Google OAuth client ID in Settings ▸ Live notes first.');
+  if (session.doc) await stopDoc();
+  let title;
+  try {
+    title = await docsClient(s).getTitle(id);
+  } catch (e) {
+    if (e?.status === 403 || e?.status === 404) throw new Error('You do not have edit access to that doc. Ask its owner to share it with your Google account.');
+    throw e;
+  }
+  return attachDoc({ documentId: id, url: docUrl(id), title, role: 'contributor' }, { keepNotes: Boolean(keepNotes) });
+}
+
+async function stopDoc() {
+  await loadState();
+  try {
+    await toOffscreen('live-doc-stop', {}, { retries: 0 });
+  } catch {
+    /* engine already gone */
+  }
+  if (session) {
+    session.doc = null;
+    await persist(true);
+    broadcast({ type: 'saw:event', event: { kind: 'doc', state: 'stopped', doc: null } });
+    notifyTab(session.tabId, { type: 'saw:event', event: { kind: 'doc', state: 'stopped' } });
+  }
+}
+
+function currentDoc() {
+  return session?.doc || lastDoc;
+}
+
+async function shareDoc({ email, role, notify }) {
+  const doc = currentDoc();
+  if (!doc) throw new Error('There is no live doc to share yet.');
+  const address = String(email || '').trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) throw new Error('Enter a valid email address.');
+  const s = await settings();
+  const who = s.myName || (await googleStatus()).email || 'A colleague';
+  try {
+    const permission = await docsClient(s).share(doc.documentId, {
+      email: address,
+      role: ROLES[role] ? role : 'writer',
+      notify: notify !== false,
+      message: `${who} shared the live notes for this call with you (Smile & Wave).`,
+    });
+    return { ok: true, permission };
+  } catch (e) {
+    if (e?.status === 403 || e?.status === 404) {
+      throw new Error('Smile & Wave can only share docs it created. Use the Share button in Google Docs for this one.');
+    }
+    throw e;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -312,11 +451,15 @@ async function getState() {
     updateBadge();
   }
   const s = await settings();
+  const google = await googleStatus();
   return {
     ok: true,
     session,
     missing: missingKeys(s),
     transcriptCount: transcript.length,
+    lastDoc,
+    hasNotes: Boolean(lastNotes),
+    google: { ...google, configured: Boolean(s.googleClientId) },
     quick: {
       speak: s.speak,
       originalVolume: s.originalVolume,
@@ -380,13 +523,80 @@ async function handle(msg, sender) {
     case 'open-options':
       await chrome.runtime.openOptionsPage();
       return { ok: true };
+
+    // Google + live notes
+    case 'google-status': {
+      const s = await settings();
+      return { ok: true, ...(await googleStatus()), configured: Boolean(s.googleClientId), redirectUrl: redirectUrl() };
+    }
+    case 'google-connect': {
+      const s = await settings();
+      await signIn({ clientId: s.googleClientId, interactive: true });
+      return { ok: true, ...(await googleStatus()) };
+    }
+    case 'google-disconnect':
+      await signOut();
+      return { ok: true };
+    case 'google-token': {
+      const s = await settings();
+      try {
+        return { ok: true, accessToken: await getAccessToken({ clientId: s.googleClientId, force: Boolean(msg.force) }) };
+      } catch (e) {
+        return { ok: false, error: e.message };
+      }
+    }
+    case 'doc-start':
+      return { ok: true, doc: await startDoc() };
+    case 'doc-join':
+      return { ok: true, doc: await joinDoc(msg.link, msg.keepNotes) };
+    case 'doc-stop':
+      await stopDoc();
+      return { ok: true };
+    case 'doc-share':
+      return shareDoc(msg);
+    case 'doc-shares': {
+      const doc = currentDoc();
+      if (!doc) return { ok: true, shares: [] };
+      return { ok: true, shares: await docsClient(await settings()).listShares(doc.documentId) };
+    }
+    case 'doc-unshare': {
+      const doc = currentDoc();
+      if (!doc) return { ok: false, error: 'No doc.' };
+      await docsClient(await settings()).unshare(doc.documentId, String(msg.permissionId));
+      return { ok: true };
+    }
+    case 'open-doc': {
+      const doc = currentDoc();
+      if (!doc) return { ok: false, error: 'No doc yet.' };
+      await chrome.tabs.create({ url: doc.url });
+      return { ok: true };
+    }
+    case 'export-data': {
+      await loadState();
+      const s = await settings();
+      return { ok: true, entries: transcript, notes: lastNotes, meta: lastMeta || {}, includeOriginals: s.liveNotesOriginals };
+    }
     default:
       return { ok: false, error: `Unknown message ${msg.type}` };
   }
 }
 
+// Messages a content script (the overlay inside a web page) may send. Anything
+// else, such as Google tokens or transcripts, is only for extension pages.
+const CONTENT_SCRIPT_MESSAGES = new Set([
+  'overlay-hello', 'overlay-get-pos', 'save-overlay-pos', 'set-caption-size', 'pause', 'resume', 'stop', 'open-doc',
+]);
+
+function fromExtensionPage(sender) {
+  return sender.id === chrome.runtime.id && typeof sender.url === 'string' && sender.url.startsWith(chrome.runtime.getURL(''));
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.target !== 'background') return undefined;
+  if (!fromExtensionPage(sender) && !CONTENT_SCRIPT_MESSAGES.has(msg.type)) {
+    sendResponse({ ok: false, error: 'Not allowed from a web page.' });
+    return undefined;
+  }
   handle(msg, sender).then(sendResponse, (e) => sendResponse({ ok: false, error: e?.message || String(e) }));
   return true;
 });

@@ -24,6 +24,7 @@
           <a href="#voice">Voice</a>
           <a href="#listening">Listening</a>
           <a href="#display">Captions &amp; video</a>
+          <a href="#notes">Live notes</a>
           <a href="#privacy">Privacy</a>
           <a href="#advanced">Advanced</a>
         </nav>
@@ -290,6 +291,71 @@
           </div>
         </section>
 
+        <section id="notes" class="card section">
+          <div class="section-head">
+            <h2>Live notes</h2>
+            <p>Write the call into a shared Google Doc as it happens. Everyone you share it with can edit it live in Google Docs, and an AI notes block at the top (summary, decisions, action items, open questions) keeps itself up to date.</p>
+          </div>
+
+          <div class="google-row">
+            <div>
+              <strong id="googleState">Google account not connected</strong>
+              <p class="hint" id="googleHint">Add a Google OAuth client ID below, then connect.</p>
+            </div>
+            <div class="inline">
+              <button class="btn btn-primary btn-small" id="googleConnect" type="button">Connect Google</button>
+              <button class="btn btn-secondary btn-small" id="googleDisconnect" type="button" hidden>Disconnect</button>
+            </div>
+          </div>
+
+          <details id="googleSetup" class="setup-steps">
+            <summary>One-time Google setup (about 5 minutes, once per team)</summary>
+            <ol>
+              <li>Open the <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">Google Cloud console</a> and create a project (any name).</li>
+              <li>Enable the <a href="https://console.cloud.google.com/apis/library/docs.googleapis.com" target="_blank" rel="noopener">Google Docs API</a> and the <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener">Google Drive API</a>.</li>
+              <li>Under <b>Google Auth Platform ▸ Branding / Audience</b>, set up the consent screen. On Google Workspace choose <b>Internal</b>; otherwise <b>External</b> and add your team as test users.</li>
+              <li>Under <b>Clients</b>, create an OAuth client of type <b>Web application</b> and add this <b>Authorized redirect URI</b>:
+                <div class="copy-row"><code id="redirectUrl">…</code><button class="btn btn-secondary btn-small" id="copyRedirect" type="button">Copy</button></div>
+              </li>
+              <li>Paste the client ID below. Colleagues can reuse the same client ID: the redirect URI is the same for everyone who installs this copy of Smile &amp; Wave.</li>
+            </ol>
+          </details>
+
+          <div class="field">
+            <label class="field-label" for="googleClientId">Google OAuth client ID</label>
+            <input type="text" id="googleClientId" data-setting="googleClientId" placeholder="1234567890-abc123.apps.googleusercontent.com" spellcheck="false" autocomplete="off" />
+          </div>
+
+          <div class="field two-col">
+            <div>
+              <label class="field-label" for="myName">Your name in the notes</label>
+              <input type="text" id="myName" data-setting="myName" placeholder="e.g. Ty" maxlength="40" />
+              <p class="hint">Labels your own lines, and your side when you add to a colleague's doc.</p>
+            </div>
+          </div>
+
+          <label class="switch-row">
+            <span><strong>Start a live doc every time I press Start</strong><small>Otherwise start one from the popup when you need it.</small></span>
+            <input type="checkbox" class="switch" data-setting="liveNotesAuto" />
+          </label>
+          <label class="switch-row">
+            <span><strong>Keep the AI notes up to date</strong><small>Claude rewrites the notes block every few lines. Uses your Claude key and model.</small></span>
+            <input type="checkbox" class="switch" data-setting="liveNotesSummary" />
+          </label>
+          <label class="switch-row">
+            <span><strong>Include the original wording</strong><small>Adds what was really said under each polite line, in the doc and the .odt export. Off keeps the doc safe to share with the client.</small></span>
+            <input type="checkbox" class="switch" data-setting="liveNotesOriginals" />
+          </label>
+          <label class="switch-row">
+            <span><strong>Add my own voice</strong><small>Transcribes your microphone too, so the notes have both sides. Your words are written as said, never rewritten or played back.</small></span>
+            <input type="checkbox" class="switch" data-setting="liveNotesMic" />
+          </label>
+          <div class="inline">
+            <button class="btn btn-secondary btn-small" id="allowMic" type="button">Allow microphone</button>
+            <span class="hint" id="micState"></span>
+          </div>
+        </section>
+
         <section id="privacy" class="card section">
           <div class="section-head">
             <h2>Privacy</h2>
@@ -297,6 +363,7 @@
           <ul class="facts">
             <li>Call audio is streamed to Deepgram for transcription while Smile &amp; Wave is running, and each transcribed line is sent to Claude to be rewritten. Nothing goes anywhere else.</li>
             <li>Nothing is recorded to disk. The transcript below lives in Chrome's session memory and is wiped when the browser closes.</li>
+            <li>With live notes on, the transcript and AI notes are written to a Google Doc in your Google Drive, shared only with the people you choose. Smile &amp; Wave's Google access token stays in memory and is never stored.</li>
             <li>Laws on transcribing calls vary. Some places need everyone on the call to agree. Check what applies to you.</li>
           </ul>
           <label class="switch-row">

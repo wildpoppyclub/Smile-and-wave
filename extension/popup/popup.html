@@ -54,6 +54,49 @@
         <p id="otherTab" class="hint" hidden></p>
       </div>
 
+      <section id="notesCard" class="card notes">
+        <div class="notes-head">
+          <svg class="doc-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M14 3v5h5M9 13h6M9 17h4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <strong>Live notes</strong>
+          <span id="docState" class="pill">Off</span>
+        </div>
+        <p id="notesIntro" class="hint">Writes the call into a shared Google Doc that everyone can edit while you talk, with AI notes kept up to date at the top.</p>
+        <button id="notesSetup" class="btn btn-secondary btn-small" hidden>Set up in Settings</button>
+        <button id="googleConnect" class="btn btn-secondary btn-small" hidden>Connect Google</button>
+        <div id="notesIdle" class="row" hidden>
+          <button id="docStart" class="btn btn-secondary">Start live doc</button>
+          <button id="docJoinToggle" class="btn btn-secondary">Join a doc…</button>
+        </div>
+        <div id="joinBox" class="stack" hidden>
+          <input type="url" id="joinLink" placeholder="Paste a Google Docs link" spellcheck="false" />
+          <label class="check"><input type="checkbox" id="joinNotes" /> Also keep its AI notes updated</label>
+          <button id="docJoin" class="btn btn-primary btn-small">Join and add my side</button>
+        </div>
+        <div id="notesActive" class="stack" hidden>
+          <a id="docLink" class="doc-link" href="#" target="_blank" rel="noopener"></a>
+          <p id="docMeta" class="hint"></p>
+          <div class="row three">
+            <button id="docOpen" class="btn btn-secondary btn-small">Open</button>
+            <button id="docShareToggle" class="btn btn-secondary btn-small">Share</button>
+            <button id="docStop" class="btn btn-secondary btn-small">Stop</button>
+          </div>
+        </div>
+        <div id="shareBox" class="stack share" hidden>
+          <div class="share-row">
+            <input type="email" id="shareEmail" placeholder="name@company.com" />
+            <select id="shareRole" aria-label="Access">
+              <option value="writer">Can edit</option>
+              <option value="commenter">Can comment</option>
+              <option value="reader">Can view</option>
+            </select>
+          </div>
+          <label class="check"><input type="checkbox" id="shareNotify" checked /> Email them the link</label>
+          <button id="shareBtn" class="btn btn-primary btn-small">Share</button>
+          <p id="shareMsg" class="hint" hidden></p>
+          <ul id="shareList" class="share-list"></ul>
+        </div>
+      </section>
+
       <section class="card quick">
         <div class="field">
           <span class="label">Tone</span>
@@ -77,7 +120,10 @@
       </section>
 
       <footer class="foot">
-        <button id="exportBtn" class="link" hidden>Export transcript</button>
+        <span class="exports">
+          <button id="exportBtn" class="link" title="Plain-text transcript: what you heard and what was said" hidden>Export .txt</button>
+          <button id="odtBtn" class="link" title="AI notes and transcript as an OpenDocument file for LibreOffice or Word" hidden>.odt</button>
+        </span>
         <span class="hint">Shortcut <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></span>
       </footer>
       <p class="tip">Wear headphones so the other side never hears the polite voice.</p>

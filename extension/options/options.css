@@ -185,3 +185,13 @@ details[open] { display: grid; gap: 14px; }
   .key-row { grid-template-columns: 1fr; }
   .key-status { grid-column: 1; }
 }
+
+.google-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 14px; border-radius: 11px; background: var(--surface-2); border: 1px solid var(--line); }
+.google-row strong { font-size: 14px; }
+.google-row.ok { background: var(--accent-soft); border-color: transparent; }
+.setup-steps { border: 1px solid var(--line); border-radius: 11px; padding: 10px 14px; }
+.setup-steps summary { font-weight: 650; font-size: 13.5px; }
+.setup-steps ol { margin: 10px 0 2px; padding-left: 20px; display: grid; gap: 8px; color: var(--muted); font-size: 13px; }
+.setup-steps b { color: var(--text); }
+.copy-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.copy-row code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; font-size: 12.5px; padding: 7px 9px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); color: var(--text); }

@@ -439,6 +439,57 @@ async function exportTranscript() {
 }
 
 // ---------------------------------------------------------------------------
+// Live notes: Google connection and microphone permission
+
+async function renderGoogle() {
+  const r = await chrome.runtime.sendMessage({ target: 'background', type: 'google-status' }).catch(() => null);
+  if (!r) return;
+  $('redirectUrl').textContent = r.redirectUrl;
+  const row = document.querySelector('.google-row');
+  row.classList.toggle('ok', r.connected);
+  $('googleState').textContent = r.connected ? `Connected as ${r.email || 'your Google account'}` : 'Google account not connected';
+  $('googleHint').textContent = r.connected
+    ? 'Start a live doc from the popup during a call, or turn on automatic docs below.'
+    : r.configured
+      ? 'Connect the Google account whose Drive should hold the call docs.'
+      : 'Do the one-time setup below, paste the client ID, then connect.';
+  $('googleConnect').hidden = r.connected;
+  $('googleDisconnect').hidden = !r.connected;
+  $('googleConnect').disabled = !r.configured;
+  if (!r.configured) $('googleSetup').open = true;
+}
+
+async function connectGoogle() {
+  await flushSave();
+  $('googleConnect').disabled = true;
+  $('googleHint').textContent = 'Waiting for Google…';
+  const r = await chrome.runtime.sendMessage({ target: 'background', type: 'google-connect' }).catch((e) => ({ ok: false, error: e.message }));
+  if (!r?.ok) toast(r?.error || 'Google sign-in failed');
+  await renderGoogle();
+}
+
+async function renderMic() {
+  try {
+    const p = await navigator.permissions.query({ name: 'microphone' });
+    $('micState').textContent = p.state === 'granted' ? '✓ Microphone allowed' : p.state === 'denied' ? 'Microphone blocked in Chrome site settings' : 'Not allowed yet';
+    $('allowMic').hidden = p.state === 'granted';
+  } catch {
+    $('micState').textContent = '';
+  }
+}
+
+async function allowMic() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    for (const t of stream.getTracks()) t.stop();
+  } catch (e) {
+    $('micState').textContent = e.name === 'NotAllowedError' ? 'Microphone access was blocked.' : e.message;
+    return;
+  }
+  await renderMic();
+}
+
+// ---------------------------------------------------------------------------
 
 async function init() {
   settings = await loadSettings();
@@ -478,6 +529,19 @@ async function init() {
   });
   $('shortcuts').addEventListener('click', () => chrome.tabs.create({ url: 'chrome://extensions/shortcuts' }));
   $('version').textContent = `Version ${chrome.runtime.getManifest().version}`;
+  $('googleConnect').addEventListener('click', connectGoogle);
+  $('googleDisconnect').addEventListener('click', async () => {
+    await chrome.runtime.sendMessage({ target: 'background', type: 'google-disconnect' });
+    await renderGoogle();
+  });
+  $('copyRedirect').addEventListener('click', async () => {
+    await navigator.clipboard.writeText($('redirectUrl').textContent).catch(() => {});
+    toast('Copied');
+  });
+  $('allowMic').addEventListener('click', allowMic);
+  $('googleClientId').addEventListener('change', () => setTimeout(renderGoogle, 500));
+  renderGoogle();
+  renderMic();
 
   if (settings.ttsProvider === 'elevenlabs' && settings.elevenlabsApiKey) loadElevenVoices({ quiet: true });
 

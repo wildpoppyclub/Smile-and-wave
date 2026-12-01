@@ -1,10 +1,14 @@
 import { MODELS, TTS_PROVIDERS } from '../lib/constants.js';
+import { ROLES } from '../lib/gdocs.js';
+import { buildOdt, odtFilename } from '../lib/odt.js';
 import { loadSettings, missingKeys, saveSettings } from '../lib/settings.js';
 
 const $ = (id) => document.getElementById(id);
 let tab = null;
 let session = null;
 let settings = null;
+let google = { connected: false, configured: false, email: '' };
+let lastDoc = null;
 
 function send(type, extra = {}) {
   return chrome.runtime.sendMessage({ target: 'background', type, ...extra });
@@ -93,6 +97,8 @@ function render() {
     $('engineLine').textContent = engineLine();
   }
 
+  renderNotes(here);
+
   if (settings) {
     for (const b of $('tone').querySelectorAll('button')) b.setAttribute('aria-checked', String(b.dataset.value === settings.softening));
     $('speak').checked = settings.speak;
@@ -101,12 +107,138 @@ function render() {
   }
 }
 
+function ago(ts) {
+  if (!ts) return '';
+  const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (s < 60) return `${s}s ago`;
+  return `${Math.round(s / 60)} min ago`;
+}
+
+function renderNotes(here) {
+  const doc = here ? session.doc : null;
+  const shown = doc || (!here && lastDoc);
+  const pill = $('docState');
+  const show = (id, on) => {
+    $(id).hidden = !on;
+  };
+
+  show('notesSetup', !google.configured);
+  show('googleConnect', google.configured && !google.connected);
+  show('notesIdle', Boolean(google.configured && google.connected && here && !doc));
+  show('notesActive', Boolean(shown));
+  show('notesIntro', !shown);
+  if (!(google.configured && google.connected && here && !doc)) show('joinBox', false);
+  if (!shown) show('shareBox', false);
+
+  if (!google.configured) $('notesIntro').textContent = 'Write the call into a shared Google Doc that everyone can edit while you talk, with AI notes kept up to date at the top.';
+  else if (!google.connected) $('notesIntro').textContent = 'Connect your Google account to write calls into a shared Google Doc.';
+  else if (!here) $('notesIntro').textContent = `Signed in as ${google.email || 'your Google account'}. Start Smile & Wave on your call, then start a live doc.`;
+  else $('notesIntro').textContent = `Signed in as ${google.email || 'your Google account'}.`;
+
+  pill.className = 'pill';
+  if (doc) {
+    const bad = doc.state === 'error' || doc.state === 'notes-error' || doc.state === 'notes-removed';
+    pill.textContent = bad ? 'Problem' : 'Live';
+    pill.classList.add(bad ? 'warn' : 'live');
+  } else pill.textContent = shown ? 'Ended' : 'Off';
+
+  if (shown) {
+    $('docLink').textContent = shown.title || 'Call notes';
+    $('docLink').href = shown.url;
+    $('docStop').hidden = !doc;
+    $('docShareToggle').hidden = shown.role === 'contributor';
+    if (doc) {
+      const parts = [`${doc.lines || 0} line${doc.lines === 1 ? '' : 's'} written`];
+      if (doc.lastSyncAt) parts.push(`synced ${ago(doc.lastSyncAt)}`);
+      parts.push(doc.notes ? (doc.notesAt ? `AI notes updated ${ago(doc.notesAt)}` : 'AI notes on') : 'AI notes off');
+      $('docMeta').textContent = doc.message && doc.state !== 'synced' ? doc.message : parts.join(' · ');
+    } else {
+      $('docMeta').textContent = 'The call has ended. The doc stays in your Google Drive.';
+    }
+  }
+}
+
 async function refresh() {
   const [state, s] = await Promise.all([send('get-state').catch(() => null), loadSettings()]);
   settings = s;
   session = state?.session || null;
+  google = state?.google || google;
+  lastDoc = state?.lastDoc || null;
   $('exportBtn').hidden = !state?.transcriptCount;
+  $('odtBtn').hidden = !state?.transcriptCount;
   render();
+}
+
+async function act(button, fn) {
+  showError('');
+  button.disabled = true;
+  try {
+    const r = await fn();
+    if (r && r.ok === false) showError(r.error || 'Something went wrong.');
+    return r;
+  } catch (e) {
+    showError(e.message);
+    return null;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function loadShares() {
+  const r = await send('doc-shares').catch(() => null);
+  const list = $('shareList');
+  list.replaceChildren();
+  for (const p of r?.shares || []) {
+    if (p.type !== 'user' && p.type !== 'group') continue;
+    const li = document.createElement('li');
+    const who = document.createElement('span');
+    who.className = 'who';
+    who.textContent = p.emailAddress || p.displayName || p.type;
+    const role = document.createElement('span');
+    role.className = 'role';
+    role.textContent = p.role === 'owner' ? 'Owner' : ROLES[p.role] || p.role;
+    li.append(who, role);
+    if (p.role !== 'owner') {
+      const rm = document.createElement('button');
+      rm.className = 'rm';
+      rm.title = `Stop sharing with ${who.textContent}`;
+      rm.textContent = '×';
+      rm.addEventListener('click', () =>
+        act(rm, async () => {
+          const res = await send('doc-unshare', { permissionId: p.id });
+          if (res?.ok) {
+            $('shareMsg').hidden = false;
+            $('shareMsg').textContent = `Stopped sharing with ${who.textContent}.`;
+          }
+          await loadShares();
+          return res;
+        }),
+      );
+      li.append(rm);
+    }
+    list.append(li);
+  }
+}
+
+async function exportOdt() {
+  const r = await send('export-data');
+  if (!r?.ok) return;
+  const started = r.meta?.startedAt || Date.now();
+  const bytes = buildOdt({
+    title: `Call notes · ${r.meta?.host || 'call'}`,
+    subtitle: `Smile & Wave · ${new Date(started).toLocaleString()}`,
+    notes: r.notes,
+    entries: r.entries,
+    includeOriginals: r.includeOriginals,
+  });
+  const url = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.oasis.opendocument.text' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = odtFilename(r.meta?.host, started);
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
 function start() {
@@ -173,6 +305,59 @@ function wire() {
   });
   $('origVol').addEventListener('change', (e) => update({ originalVolume: Number(e.target.value) / 100 }));
 
+  // Live notes
+  $('odtBtn').addEventListener('click', exportOdt);
+  $('notesSetup').addEventListener('click', () => chrome.tabs.create({ url: chrome.runtime.getURL('options/options.html#notes') }));
+  $('googleConnect').addEventListener('click', () => act($('googleConnect'), async () => {
+    const r = await send('google-connect');
+    await refresh();
+    return r;
+  }));
+  $('docStart').addEventListener('click', () => act($('docStart'), async () => {
+    $('docStart').textContent = 'Creating…';
+    const r = await send('doc-start');
+    $('docStart').textContent = 'Start live doc';
+    await refresh();
+    return r;
+  }));
+  $('docJoinToggle').addEventListener('click', () => {
+    $('joinBox').hidden = !$('joinBox').hidden;
+    if (!$('joinBox').hidden) $('joinLink').focus();
+  });
+  $('docJoin').addEventListener('click', () => act($('docJoin'), async () => {
+    const r = await send('doc-join', { link: $('joinLink').value, keepNotes: $('joinNotes').checked });
+    if (r?.ok) $('joinBox').hidden = true;
+    await refresh();
+    return r;
+  }));
+  $('docOpen').addEventListener('click', () => send('open-doc'));
+  $('docStop').addEventListener('click', () => act($('docStop'), async () => {
+    const r = await send('doc-stop');
+    await refresh();
+    return r;
+  }));
+  $('docShareToggle').addEventListener('click', () => {
+    $('shareBox').hidden = !$('shareBox').hidden;
+    if (!$('shareBox').hidden) {
+      $('shareEmail').focus();
+      loadShares();
+    }
+  });
+  $('shareBtn').addEventListener('click', () => act($('shareBtn'), async () => {
+    const email = $('shareEmail').value.trim();
+    const r = await send('doc-share', { email, role: $('shareRole').value, notify: $('shareNotify').checked });
+    if (r?.ok) {
+      $('shareEmail').value = '';
+      $('shareMsg').hidden = false;
+      $('shareMsg').textContent = `Shared with ${email} (${ROLES[$('shareRole').value]}).`;
+      await loadShares();
+    }
+    return r;
+  }));
+  $('shareEmail').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') $('shareBtn').click();
+  });
+
   chrome.runtime.onMessage.addListener((msg) => {
     if (msg?.target !== 'ui') return undefined;
     if (msg.type === 'saw:state') {
@@ -192,6 +377,9 @@ function wire() {
         $('exportBtn').hidden = false;
       } else if (ev.kind === 'notice' && ev.level === 'error') {
         showError(ev.message);
+      } else if (ev.kind === 'doc' || ev.kind === 'notes') {
+        session.doc = ev.doc ?? session.doc;
+        if (ev.kind === 'doc' && ev.state === 'stopped') session.doc = null;
       }
       render();
     }

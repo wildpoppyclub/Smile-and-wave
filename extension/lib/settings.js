@@ -50,6 +50,14 @@ export const DEFAULT_SETTINGS = Object.freeze({
   // Transcript
   keepTranscript: true,
 
+  // Live notes (shared Google Doc)
+  googleClientId: '', // OAuth client of type "Web application" (see README)
+  liveNotesAuto: false, // create a doc every time you press Start
+  liveNotesSummary: true, // keep the AI notes block up to date (doc owner only)
+  liveNotesOriginals: false, // also write the original wording under each line
+  liveNotesMic: false, // add your own voice from the microphone
+  myName: '', // how your own lines are labelled, e.g. "Ty"
+
   // Advanced: alternative endpoints (e.g. a company gateway). Empty = default.
   anthropicBaseUrl: '',
   deepgramBaseUrl: '',
@@ -83,7 +91,8 @@ export function normalizeSettings(stored) {
       out[key] = typeof v === 'string' ? v : String(v ?? '');
     }
   }
-  for (const k of ['anthropicApiKey', 'deepgramApiKey', 'elevenlabsApiKey']) out[k] = out[k].trim();
+  for (const k of ['anthropicApiKey', 'deepgramApiKey', 'elevenlabsApiKey', 'googleClientId']) out[k] = out[k].trim();
+  out.myName = out.myName.replace(/[\r\n<>]/g, ' ').trim().slice(0, 40);
   return out;
 }
 
@@ -125,4 +134,5 @@ export const LIVE_KEYS = new Set([
   'speak', 'ttsProvider', 'browserVoice', 'deepgramVoice', 'elevenlabsVoiceId', 'elevenlabsModel',
   'voicePerSpeaker', 'speechRate', 'maxBacklogSec', 'originalVolume',
   'showCaptions', 'captionSize', 'captionCount', 'showMood', 'allowReveal', 'softenVideo', 'keepTranscript',
+  'googleClientId', 'liveNotesAuto', 'liveNotesSummary', 'liveNotesOriginals', 'myName',
 ]);

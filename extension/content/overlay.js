@@ -16,6 +16,7 @@
     collapse: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     expand: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>',
+    doc: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><path d="M14 3v5h5M9 13h6M9 17h4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>',
   };
 
   const STYLES = `
@@ -63,6 +64,10 @@
     .btn:hover { background: rgba(255,255,255,.08); color: #fff; }
     .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .btn.stop:hover { background: rgba(248,113,113,.18); color: #fecaca; }
+    .btn.doc { width: auto; padding: 0 9px; gap: 6px; display: inline-flex; align-items: center; font-size: 12px; font-weight: 600; color: var(--accent); }
+    .btn.doc i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+    .btn.doc[data-state="error"] { color: var(--tense); }
+    .btn.doc[data-state="error"] i { background: var(--tense); }
     .body { padding: 10px 14px 12px; display: grid; gap: 10px; }
     .root.minimized .body { display: none; }
     .empty { color: var(--muted); font-size: 13px; }
@@ -145,6 +150,7 @@
         <span class="voice" title="Speaking the polite version"><i></i><i></i><i></i></span>
         <span class="mood" title="How heated the conversation is"><span class="meter"><i></i></span><span class="mood-label">Calm</span></span>
         <span class="spacer"></span>
+        <button class="btn doc" title="Open the live notes doc" hidden>${ICONS.doc}<span>Notes</span><i></i></button>
         <button class="btn pause" title="Pause: hear the call as-is">${ICONS.pause}</button>
         <button class="btn smaller" title="Smaller text">${ICONS.smaller}</button>
         <button class="btn bigger" title="Bigger text">${ICONS.bigger}</button>
@@ -181,6 +187,7 @@
       q('.collapse').title = state.minimized ? 'Show captions' : 'Minimise';
     });
     q('.stop').addEventListener('click', () => send('stop'));
+    q('.doc').addEventListener('click', () => send('open-doc'));
     enableDrag(q('.bar'));
     window.addEventListener('resize', () => {
       if (!state.root.classList.contains('positioned')) return;
@@ -363,8 +370,23 @@
     }, ms);
   }
 
+  function setDoc(doc, docState) {
+    if (!state.root) return;
+    const b = q('.doc');
+    b.hidden = !doc;
+    if (!doc) return;
+    const bad = docState === 'error' || docState === 'notes-removed' || docState === 'notes-error';
+    b.dataset.state = bad ? 'error' : 'ok';
+    b.title = bad ? `Live notes: ${doc.message || 'problem updating the doc'}` : `Open the live notes: ${doc.title || 'Google Doc'}`;
+  }
+
   function onEvent(ev) {
     switch (ev.kind) {
+      case 'doc':
+        if (ev.state === 'stopped') setDoc(null);
+        else setDoc({ title: ev.title, message: ev.message }, ev.state);
+        if (ev.state === 'error' && ev.message) showNotice('warn', ev.message);
+        break;
       case 'caption':
         upsertCaption(ev.caption);
         if (ev.final) q('.typing').hidden = true;
@@ -402,6 +424,7 @@
     for (const r of msg.recent || []) {
       if (!state.captions.has(r.id)) upsertCaption({ ...r, status: 'done' });
     }
+    if (msg.session?.doc) setDoc(msg.session.doc, msg.session.doc.state);
     if (msg.session?.basicMode) {
       showNotice('warn', 'No Claude API key, so only basic softening is used. Add a key in Settings for natural rewrites.', 12000);
     }

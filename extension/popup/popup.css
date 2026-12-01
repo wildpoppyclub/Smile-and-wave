@@ -80,3 +80,47 @@ body { width: 360px; }
   color: var(--faint);
   text-align: center;
 }
+
+.notes { padding: 12px; display: grid; gap: 9px; }
+.notes-head { display: flex; align-items: center; gap: 8px; }
+.notes-head strong { font-size: 13.5px; }
+.doc-ico { width: 18px; height: 18px; color: var(--accent-strong); flex: none; }
+.pill {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--surface-2);
+  color: var(--faint);
+}
+.pill.live { background: var(--accent-soft); color: var(--accent-strong); }
+.pill.warn { background: var(--warn-soft); color: var(--warn); }
+.notes .hint { font-size: 12px; }
+.notes > .btn { justify-self: start; }
+.stack { display: grid; gap: 7px; }
+.row.three { grid-template-columns: repeat(3, 1fr); }
+.notes input[type="url"], .notes input[type="email"], .notes select { font-size: 13px; padding: 7px 9px; }
+.check { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--muted); cursor: pointer; }
+.check input { accent-color: var(--accent); margin: 0; }
+.doc-link {
+  font-weight: 650;
+  font-size: 13px;
+  color: var(--text);
+  text-decoration: none;
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.doc-link:hover { text-decoration: underline; }
+.share { border-top: 1px solid var(--line); padding-top: 9px; }
+.share-row { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
+.share-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.share-list li { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
+.share-list .who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-list .role { color: var(--faint); }
+.share-list .rm { appearance: none; border: 0; background: none; color: var(--faint); cursor: pointer; font-size: 15px; line-height: 1; padding: 2px 4px; border-radius: 6px; }
+.share-list .rm:hover { color: var(--danger); background: var(--danger-soft); }
+.exports { display: inline-flex; gap: 10px; white-space: nowrap; }
+.foot .hint { white-space: nowrap; }

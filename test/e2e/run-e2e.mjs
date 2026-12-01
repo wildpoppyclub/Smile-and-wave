@@ -1,6 +1,8 @@
 // End-to-end test: loads the unpacked extension in Chromium, captures a fake
 // meeting tab and checks the whole loop: tab audio -> Deepgram (mock) ->
-// Claude (mock) -> polite captions in the overlay + Deepgram voice (mock).
+// Claude (mock) -> polite captions in the overlay + Deepgram voice (mock),
+// then live notes: Google sign-in, a live Google Doc with AI notes, sharing,
+// a second Smile & Wave instance joining the same doc, and the .odt export.
 //
 //   npm run test:e2e            (headless)
 //   HEADED=1 npm run test:e2e   (watch it, needs a display)
@@ -24,6 +26,10 @@ const EXT = path.join(root, 'extension');
 const FIXTURES = path.join(root, 'test/e2e/fixtures');
 const SHOTS = process.env.SHOTS ? path.resolve(process.env.SHOTS) : null;
 const tmp = mkdtempSync(path.join(os.tmpdir(), 'saw-e2e-'));
+const HOSTS = [
+  'meet.google.com', 'api.anthropic.com', 'api.deepgram.com', 'api.elevenlabs.io',
+  'accounts.google.com', 'docs.googleapis.com', 'www.googleapis.com', 'oauth2.googleapis.com', 'docs.google.com',
+];
 
 let step = 0;
 function log(msg) {
@@ -31,11 +37,14 @@ function log(msg) {
   console.log(`  ${String(step).padStart(2)}. ${msg}`);
 }
 
-// Chromium derives an unpacked extension's id from its absolute path.
-function extensionIdForPath(p) {
-  const hex = createHash('sha256').update(p).digest('hex').slice(0, 32);
+// The manifest's "key" fixes the extension id: sha256 of the public key, as letters a-p.
+function extensionIdFromManifest(dir) {
+  const { key } = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
+  const hex = createHash('sha256').update(Buffer.from(key, 'base64')).digest('hex').slice(0, 32);
   return [...hex].map((c) => String.fromCharCode(97 + parseInt(c, 16))).join('');
 }
+
+const GOOGLE_CLIENT_ID = '123456789-smileandwave.apps.googleusercontent.com';
 
 function writeSpeechWav(file, seconds = 8, rate = 24000) {
   const n = seconds * rate;
@@ -119,7 +128,7 @@ async function main() {
     'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2',
     '-keyout', path.join(tmp, 'key.pem'), '-out', path.join(tmp, 'cert.pem'),
     '-subj', '/CN=smile-and-wave-test',
-    '-addext', 'subjectAltName=DNS:meet.google.com,DNS:api.anthropic.com,DNS:api.deepgram.com,DNS:api.elevenlabs.io',
+    '-addext', `subjectAltName=${HOSTS.map((h) => `DNS:${h}`).join(',')}`,
   ], { stdio: 'ignore' });
   const mock = await startMockServer({
     cert: readFileSync(path.join(tmp, 'cert.pem')),
@@ -128,8 +137,7 @@ async function main() {
   });
   log(`mock services on 127.0.0.1:${mock.port}`);
 
-  const extId = extensionIdForPath(EXT);
-  const hosts = ['meet.google.com', 'api.anthropic.com', 'api.deepgram.com', 'api.elevenlabs.io'];
+  const extId = extensionIdFromManifest(EXT);
   const launch = (profile, extraArgs = []) =>
     chromium.launchPersistentContext(path.join(tmp, profile), {
       channel: 'chromium',
@@ -140,7 +148,7 @@ async function main() {
         `--disable-extensions-except=${EXT}`,
         `--load-extension=${EXT}`,
         `--allowlisted-extension-id=${extId}`, // lets the test call tabCapture without clicking the toolbar
-        `--host-resolver-rules=${hosts.map((h) => `MAP ${h} 127.0.0.1:${mock.port}`).join(', ')}`,
+        `--host-resolver-rules=${HOSTS.map((h) => `MAP ${h} 127.0.0.1:${mock.port}`).join(', ')}`,
         '--ignore-certificate-errors',
         '--no-proxy-server',
         '--autoplay-policy=no-user-gesture-required',
@@ -162,7 +170,7 @@ async function main() {
     await options.waitForLoadState('domcontentloaded');
     log('settings page opened on install');
 
-    await sw.evaluate(async (keys) => {
+    await sw.evaluate(async ({ keys, clientId }) => {
       await chrome.storage.local.set({
         settings: {
           deepgramApiKey: keys.deepgram,
@@ -170,10 +178,24 @@ async function main() {
           ttsProvider: 'deepgram',
           model: 'claude-opus-5-5',
           softenVideo: 'off',
+          googleClientId: clientId,
+          liveNotesAuto: true,
+          liveNotesOriginals: true,
+          myName: 'Ty',
         },
       });
-    }, KEYS);
+    }, { keys: KEYS, clientId: GOOGLE_CLIENT_ID });
     log('test keys saved (all API hosts are mocked)');
+
+    // Connect Google from the settings page (the mock signs in ty@example.com).
+    await freshLoad(options);
+    assert.equal(await options.locator('#redirectUrl').textContent(), `https://${extId}.chromiumapp.org/`);
+    await options.locator('#googleConnect').click();
+    await options.locator('#googleState', { hasText: 'Connected as ty@example.com' }).waitFor({ timeout: 15000 });
+    const auth = mock.log.auth.at(-1);
+    assert.equal(auth.client_id, GOOGLE_CLIENT_ID);
+    assert.equal(auth.redirect_uri, `https://${extId}.chromiumapp.org/`);
+    log('Google connected through chrome.identity (OAuth token flow, redirect to chromiumapp.org)');
 
     const call = await context.newPage();
     await call.goto('https://meet.google.com/abc-defg-hij');
@@ -237,6 +259,22 @@ async function main() {
     assert.match(second.body.messages[0].content, /<context>[\s\S]*Speaker 2: Yeah, okay\./, 'earlier lines are sent as context');
     log(`Claude got ${mock.log.anthropic.length} rewrite requests with the expected parameters`);
 
+    // Live doc: created automatically, transcript written, AI notes refreshed.
+    const doc = await waitFor(() => [...mock.google.docs.values()][0], { what: 'live doc to be created' });
+    assert.match(doc.title, /^Call notes · meet\.google\.com · /);
+    await waitFor(() => doc.text.includes(`Speaker 1  ${"I've mentioned three times now"}`) && doc.text.includes("I'm not happy with this version"), { what: 'transcript lines in the doc', timeout: 20000 });
+    assert.match(doc.text, /Original: Are you guys completely incompetent\?/);
+    assert.match(doc.text, /Speaker 2  Yeah, okay\./);
+    assert.ok(doc.text.indexOf('Live transcript') < doc.text.indexOf("I've mentioned three times now"), 'lines go under the transcript heading');
+    await waitFor(() => doc.namedText('saw-ai-notes')[0]?.includes('Action items'), { what: 'AI notes in the doc', timeout: 20000 });
+    const notesReq = mock.log.notes[0];
+    assert.equal(notesReq.body.model, 'claude-opus-5-5');
+    assert.equal(notesReq.body.fallbacks, 'default');
+    assert.match(notesReq.body.system[0].text, /"Ty" are their own words/);
+    const writes = mock.log.docsCalls.filter((c) => c.op === 'batchUpdate' && c.id === doc.documentId);
+    assert.ok(writes.slice(1).every((w) => w.writeControl?.targetRevisionId), 'every write after the template merges with collaborators');
+    log(`live Google Doc created and filled as people speak (${writes.length} writes, AI notes refreshed ${mock.log.notes.length}x)`);
+
     const passthrough = overlay.locator('.cap', { hasText: 'Yeah, okay.' });
     await passthrough.waitFor({ timeout: 5000 });
     assert.equal(await passthrough.locator('.who').textContent(), 'Speaker 2');
@@ -283,7 +321,81 @@ async function main() {
     await popup.locator('#statusText', { hasText: 'Listening on meet.google.com' }).waitFor({ timeout: 5000 });
     assert.equal(await popup.locator('#stopBtn').isVisible(), true);
     log('popup shows the live session');
+
+    // Live notes card and per-person sharing
+    await popup.locator('#docState', { hasText: 'Live' }).waitFor({ timeout: 5000 });
+    assert.match(await popup.locator('#docLink').textContent(), /^Call notes · meet\.google\.com/);
+    assert.equal(await popup.locator('#docLink').getAttribute('href'), `https://docs.google.com/document/d/${doc.documentId}/edit`);
+    await popup.locator('#docShareToggle').click();
+    await popup.locator('#shareEmail').fill('marco@example.com');
+    await popup.locator('#shareRole').selectOption('writer');
+    await popup.locator('#shareBtn').click();
+    await popup.locator('#shareList li', { hasText: 'marco@example.com' }).waitFor({ timeout: 5000 });
+    const perm = doc.permissions.find((p) => p.emailAddress === 'marco@example.com');
+    assert.equal(perm.role, 'writer');
+    assert.equal(perm.notified, true);
+    assert.match(perm.message, /Ty shared the live notes/);
+    await popup.locator('#shareEmail').fill('client@example.org');
+    await popup.locator('#shareRole').selectOption('reader');
+    await popup.locator('#shareNotify').uncheck();
+    await popup.locator('#shareBtn').click();
+    const clientRow = popup.locator('#shareList li', { hasText: 'client@example.org' });
+    await clientRow.waitFor({ timeout: 5000 });
+    assert.match(await clientRow.textContent(), /Can view/);
+    await clientRow.locator('.rm').click();
+    await waitFor(() => !doc.permissions.some((p) => p.emailAddress === 'client@example.org'), { what: 'unshare' });
+    await waitFor(async () => (await popup.locator('#shareList li', { hasText: 'client@example.org' }).count()) === 0, { what: 'share list refresh' });
+    log('doc shared per person: Marco can edit, the client could view until removed');
     await shot(popup, 'popup', { fullPage: true });
+
+    // Overlay "Notes" button opens the doc
+    const noteBtn = overlay.locator('.btn.doc');
+    await noteBtn.waitFor({ state: 'visible', timeout: 5000 });
+    const [docPage] = await Promise.all([context.waitForEvent('page'), noteBtn.click()]);
+    await docPage.waitForLoadState('domcontentloaded');
+    assert.equal(docPage.url(), `https://docs.google.com/document/d/${doc.documentId}/edit`);
+    await docPage.close();
+    log('overlay "Notes" button opens the live doc');
+
+    // A second Smile & Wave instance (Marco) joins the same doc and adds his side.
+    mock.google.nextEmail = 'marco@example.com';
+    const marco = await launch('profile-marco');
+    try {
+      const swB = marco.serviceWorkers()[0] || (await marco.waitForEvent('serviceworker', { timeout: 15000 }));
+      await swB.evaluate(async ({ keys, clientId }) => {
+        await chrome.storage.local.set({ settings: { deepgramApiKey: keys.deepgram, anthropicApiKey: keys.anthropic, ttsProvider: 'deepgram', googleClientId: clientId, myName: 'Marco' } });
+      }, { keys: KEYS, clientId: GOOGLE_CLIENT_ID });
+      const optsB = await waitFor(() => marco.pages().find((p) => p.url().includes('/options/options.html')), { what: "Marco's settings page" });
+      await freshLoad(optsB);
+      await optsB.locator('#googleConnect').click();
+      await optsB.locator('#googleState', { hasText: 'Connected as marco@example.com' }).waitFor({ timeout: 15000 });
+      const callB = await marco.newPage();
+      await callB.goto('https://meet.google.com/abc-defg-hij');
+      await callB.waitForFunction(() => document.getElementById('call').currentTime > 0.3, null, { timeout: 15000 });
+      await callB.bringToFront();
+      const tabB = await swB.evaluate(async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.id);
+      const startB = await optsB.evaluate(async (id) => {
+        const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: id });
+        return chrome.runtime.sendMessage({ target: 'background', type: 'start', tabId: id, streamId, host: 'meet.google.com' });
+      }, tabB);
+      assert.equal(startB?.ok, true, `Marco's start failed: ${JSON.stringify(startB)}`);
+      const popupB = await marco.newPage();
+      await popupB.goto(`chrome-extension://${extId}/popup/popup.html?tab=${tabB}`);
+      await popupB.locator('#docJoinToggle').click();
+      await popupB.locator('#joinLink').fill(`https://docs.google.com/document/d/${doc.documentId}/edit?usp=sharing`);
+      await popupB.locator('#docJoin').click();
+      await popupB.locator('#docState', { hasText: 'Live' }).waitFor({ timeout: 10000 });
+      assert.equal(await popupB.locator('#docShareToggle').isVisible(), false, 'only the owner shares from Smile & Wave');
+      await waitFor(() => doc.text.includes('Marco · Speaker 1'), { what: "Marco's lines in the shared doc", timeout: 25000 });
+      const marcoWrites = mock.log.docsCalls.filter((c) => c.op === 'batchUpdate' && c.email === 'marco@example.com');
+      assert.ok(marcoWrites.length > 0 && marcoWrites.every((w) => w.writeControl?.targetRevisionId));
+      await popupB.locator('#stopBtn').click();
+      await waitFor(async () => (await callB.locator('smile-and-wave-overlay').count()) === 0, { what: "Marco's overlay to close" });
+    } finally {
+      await marco.close().catch(() => {});
+      mock.google.nextEmail = 'ty@example.com';
+    }
+    log('a second Smile & Wave (Marco, signed in separately) joined the same doc and wrote his side');
 
     // Pause / resume from the popup
     await popup.locator('#pauseBtn').click();
@@ -317,6 +429,30 @@ async function main() {
     await waitFor(() => conn.closeStream, { what: 'CloseStream to Deepgram' });
     assert.equal(await call.evaluate(() => document.documentElement.classList.contains('saw-soften')), false);
     log('stop closes the overlay, the audio engine and the Deepgram stream');
+
+    // Stopping writes the last lines and refreshes the AI notes one final time.
+    const notesNow = doc.namedText('saw-ai-notes')[0];
+    assert.match(notesNow, /Summary[\s\S]*Action items[\s\S]*Mood/);
+    await freshLoad(popup);
+    await popup.locator('#docState', { hasText: 'Ended' }).waitFor({ timeout: 5000 });
+    const [download] = await Promise.all([popup.waitForEvent('download'), popup.locator('#odtBtn').click()]);
+    const odtPath = path.join(tmp, download.suggestedFilename());
+    await download.saveAs(odtPath);
+    assert.match(download.suggestedFilename(), /^smile-and-wave_meet\.google\.com_.*\.odt$/);
+    const odt = JSON.parse(execFileSync('python3', ['-I', '-c', `
+import json, sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+assert z.testzip() is None
+first = z.infolist()[0]
+print(json.dumps({"first": first.filename, "stored": first.compress_type == 0, "mime": z.read("mimetype").decode(), "content": z.read("content.xml").decode()}))
+`, odtPath], { encoding: 'utf8' }));
+    assert.equal(odt.first, 'mimetype');
+    assert.equal(odt.stored, true);
+    assert.equal(odt.mime, 'application/vnd.oasis.opendocument.text');
+    assert.match(odt.content, /I've mentioned three times now that the invoice is wrong/);
+    assert.match(odt.content, /Action items/);
+    assert.match(odt.content, /Original: Are you guys completely incompetent/);
+    log('LibreOffice export: a valid .odt with the AI notes and the transcript');
     await popup.close();
 
     // Settings page: key test and "Try it"
@@ -349,6 +485,23 @@ async function main() {
     await opts2.locator('#micBtn', { hasText: 'Stop microphone test' }).click();
     await waitFor(() => mock.log.listen.length > listenBefore && mock.log.listen.at(-1).closeStream, { what: 'mic test to close its stream' });
     log('microphone test runs the full pipeline in the settings page');
+
+    // The live-notes microphone scribe on the fake microphone
+    const micLines = await opts2.evaluate(async (key) => {
+      const { MicScribe } = await import(chrome.runtime.getURL('lib/mic-scribe.js'));
+      const lines = [];
+      const m = new MicScribe({
+        settings: { deepgramApiKey: key, sttModel: 'nova-3', sttLanguage: 'en', endpointingMs: 300 },
+        workletUrl: chrome.runtime.getURL('lib/pcm-worklet.js'),
+        onLine: (l) => lines.push(l.text),
+      });
+      await m.start();
+      await new Promise((r) => setTimeout(r, 5500));
+      await m.stop();
+      return lines;
+    }, KEYS.deepgram);
+    assert.ok(micLines.some((t) => t.startsWith('Are you guys completely incompetent')), JSON.stringify(micLines));
+    log('microphone scribe transcribes your own voice for the notes (written as said, not rewritten)');
 
     console.log(`\nAll checks passed (${step} steps).`);
   } finally {

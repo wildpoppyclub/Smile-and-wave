@@ -7,7 +7,7 @@
 // window (the extension's overlay) and the settings window (the extension's
 // settings page). Extension pages get a small chrome.* bridge from preload.cjs.
 
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, protocol, safeStorage, screen, session, shell, systemPreferences, Tray } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, safeStorage, screen, session, shell, systemPreferences, Tray } from 'electron';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -20,6 +20,8 @@ const SECRET_FIELDS = ['anthropicApiKey', 'deepgramApiKey', 'elevenlabsApiKey'];
 const SHORTCUT = 'Alt+Shift+S';
 
 if (process.env.SAW_USER_DATA) app.setPath('userData', process.env.SAW_USER_DATA);
+// Follows the system's light or dark mode; SAW_THEME=light|dark forces one (screenshots).
+if (['light', 'dark'].includes(process.env.SAW_THEME)) nativeTheme.themeSource = process.env.SAW_THEME;
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
@@ -216,7 +218,36 @@ async function handleHttps(req) {
 // Windows
 
 const preload = path.join(ROOT, 'app', 'preload.cjs');
-const iconPath = path.join(ROOT, 'extension', 'icons', 'icon128.png');
+// Linux windows need an icon. Windows and macOS take the app's own icon (on Windows the
+// .ico baked into the .exe, which has sharp hand-drawn sizes for the taskbar).
+const windowIcon = process.platform === 'linux' ? { icon: path.join(ROOT, 'extension', 'icons', 'icon128.png') } : {};
+
+// Window colours, matching --bg and --text-2 in extension/ui/base.css. Pages
+// report the scheme they actually render in, so the window frame always matches.
+function palette(dark = nativeTheme.shouldUseDarkColors) {
+  return dark ? { bg: '#0b0b0c', symbols: '#a0a0a9' } : { bg: '#f7f7f8', symbols: '#5d5d66' };
+}
+
+// The pages draw their own title bar. macOS keeps its traffic lights (inset to
+// line up with it); Windows and Linux draw their window buttons over its right end.
+function titleBar(height) {
+  if (process.platform === 'darwin') return { titleBarStyle: 'hidden', trafficLightPosition: { x: 14, y: Math.round(height / 2 - 6) } };
+  const { bg, symbols } = palette();
+  return { titleBarStyle: 'hidden', titleBarOverlay: { color: bg, symbolColor: symbols, height } };
+}
+
+function applyTheme(win, dark) {
+  if (!win || win.isDestroyed() || win === captionsWin) return;
+  const { bg, symbols } = palette(dark);
+  win.setBackgroundColor(bg);
+  if (process.platform !== 'darwin') {
+    try {
+      win.setTitleBarOverlay({ color: bg, symbolColor: symbols });
+    } catch {
+      /* no overlay on this window */
+    }
+  }
+}
 
 function secureWebPreferences(extra = {}) {
   return {
@@ -245,14 +276,15 @@ function lockDown(win) {
 
 function createControlWindow() {
   controlWin = new BrowserWindow({
-    width: 420,
-    height: 860,
-    minWidth: 380,
-    minHeight: 560,
+    width: 400,
+    height: 780,
+    minWidth: 360,
+    minHeight: 520,
     title: 'Smile & Wave',
-    icon: iconPath,
+    ...windowIcon,
     show: false,
-    backgroundColor: '#f6f8f8',
+    backgroundColor: palette().bg,
+    ...titleBar(40),
     webPreferences: secureWebPreferences({ backgroundThrottling: false }),
   });
   lockDown(controlWin);
@@ -314,11 +346,14 @@ function openSettings(hash = '') {
     return;
   }
   settingsWin = new BrowserWindow({
-    width: 1120,
-    height: 900,
+    width: 1080,
+    height: 820,
+    minWidth: 720,
+    minHeight: 520,
     title: 'Smile & Wave settings',
-    icon: iconPath,
-    backgroundColor: '#f6f8f8',
+    ...windowIcon,
+    backgroundColor: palette().bg,
+    ...titleBar(40),
     webPreferences: secureWebPreferences(),
   });
   lockDown(settingsWin);
@@ -464,6 +499,7 @@ function registerIpc() {
     if (systemPreferences.getMediaAccessStatus('microphone') === 'granted') return true;
     return systemPreferences.askForMediaAccess('microphone');
   });
+  ipcMain.handle('app:theme', (e, dark) => applyTheme(BrowserWindow.fromWebContents(e.sender), Boolean(dark)));
   ipcMain.handle('app:info', () => ({
     version: app.getVersion(),
     platform: process.platform,
@@ -488,7 +524,9 @@ if (!app.requestSingleInstanceLock()) {
     registerIpc();
     createControlWindow();
     createCaptionsWindow();
-    tray = new Tray(nativeImage.createFromPath(path.join(ROOT, 'extension', 'icons', 'icon32.png')).resize({ width: 18, height: 18 }));
+    // macOS tints a template image to suit the menu bar; elsewhere the colour mark is used.
+    // Both load their sharper @1.5x/@2x files by themselves on scaled displays.
+    tray = new Tray(nativeImage.createFromPath(path.join(ROOT, 'app', 'assets', process.platform === 'darwin' ? 'trayTemplate.png' : 'tray.png')));
     tray.on('click', showControl);
     updateTray();
     if (!globalShortcut.register(SHORTCUT, () => sendCommand('toggle'))) console.warn(`Shortcut ${SHORTCUT} is taken by another app.`);

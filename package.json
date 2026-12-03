@@ -62,11 +62,18 @@
             "x64"
           ]
         }
-      ]
+      ],
+      "artifactName": "Smile-and-Wave-Setup-${version}.${ext}"
     },
     "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "Smile & Wave",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "Smile-and-Wave-Setup-${version}.${ext}"
     },
     "linux": {
       "target": [

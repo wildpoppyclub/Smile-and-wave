@@ -8,58 +8,47 @@
     <link rel="stylesheet" href="options.css" />
   </head>
   <body>
+    <div class="app-titlebar" data-app-only aria-hidden="true"></div>
     <div class="page">
       <aside class="nav">
         <div class="brand">
-          <img src="../icons/icon48.png" alt="" width="36" height="36" />
-          <div>
-            <strong>Smile &amp; Wave</strong>
-            <span>Settings</span>
-          </div>
+          <svg class="mark" viewBox="12 30 104 68" aria-hidden="true"><path class="mark-jag" d="M17 64 L27 38 L37 90 L47 46 L56 78 L63 60"/><path class="mark-wave" d="M63 60 C69 49 76 49 82 64 C88 79 95 79 101 64 C104 57 108 56 111 60"/></svg>
+          <strong>Smile &amp; Wave</strong>
         </div>
         <nav aria-label="Sections">
-          <a href="#setup">Setup</a>
+          <a href="#setup">API keys</a>
           <a href="#try">Try it</a>
           <a href="#rewrite">Rewriting</a>
           <a href="#voice">Voice</a>
           <a href="#listening">Listening</a>
-          <a href="#display">Captions &amp; video</a>
+          <a href="#display">Captions</a>
           <a href="#notes" data-ext-only>Live notes</a>
           <a href="#privacy">Privacy</a>
           <a href="#advanced">Advanced</a>
         </nav>
+        <div class="nav-foot">
+          <span>Changes save automatically</span>
+          <span id="version" class="mono"></span>
+        </div>
       </aside>
 
-      <main class="content">
-        <header class="hero">
-          <h1>Calm calls, whatever they say.</h1>
-          <p>
-            Smile &amp; Wave listens to the other side of your video call, rewrites each thing they say into calm, polite
-            language with Claude, and speaks it to you in a gentle voice, a second or so later. Requests, deadlines,
-            numbers and consequences are kept. Insults, swearing and sarcasm are not.
-          </p>
-          <ol class="how" data-app-only>
-            <li><span>1</span><p>Install a free virtual cable (BlackHole on Mac, VB-CABLE on Windows) and set your call app's speaker to it.</p></li>
-            <li><span>2</span><p>In Smile &amp; Wave, listen to the cable and play to your headphones, then press <b>Start</b>.</p></li>
-            <li><span>3</span><p>You hear the polite version; floating captions stay on top of every app.</p></li>
-          </ol>
-          <ol class="how" data-ext-only>
-            <li><span>1</span><p>Join your call in Chrome: Meet, Zoom, Teams, Webex or any web app.</p></li>
-            <li><span>2</span><p>Click the Smile &amp; Wave icon and press <b>Start on this tab</b>.</p></li>
-            <li><span>3</span><p>Put on headphones. You hear the polite version; the real call stays faintly underneath.</p></li>
-          </ol>
+      <main class="content" id="content">
+        <header class="page-head">
+          <h1>Settings</h1>
+          <p data-ext-only>Start Smile &amp; Wave from its toolbar icon on the tab with your call, and wear headphones.</p>
+          <p data-app-only>Changes apply straight away, even in the middle of a call.</p>
         </header>
 
         <section id="setup" class="card section">
           <div class="section-head">
-            <h2>Setup</h2>
-            <p>Keys stay on this computer (Chrome's local extension storage) and are only sent to the service they belong to.</p>
+            <h2>API keys</h2>
+            <p>Stored on this computer and only ever sent to the service they belong to.</p>
           </div>
 
           <div class="key-row">
             <div class="key-label">
-              <label for="deepgramApiKey">Deepgram API key <span class="req">required</span></label>
-              <p>Live speech-to-text for the call audio. <a href="https://console.deepgram.com/" target="_blank" rel="noopener">Get a key</a></p>
+              <label for="deepgramApiKey">Deepgram <span class="req">Required</span></label>
+              <p>Live transcription of the call. <a href="https://console.deepgram.com/" target="_blank" rel="noopener">Get a key</a></p>
             </div>
             <div class="key-input">
               <input type="password" id="deepgramApiKey" data-setting="deepgramApiKey" autocomplete="off" spellcheck="false" placeholder="Paste your Deepgram key" />
@@ -71,8 +60,8 @@
 
           <div class="key-row">
             <div class="key-label">
-              <label for="anthropicApiKey">Claude API key <span class="req">recommended</span></label>
-              <p>Rewrites what they say. Without it, a basic built-in filter only strips swearing and insults. <a href="https://platform.claude.com/" target="_blank" rel="noopener">Get a key</a></p>
+              <label for="anthropicApiKey">Claude <span class="req">Recommended</span></label>
+              <p>Rewrites what they say. Without it, a basic filter only strips swearing and insults. <a href="https://platform.claude.com/" target="_blank" rel="noopener">Get a key</a></p>
             </div>
             <div class="key-input">
               <input type="password" id="anthropicApiKey" data-setting="anthropicApiKey" autocomplete="off" spellcheck="false" placeholder="sk-ant-…" />
@@ -84,7 +73,7 @@
 
           <div class="key-row">
             <div class="key-label">
-              <label for="elevenlabsApiKey">ElevenLabs API key <span class="opt">optional</span></label>
+              <label for="elevenlabsApiKey">ElevenLabs <span class="opt">Optional</span></label>
               <p>The most natural, mellow voices. Saving a key switches the voice to ElevenLabs. <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noopener">Get a key</a></p>
             </div>
             <div class="key-input">
@@ -99,7 +88,7 @@
         <section id="try" class="card section">
           <div class="section-head">
             <h2>Try it</h2>
-            <p>Type something a difficult client might say, or speak into your microphone, and hear what Smile &amp; Wave would play you.</p>
+            <p>Type something a difficult client might say, or use your microphone, and hear what you would get.</p>
           </div>
           <div class="try-grid">
             <div class="try-input">
@@ -269,8 +258,8 @@
 
         <section id="display" class="card section">
           <div class="section-head">
-            <h2>Captions &amp; video</h2>
-            <p>The floating panel on the call page. Drag it by its top bar.</p>
+            <h2>Captions</h2>
+            <p>The floating captions panel. Drag it by its top bar.</p>
           </div>
           <label class="switch-row">
             <span><strong>Show polite captions</strong><small>Turn off to keep only the status bar.</small></span>
@@ -345,7 +334,7 @@
           <div class="field two-col">
             <div>
               <label class="field-label" for="myName">Your name in the notes</label>
-              <input type="text" id="myName" data-setting="myName" placeholder="e.g. Ty" maxlength="40" />
+              <input type="text" id="myName" data-setting="myName" placeholder="e.g. Sam" maxlength="40" />
               <p class="hint">Labels your own lines, and your side when you add to a colleague's doc.</p>
             </div>
           </div>
@@ -417,10 +406,6 @@
           </details>
         </section>
 
-        <footer class="page-foot">
-          <span id="version"></span>
-          <span>Changes save automatically.</span>
-        </footer>
       </main>
     </div>
     <div id="toast" class="toast" role="status" hidden>Saved</div>

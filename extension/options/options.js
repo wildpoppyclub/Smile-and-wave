@@ -21,8 +21,11 @@ import { soften } from '../lib/softener.js';
 import { SpeechQueue } from '../lib/tts.js';
 import { createVoiceChain } from '../lib/voice-tone.js';
 import { rankVoices } from '../lib/voice-rank.js';
+import { paintRanges } from '../ui/controls.js';
 
 const $ = (id) => document.getElementById(id);
+// The desktop app reuses this page; its voices are the system's, not Chrome's.
+const APP = Boolean(window.__sawAppMode);
 let settings = null;
 let saveTimer = null;
 let pendingPatch = {};
@@ -104,6 +107,28 @@ function renderValues() {
   $('softeningNote').textContent = SOFTENING_LEVELS.find((l) => l.id === settings.softening)?.note || '';
   $('characterNote').textContent = VOICE_CHARACTERS.find((c) => c.id === settings.voiceCharacter)?.note || '';
   previewChain?.setCharacter(settings.voiceCharacter);
+  paintRanges();
+}
+
+// Highlight the sidebar link of the section being read.
+function trackSections() {
+  const links = new Map([...document.querySelectorAll('.nav a[href^="#"]')].map((a) => [a.getAttribute('href').slice(1), a]));
+  const visible = new Set();
+  const observer = new IntersectionObserver(
+    (entries) => {
+      for (const e of entries) {
+        if (e.isIntersecting) visible.add(e.target.id);
+        else visible.delete(e.target.id);
+      }
+      const current = [...links.keys()].find((id) => visible.has(id));
+      for (const [id, a] of links) a.setAttribute('aria-current', String(id === current));
+    },
+    { root: $('content'), rootMargin: '0px 0px -55% 0px' },
+  );
+  for (const id of links.keys()) {
+    const section = document.getElementById(id);
+    if (section) observer.observe(section);
+  }
 }
 
 function toast(text = 'Saved') {
@@ -523,7 +548,7 @@ async function init() {
   choiceCards('modelChoices', 'model', MODELS);
   choiceCards('perspectiveChoices', 'perspective', PERSPECTIVES);
   fillSelect('outputLanguage', OUTPUT_LANGUAGES);
-  fillSelect('ttsProvider', TTS_PROVIDERS);
+  fillSelect('ttsProvider', APP ? TTS_PROVIDERS.map((p) => (p.id === 'browser' ? { ...p, label: 'System voices' } : p)) : TTS_PROVIDERS);
   fillSelect('sttLanguage', STT_LANGUAGES);
   fillSelect('elevenlabsModel', ELEVENLABS_MODELS);
   fillSelect(
@@ -532,7 +557,7 @@ async function init() {
   );
   const voices = await listChromeVoices();
   fillSelect('browserVoice', [
-    { id: '', label: 'Chrome default' },
+    { id: '', label: APP ? 'System default' : 'Chrome default' },
     ...voices.map((v) => ({ id: v.voiceName, label: `${v.voiceName}${v.lang ? ` (${v.lang})` : ''}${v.remote ? ' · online' : ''}` })),
   ]);
 
@@ -568,7 +593,8 @@ async function init() {
     toast('Transcript cleared');
   });
   $('shortcuts').addEventListener('click', () => chrome.tabs.create({ url: 'chrome://extensions/shortcuts' }));
-  $('version').textContent = `Version ${chrome.runtime.getManifest().version}`;
+  $('version').textContent = `v${chrome.runtime.getManifest().version}`;
+  trackSections();
   $('googleConnect').addEventListener('click', connectGoogle);
   $('googleDisconnect').addEventListener('click', async () => {
     await chrome.runtime.sendMessage({ target: 'background', type: 'google-disconnect' });

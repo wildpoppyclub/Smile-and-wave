@@ -9,138 +9,200 @@
     <script src="chrome-bridge.js"></script>
   </head>
   <body>
+    <header class="titlebar">
+      <svg class="mark" viewBox="12 30 104 68" aria-hidden="true"><path class="mark-jag" d="M17 64 L27 38 L37 90 L47 46 L56 78 L63 60"/><path class="mark-wave" d="M63 60 C69 49 76 49 82 64 C88 79 95 79 101 64 C104 57 108 56 111 60"/></svg>
+      <span class="appname">Smile &amp; Wave</span>
+      <span class="spacer"></span>
+      <button id="openSettings" class="icon-btn" title="Settings" aria-label="Settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
+      </button>
+    </header>
+
     <main class="appwin">
-      <header class="head">
-        <img class="logo" src="/extension/icons/icon48.png" alt="" width="38" height="38" />
-        <div class="titles">
-          <h1>Smile &amp; Wave</h1>
-          <p class="sub">Calm calls, in any app.</p>
+      <section id="setupCard" class="setup card" aria-labelledby="setupTitle" hidden>
+        <div class="setup-head">
+          <h2 id="setupTitle">Set up</h2>
+          <span id="setupCount" class="count"></span>
+          <span class="spacer"></span>
+          <button id="setupHide" class="icon-btn" title="Hide" aria-label="Hide setup" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg>
+          </button>
         </div>
-        <button id="openSettings" class="icon-btn" title="Settings" aria-label="Settings">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.04 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.04H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 8.9 4.6 1.7 1.7 0 0 0 9.94 3.04V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.04 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 8.9a1.7 1.7 0 0 0 1.56 1.04H21a2 2 0 1 1 0 4h-.09A1.7 1.7 0 0 0 19.4 15Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
-        </button>
-      </header>
-
-      <section id="setupBanner" class="banner" hidden>
-        <strong>Add your keys to start</strong>
-        <p id="setupText">Add a Deepgram key (live transcription) and a Claude key (rewriting) in Settings.</p>
-        <button id="setupBtn" class="btn btn-primary btn-small">Open settings</button>
+        <ol class="steps">
+          <li class="step" id="stepDeepgram">
+            <button class="step-head" type="button" aria-expanded="false">
+              <span class="tick" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 12.5l4 4 8-9"/></svg></span>
+              <strong>Transcription key</strong>
+              <span class="tag">Required</span>
+              <span class="state">Saved</span>
+            </button>
+            <div class="step-body">
+              <p class="step-text">Deepgram turns the call into text as people talk. <a href="https://console.deepgram.com/" target="_blank" rel="noopener">Get a key</a></p>
+              <form class="key-form" data-key="deepgramApiKey">
+                <input type="password" placeholder="Paste your Deepgram key" autocomplete="off" spellcheck="false" aria-label="Deepgram API key" />
+                <button class="btn btn-primary btn-small" type="submit">Save</button>
+              </form>
+              <p class="step-error" role="alert" hidden></p>
+            </div>
+          </li>
+          <li class="step" id="stepClaude">
+            <button class="step-head" type="button" aria-expanded="false">
+              <span class="tick" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 12.5l4 4 8-9"/></svg></span>
+              <strong>Rewriting key</strong>
+              <span class="tag">Recommended</span>
+              <span class="state">Saved</span>
+            </button>
+            <div class="step-body">
+              <p class="step-text">Claude rewrites each line politely. Without it, only swearing is filtered out. <a href="https://platform.claude.com/" target="_blank" rel="noopener">Get a key</a></p>
+              <form class="key-form" data-key="anthropicApiKey">
+                <input type="password" placeholder="sk-ant-…" autocomplete="off" spellcheck="false" aria-label="Claude API key" />
+                <button class="btn btn-primary btn-small" type="submit">Save</button>
+              </form>
+              <p class="step-error" role="alert" hidden></p>
+            </div>
+          </li>
+          <li class="step" id="stepCable">
+            <button class="step-head" type="button" aria-expanded="false">
+              <span class="tick" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 12.5l4 4 8-9"/></svg></span>
+              <strong>Virtual audio cable</strong>
+              <span class="tag">Free driver</span>
+              <span class="state">Found</span>
+            </button>
+            <div class="step-body">
+              <p class="step-text" id="cableText"></p>
+              <div class="step-actions">
+                <a id="cableLink" class="btn btn-primary btn-small" href="https://vb-audio.com/Cable/" target="_blank" rel="noopener">
+                  <span id="cableLinkLabel">Download VB-CABLE</span>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 16 16 8M9.5 8H16v6.5"/></svg>
+                </a>
+                <button id="cableCopy" class="btn btn-primary btn-small" type="button" hidden>Copy command</button>
+              </div>
+            </div>
+          </li>
       </section>
 
-      <section class="card routing">
-        <div class="card-head">
-          <strong>Call audio</strong>
-          <button id="helpToggle" class="link">Connect Zoom or Teams</button>
+      <section id="stage" class="stage card" data-state="idle" aria-label="Status">
+        <div class="stage-top">
+          <span class="dot" id="statusDot"></span>
+          <span id="statusText" class="status-text">Ready</span>
+          <span id="timer" class="timer mono" hidden>0:00</span>
+          <span class="spacer"></span>
+          <span id="inputName" class="input-name"></span>
+          <span id="moodBox" class="mood" title="How heated the call is, even when the words are softened" hidden>
+            <span id="moodLabel" class="mood-label">Calm</span>
+            <span class="meter"><i id="moodFill"></i></span>
+          </span>
         </div>
-        <div class="field">
-          <label class="label" for="inputDevice">Listen to</label>
-          <div class="select-row">
-            <select id="inputDevice"></select>
-            <span class="level" title="Sound coming in"><i id="levelFill"></i></span>
+        <canvas id="wave" class="wave" data-level="0" aria-hidden="true"></canvas>
+        <div id="lastBox" class="last" hidden>
+          <span id="lastWho" class="last-who"></span>
+          <p id="lastCaption" class="last-text"></p>
+        </div>
+        <p id="errorBox" class="msg error" role="alert" hidden></p>
+        <p id="noticeBox" class="msg notice" role="status" hidden></p>
+        <div class="actions">
+          <button id="startBtn" class="btn btn-primary btn-block">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.8v12.4c0 .8.9 1.3 1.6.8l9.4-6.2c.6-.4.6-1.2 0-1.6L9.6 5c-.7-.5-1.6 0-1.6.8Z"/></svg>
+            <span id="startLabel">Start listening</span>
+            <span id="shortcutHint" class="shortcut"></span>
+          </button>
+          <div id="runningActions" class="pair" hidden>
+            <button id="pauseBtn" class="btn btn-secondary">Pause</button>
+            <button id="stopBtn" class="btn btn-danger">Stop</button>
           </div>
         </div>
-        <div class="field">
-          <label class="label" for="outputDevice">Play to</label>
-          <select id="outputDevice"></select>
-        </div>
-        <p id="routingHint" class="hint"></p>
-        <div id="routingHelp" class="help" hidden>
-          <div class="help-os" data-os="darwin">
-            <strong>On a Mac</strong>
-            <ol>
-              <li>Install <a href="https://existential.audio/blackhole/" target="_blank" rel="noopener">BlackHole 2ch</a> (free).</li>
-              <li>In Zoom: Settings ▸ Audio ▸ Speaker <b>BlackHole 2ch</b>. In Teams: Settings ▸ Devices ▸ Speaker <b>BlackHole 2ch</b>.</li>
-              <li>Here: Listen to <b>BlackHole 2ch</b>, Play to <b>your headphones</b>.</li>
-            </ol>
-          </div>
-          <div class="help-os" data-os="win32">
-            <strong>On Windows</strong>
-            <ol>
-              <li>Install <a href="https://vb-audio.com/Cable/" target="_blank" rel="noopener">VB-CABLE</a> (free).</li>
-              <li>In Zoom or Teams, set the speaker to <b>CABLE Input (VB-Audio Virtual Cable)</b>.</li>
-              <li>Here: Listen to <b>CABLE Output</b>, Play to <b>your headphones</b>.</li>
-            </ol>
-          </div>
-          <div class="help-os" data-os="linux">
-            <strong>On Linux</strong>
-            <ol>
-              <li>Create a virtual cable in a terminal:<br><code>pactl load-module module-null-sink sink_name=virtual_cable sink_properties=device.description=Virtual_Cable</code></li>
-              <li>In the call app, set the speaker to <b>Virtual_Cable</b>.</li>
-              <li>Here: Listen to <b>Monitor of Virtual_Cable</b>, Play to <b>your headphones</b>.</li>
-            </ol>
-          </div>
-          <p class="hint">Your microphone stays as it is, so the other side hears you normally. Only the call's sound passes through Smile &amp; Wave, which plays the calm version (and a little of the real call) in your headphones.</p>
-        </div>
-      </section>
-
-      <p id="errorBox" class="error" role="alert" hidden></p>
-      <p id="noticeBox" class="notice" role="status" hidden></p>
-
-      <div class="actions">
-        <button id="startBtn" class="btn btn-primary btn-block">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" fill="currentColor"/></svg>
-          <span id="startLabel">Start</span>
-        </button>
-        <div id="runningActions" class="row" hidden>
-          <button id="pauseBtn" class="btn btn-secondary">Pause</button>
-          <button id="stopBtn" class="btn btn-danger">Stop</button>
-        </div>
-      </div>
-
-      <section id="statusCard" class="card status-card" hidden>
-        <div class="status-line">
-          <span class="dot live" id="statusDot"></span>
-          <span id="statusText">Listening</span>
-        </div>
-        <div class="mood">
-          <span class="mood-name">Mood</span>
-          <span class="meter"><i id="moodFill"></i></span>
-          <span id="moodLabel" class="mood-label">Calm</span>
-        </div>
-        <p id="lastCaption" class="last" hidden></p>
         <p id="engineLine" class="engine"></p>
       </section>
 
-      <section class="card quick">
-        <div class="field">
-          <span class="label">Tone</span>
-          <div class="segmented" id="tone" role="radiogroup" aria-label="Tone">
-            <button role="radio" data-value="light">Light</button>
-            <button role="radio" data-value="polite">Polite</button>
-            <button role="radio" data-value="gracious">Gracious</button>
-          </div>
+      <section class="group" aria-labelledby="audioTitle">
+        <div class="group-head">
+          <h2 id="audioTitle">Audio</h2>
+          <button id="helpToggle" class="link" aria-expanded="false" aria-controls="routingHelp">Connect Zoom or Teams</button>
         </div>
-        <div class="field">
-          <span class="label">Voice</span>
-          <div class="segmented" id="character" role="radiogroup" aria-label="Voice character">
-            <button role="radio" data-value="mellow">Mellow</button>
-            <button role="radio" data-value="natural">Natural</button>
-            <button role="radio" data-value="bright">Bright</button>
-          </div>
+        <div class="rows card">
+          <label class="row">
+            <span class="row-label">Listen to</span>
+            <select id="inputDevice"></select>
+          </label>
+          <label class="row">
+            <span class="row-label">Play to</span>
+            <select id="outputDevice"></select>
+          </label>
         </div>
-        <label class="field switch-field">
-          <span class="label">Speak the polite version</span>
-          <input type="checkbox" id="speak" class="switch" />
-        </label>
-        <label class="field switch-field">
-          <span class="label">Floating captions</span>
-          <input type="checkbox" id="captions" class="switch" />
-        </label>
-        <div class="field">
-          <label class="label" for="origVol">Real call audio underneath</label>
-          <div class="range-row">
-            <input type="range" id="origVol" min="0" max="100" step="5" />
-            <output id="origVolOut">10%</output>
+        <p id="routingHint" class="hint"></p>
+        <div id="routingHelp" class="help card" hidden>
+          <div class="help-os" data-os="darwin">
+            <ol>
+              <li>Install <a href="https://existential.audio/blackhole/" target="_blank" rel="noopener">BlackHole 2ch</a> (free).</li>
+              <li>In Zoom: Settings ▸ Audio ▸ Speaker <b>BlackHole 2ch</b>. In Teams: Settings ▸ Devices ▸ Speaker <b>BlackHole 2ch</b>.</li>
+              <li>Here: listen to <b>BlackHole 2ch</b>, play to <b>your headphones</b>.</li>
+            </ol>
+          </div>
+          <div class="help-os" data-os="win32">
+            <ol>
+              <li>Install <a href="https://vb-audio.com/Cable/" target="_blank" rel="noopener">VB-CABLE</a> (free) and restart your PC.</li>
+              <li>In Zoom or Teams, set the speaker to <b>CABLE Input (VB-Audio Virtual Cable)</b>.</li>
+              <li>Here: listen to <b>CABLE Output</b>, play to <b>your headphones</b>.</li>
+            </ol>
+          </div>
+          <div class="help-os" data-os="linux">
+            <ol>
+              <li>Create a virtual cable in a terminal:<code>pactl load-module module-null-sink sink_name=virtual_cable sink_properties=device.description=Virtual_Cable</code></li>
+              <li>In the call app, set the speaker to <b>Virtual_Cable</b>.</li>
+              <li>Here: listen to <b>Monitor of Virtual_Cable</b>, play to <b>your headphones</b>.</li>
+            </ol>
+          </div>
+          <p class="hint">Your microphone is untouched, so the other side hears you as normal. Only the call's sound passes through Smile &amp; Wave.</p>
+        </div>
+      </section>
+
+      <section class="group" aria-labelledby="filterTitle">
+        <div class="group-head">
+          <h2 id="filterTitle">Filter</h2>
+        </div>
+        <div class="rows card">
+          <div class="row">
+            <span class="row-label">Tone</span>
+            <div class="segmented" id="tone" role="radiogroup" aria-label="Tone">
+              <button role="radio" data-value="light">Light</button>
+              <button role="radio" data-value="polite">Polite</button>
+              <button role="radio" data-value="gracious">Gracious</button>
+            </div>
+          </div>
+          <div class="row">
+            <span class="row-label">Voice</span>
+            <div class="segmented" id="character" role="radiogroup" aria-label="Voice character">
+              <button role="radio" data-value="mellow">Mellow</button>
+              <button role="radio" data-value="natural">Natural</button>
+              <button role="radio" data-value="bright">Bright</button>
+            </div>
+          </div>
+          <label class="row">
+            <span class="row-label">Speak the polite version</span>
+            <input type="checkbox" id="speak" class="switch" />
+          </label>
+          <label class="row">
+            <span class="row-label">Floating captions</span>
+            <input type="checkbox" id="captions" class="switch" />
+          </label>
+          <div class="row">
+            <label class="row-label" for="origVol">Real call underneath</label>
+            <div class="range-row">
+              <input type="range" id="origVol" min="0" max="100" step="5" />
+              <output id="origVolOut" class="mono">10%</output>
+            </div>
           </div>
         </div>
       </section>
 
       <footer class="foot">
-        <span class="exports">
-          <button id="exportTxt" class="link" hidden>Export .txt</button>
-          <button id="exportOdt" class="link" hidden>.odt</button>
+        <span class="exports" id="exports" hidden>
+          <span>Transcript</span>
+          <button id="exportTxt" class="link">.txt</button>
+          <button id="exportOdt" class="link">.odt</button>
         </span>
-        <span class="hint" id="shortcutHint">Shortcut <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></span>
+        <span class="spacer"></span>
+        <span id="version" class="version mono"></span>
       </footer>
     </main>
     <script type="module" src="app.js"></script>

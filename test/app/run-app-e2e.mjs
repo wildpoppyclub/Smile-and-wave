@@ -24,6 +24,20 @@ const electronPath = require('electron');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SHOTS = process.env.SHOTS ? path.resolve(process.env.SHOTS) : null;
+
+// A page screenshot leaves out the window buttons, which the native frame draws over the
+// title bar, so docs shots of a whole window are cut from a grab of the (virtual) display.
+async function windowShot(app, title, file) {
+  const { bounds, scale } = await app.evaluate(({ BrowserWindow, screen }, t) => ({
+    bounds: BrowserWindow.getAllWindows().find((w) => w.getTitle() === t).getBounds(),
+    scale: screen.getPrimaryDisplay().scaleFactor,
+  }), title);
+  const px = (n) => Math.round(n * scale);
+  const grab = `${file}.screen.png`;
+  execFileSync('import', ['-window', 'root', grab]);
+  execFileSync('convert', [grab, '-crop', `${px(bounds.width)}x${px(bounds.height)}+${px(bounds.x)}+${px(bounds.y)}`, '+repage', file]);
+  rmSync(grab);
+}
 const tmp = mkdtempSync(path.join(os.tmpdir(), 'saw-app-e2e-'));
 const HOSTS = ['api.anthropic.com', 'api.deepgram.com', 'api.elevenlabs.io'];
 const FIRST_POLITE = "I've mentioned three times now that the invoice is wrong";
@@ -98,8 +112,10 @@ async function main() {
   try {
     const control = await windowByPath(app, '/app/renderer/index.html');
     const captions = await windowByPath(app, '/app/renderer/captions.html');
-    await control.locator('#setupBanner').waitFor({ state: 'visible', timeout: 10000 });
-    log('app started: main window and (hidden) captions window; setup banner asks for keys');
+    await control.locator('#setupCard').waitFor({ state: 'visible', timeout: 10000 });
+    assert.equal(await control.locator('#startBtn').isDisabled(), true, 'Start waits for a Deepgram key');
+    assert.equal(await control.locator('#setupHide').isVisible(), false, 'the required key step cannot be skipped');
+    log('app started: main window and (hidden) captions window; the setup checklist asks for keys');
 
     const served = await control.evaluate(async () => ({
       inside: (await fetch('/extension/manifest.json')).status,
@@ -107,6 +123,20 @@ async function main() {
     }));
     assert.deepEqual(served, { inside: 200, outside: 404 });
     log('the app serves only its own app/ and extension/ files');
+
+    // Keys can be pasted straight into the checklist; a key in the wrong box is caught.
+    const dgStep = control.locator('#stepDeepgram');
+    await dgStep.locator('input').fill(KEYS.anthropic);
+    await dgStep.locator('button[type="submit"]').click();
+    await dgStep.locator('.step-error', { hasText: 'Claude key' }).waitFor({ timeout: 5000 });
+    await dgStep.locator('input').fill(KEYS.deepgram);
+    await dgStep.locator('input').press('Enter');
+    await control.locator('#stepDeepgram.done').waitFor({ timeout: 5000 });
+    await control.locator('#stepClaude.open input').waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await control.locator('#startBtn').isDisabled(), false, 'Start is enabled once Deepgram is set');
+    const savedKey = await control.evaluate(async () => (await chrome.storage.local.get('settings')).settings?.deepgramApiKey);
+    assert.equal(savedKey, KEYS.deepgram);
+    log('a Deepgram key pasted into the checklist is saved (a Claude key pasted there is caught); the next step opens');
 
     await control.evaluate(async (keys) => {
       await chrome.storage.local.set({
@@ -121,13 +151,18 @@ async function main() {
         },
       });
     }, KEYS);
-    await control.locator('#setupBanner').waitFor({ state: 'hidden', timeout: 5000 });
+    await control.locator('#stepClaude.done').waitFor({ timeout: 5000 });
     const inputs = await waitFor(async () => {
       const list = await control.locator('#inputDevice option').allTextContents();
       return list.some((t) => /Fake/.test(t)) && list;
     }, { what: 'audio inputs to be listed' });
-    await waitFor(async () => (await control.locator('#levelFill').evaluate((el) => parseFloat(el.style.width) || 0)) > 5, { what: 'input level meter to move' });
-    log(`keys saved; devices listed (${inputs.length} inputs) and the level meter shows sound coming in`);
+    // No virtual cable on a test machine: that step stays open, and can be hidden.
+    assert.equal(await control.locator('#stepCable.done').count(), 0);
+    assert.match(await control.locator('#setupCount').textContent(), /2 of 3/);
+    await control.locator('#setupHide').click();
+    await control.locator('#setupCard').waitFor({ state: 'hidden', timeout: 5000 });
+    await waitFor(async () => Number(await control.locator('#wave').getAttribute('data-level')) > 5, { what: 'the waveform to show sound coming in' });
+    log(`keys saved; devices listed (${inputs.length} inputs); the waveform shows sound coming in; setup can be hidden once Deepgram is set`);
 
     await control.locator('#helpToggle').click();
     const os = { darwin: 'darwin', win32: 'win32' }[process.platform] || 'linux';
@@ -181,7 +216,7 @@ async function main() {
         document.getElementById('outputDevice').selectedOptions[0].textContent = 'AirPods Pro';
         const hint = document.getElementById('routingHint');
         hint.classList.remove('warn');
-        hint.textContent = "Listening to BlackHole 2ch. Set your call app's speaker to it, and wear headphones.";
+        hint.textContent = "Set your call app's speaker to BlackHole 2ch, and wear headphones.";
       });
       await waitFor(async () => {
         const content = await overlay.locator('.root').evaluate((el) => Math.ceil(el.getBoundingClientRect().height + 2));
@@ -190,7 +225,14 @@ async function main() {
       }, { what: 'captions window to fit its content' });
       await new Promise((r) => setTimeout(r, 400));
       mkdirSync(SHOTS, { recursive: true });
-      await control.screenshot({ path: path.join(SHOTS, 'app-main-running.png') });
+      // Side by side, so the captions window doesn't cover the main window in the screen grab.
+      await app.evaluate(({ BrowserWindow }) => {
+        const all = BrowserWindow.getAllWindows();
+        all.find((w) => w.getTitle() === 'Smile & Wave').setPosition(0, 0);
+        all.find((w) => w.getTitle() === 'Smile & Wave captions').setPosition(440, 20);
+      });
+      await new Promise((r) => setTimeout(r, 400));
+      await windowShot(app, 'Smile & Wave', path.join(SHOTS, 'app-main-running.png'));
       await captions.screenshot({ path: path.join(SHOTS, 'app-captions.png'), omitBackground: true });
     }
 
@@ -207,7 +249,8 @@ async function main() {
     await settings.waitForLoadState('domcontentloaded');
     await waitFor(async () => (await settings.locator('#deepgramApiKey').inputValue()) === KEYS.deepgram, { what: 'settings to load keys' });
     assert.equal(await settings.locator('#notes').isVisible(), false, 'Google live notes are extension-only');
-    assert.equal(await settings.locator('.how[data-app-only]').isVisible(), true);
+    assert.equal(await settings.locator('.page-head p[data-app-only]').isVisible(), true, 'app-only text is shown in the app');
+    assert.equal(await settings.locator('.page-head p[data-ext-only]').isVisible(), false, 'extension-only text is hidden in the app');
     await settings.locator('.segmented[data-setting="voiceCharacter"] button[data-value="natural"]').click();
     await waitFor(async () => (await control.locator('#character button[data-value="natural"]').getAttribute('aria-checked')) === 'true', { what: 'main window to pick up the change' });
     await settings.locator('.segmented[data-setting="voiceCharacter"] button[data-value="mellow"]').click();

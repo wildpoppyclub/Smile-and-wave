@@ -123,7 +123,7 @@ Frustrated; mentioned involving a lawyer.`;
 export async function startMockServer({ cert, key, fixturesDir, port = 0 }) {
   const log = { anthropic: [], notes: [], models: 0, speak: [], eleven: [], listen: [], projects: [], pages: 0, auth: [], docsCalls: [] };
   // Fake Google: one token per sign-in, mapped to whichever email the test chose next.
-  const google = { nextEmail: 'ty@example.com', tokens: new Map(), docs: new Map(), redirectUri: null };
+  const google = { nextEmail: 'sam@example.com', tokens: new Map(), docs: new Map(), redirectUri: null };
   const bearer = (req) => (req.headers.authorization || '').replace(/^Bearer /, '');
   const googleUser = (req) => google.tokens.get(bearer(req)) || null;
   const json = (res, status, body) => {

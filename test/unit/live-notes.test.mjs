@@ -42,11 +42,11 @@ test('appended lines land at the end with the right styling ranges', () => {
   const at = new Date(2026, 11, 1, 10, 32).getTime();
   doc.apply(appendRequests(doc.endIndex, [
     { at, speaker: 'Speaker 1', text: 'Please fix the invoice by Friday.', original: 'Fix the damn invoice by Friday.' },
-    { at, speaker: 'Ty', text: 'Will do.' },
+    { at, speaker: 'Sam', text: 'Will do.' },
   ]));
-  assert.match(doc.text, /New lines are added at the end\.\n10:32 {2}Speaker 1 {2}Please fix the invoice by Friday\.\nOriginal: Fix the damn invoice by Friday\.\n10:32 {2}Ty {2}Will do\.\n$/);
+  assert.match(doc.text, /New lines are added at the end\.\n10:32 {2}Speaker 1 {2}Please fix the invoice by Friday\.\nOriginal: Fix the damn invoice by Friday\.\n10:32 {2}Sam {2}Will do\.\n$/);
   const bold = doc.styles.filter((s) => s.style?.bold === true).map((s) => s.text);
-  assert.deepEqual(bold, ['Speaker 1', 'Ty']);
+  assert.deepEqual(bold, ['Speaker 1', 'Sam']);
   const gray = doc.styles.filter((s) => s.type === 'updateTextStyle' && s.style?.foregroundColor && !s.style.italic).map((s) => s.text);
   assert.deepEqual(gray, ['10:32', '10:32']);
   const orig = doc.styles.find((s) => s.style?.italic === true && s.text.startsWith('Original:'));
@@ -61,7 +61,7 @@ test('notes block can be replaced repeatedly, around human edits', () => {
   const doc = freshDoc();
   const at = Date.now();
   doc.apply(appendRequests(doc.endIndex, [{ at, speaker: 'Speaker 1', text: 'Hello.' }]));
-  const notes1 = 'Summary\nThe client wants the invoice fixed.\n\nAction items\n• Ty: fix the invoice (Friday)';
+  const notes1 = 'Summary\nThe client wants the invoice fixed.\n\nAction items\n• Sam: fix the invoice (Friday)';
   doc.apply(replaceNotesRequests(rangesOf(doc), notes1));
   assert.deepEqual(doc.namedText(NOTES_RANGE), [notes1]);
   const bold = doc.styles.filter((s) => s.style?.bold === true).map((s) => s.text);
@@ -172,7 +172,7 @@ test('notes composer sends the right request and cleans the reply', async () => 
   for (const model of ['claude-opus-5-5', 'claude-haiku-5-5']) {
     seen.length = 0;
     refuse = false;
-    const c = new NotesComposer({ apiKey: 'k', baseURL, model, myName: 'Ty' });
+    const c = new NotesComposer({ apiKey: 'k', baseURL, model, myName: 'Sam' });
     const r = await c.compose({ previousNotes: '', lines });
     assert.equal(r.refusal, false);
     assert.equal(r.text, 'Summary\nInvoice issue.\n• item one');
@@ -181,7 +181,7 @@ test('notes composer sends the right request and cleans the reply', async () => 
     assert.ok(!body.stream);
     assert.equal(body.output_config.effort, 'low');
     assert.match(body.system[0].text, /You keep the shared notes/);
-    assert.match(body.system[0].text, /"Ty" are their own words/);
+    assert.match(body.system[0].text, /"Sam" are their own words/);
     assert.match(body.messages[0].content, /Speaker 1: Fix the invoice by Friday\./);
     if (model === 'claude-opus-5-5') {
       assert.equal(body.fallbacks, 'default');

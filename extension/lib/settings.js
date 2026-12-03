@@ -57,7 +57,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   liveNotesSummary: true, // keep the AI notes block up to date (doc owner only)
   liveNotesOriginals: false, // also write the original wording under each line
   liveNotesMic: false, // add your own voice from the microphone
-  myName: '', // how your own lines are labelled, e.g. "Ty"
+  myName: '', // how your own lines are labelled, e.g. "Sam"
 
   // Advanced: alternative endpoints (e.g. a company gateway). Empty = default.
   anthropicBaseUrl: '',

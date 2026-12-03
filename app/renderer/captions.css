@@ -1,1 +1,15 @@
+/* The captions window: the overlay fills it, on a transparent background.
+   Geist is declared here, in the document, so the overlay's shadow tree can use it. */
+@font-face {
+  font-family: "Geist";
+  src: url("/extension/ui/fonts/Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: block;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("/extension/ui/fonts/GeistMono-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: block;
+}
 html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }

@@ -2,6 +2,7 @@ import { MODELS, TTS_PROVIDERS } from '../lib/constants.js';
 import { ROLES } from '../lib/gdocs.js';
 import { buildOdt, odtFilename } from '../lib/odt.js';
 import { loadSettings, missingKeys, saveSettings } from '../lib/settings.js';
+import { paintRanges } from '../ui/controls.js';
 
 const $ = (id) => document.getElementById(id);
 let tab = null;
@@ -88,7 +89,7 @@ function render() {
     const dot = $('statusDot');
     dot.className = `dot ${status === 'paused' ? 'paused' : status === 'reconnecting' ? 'warn' : 'live'}`;
     $('statusText').textContent =
-      status === 'paused' ? 'Paused: you hear the call as-is' : status === 'reconnecting' ? 'Reconnecting…' : `Listening on ${session.host || 'this tab'}`;
+      status === 'paused' ? 'Paused · you hear the call as-is' : status === 'reconnecting' ? 'Reconnecting…' : `Listening on ${session.host || 'this tab'}`;
     $('pauseBtn').textContent = session.paused ? 'Resume' : 'Pause';
     setMood(session.mood, session.moodLabel);
     const last = session.lastCaption;
@@ -105,6 +106,7 @@ function render() {
     $('origVol').value = String(Math.round(settings.originalVolume * 100));
     $('origVolOut').textContent = `${Math.round(settings.originalVolume * 100)}%`;
   }
+  paintRanges();
 }
 
 function ago(ts) {

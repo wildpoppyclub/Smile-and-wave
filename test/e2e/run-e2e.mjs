@@ -141,17 +141,17 @@ async function main() {
           googleClientId: clientId,
           liveNotesAuto: true,
           liveNotesOriginals: true,
-          myName: 'Ty',
+          myName: 'Sam',
         },
       });
     }, { keys: KEYS, clientId: GOOGLE_CLIENT_ID });
     log('test keys saved (all API hosts are mocked)');
 
-    // Connect Google from the settings page (the mock signs in ty@example.com).
+    // Connect Google from the settings page (the mock signs in sam@example.com).
     await freshLoad(options);
     assert.equal(await options.locator('#redirectUrl').textContent(), `https://${extId}.chromiumapp.org/`);
     await options.locator('#googleConnect').click();
-    await options.locator('#googleState', { hasText: 'Connected as ty@example.com' }).waitFor({ timeout: 15000 });
+    await options.locator('#googleState', { hasText: 'Connected as sam@example.com' }).waitFor({ timeout: 15000 });
     const auth = mock.log.auth.at(-1);
     assert.equal(auth.client_id, GOOGLE_CLIENT_ID);
     assert.equal(auth.redirect_uri, `https://${extId}.chromiumapp.org/`);
@@ -230,7 +230,7 @@ async function main() {
     const notesReq = mock.log.notes[0];
     assert.equal(notesReq.body.model, 'claude-opus-5-5');
     assert.equal(notesReq.body.fallbacks, 'default');
-    assert.match(notesReq.body.system[0].text, /"Ty" are their own words/);
+    assert.match(notesReq.body.system[0].text, /"Sam" are their own words/);
     const writes = mock.log.docsCalls.filter((c) => c.op === 'batchUpdate' && c.id === doc.documentId);
     assert.ok(writes.slice(1).every((w) => w.writeControl?.targetRevisionId), 'every write after the template merges with collaborators');
     log(`live Google Doc created and filled as people speak (${writes.length} writes, AI notes refreshed ${mock.log.notes.length}x)`);
@@ -294,7 +294,7 @@ async function main() {
     const perm = doc.permissions.find((p) => p.emailAddress === 'marco@example.com');
     assert.equal(perm.role, 'writer');
     assert.equal(perm.notified, true);
-    assert.match(perm.message, /Ty shared the live notes/);
+    assert.match(perm.message, /Sam shared the live notes/);
     await popup.locator('#shareEmail').fill('client@example.org');
     await popup.locator('#shareRole').selectOption('reader');
     await popup.locator('#shareNotify').uncheck();
@@ -353,7 +353,7 @@ async function main() {
       await waitFor(async () => (await callB.locator('smile-and-wave-overlay').count()) === 0, { what: "Marco's overlay to close" });
     } finally {
       await marco.close().catch(() => {});
-      mock.google.nextEmail = 'ty@example.com';
+      mock.google.nextEmail = 'sam@example.com';
     }
     log('a second Smile & Wave (Marco, signed in separately) joined the same doc and wrote his side');
 
@@ -446,9 +446,16 @@ print(json.dumps({"first": first.filename, "stored": first.compress_type == 0, "
     assert.equal(tts.body.model_id, 'eleven_flash_v2_5');
     assert.deepEqual(tts.body.voice_settings, { stability: 0.82, similarity_boost: 0.7, style: 0, use_speaker_boost: true, speed: 0.93 });
     log('ElevenLabs key: voice switches to ElevenLabs, the calmest voice is picked, mellow settings are sent');
-    await options.setViewportSize({ width: 1280, height: 900 });
-    await options.evaluate(() => window.scrollTo(0, 0));
-    await shot(options, 'settings', { fullPage: true });
+    await options.setViewportSize({ width: 1280, height: 860 });
+    await options.evaluate(() => {
+      document.getElementById('content').style.scrollBehavior = 'auto';
+      document.getElementById('content').scrollTop = 0;
+      document.getElementById('toast').hidden = true;
+    });
+    await options.mouse.move(640, 4);
+    await options.waitForTimeout(300); // let the sidebar highlight settle on the top section
+    await shot(options, 'settings');
+    if (SHOTS) await options.locator('#notes').screenshot({ path: path.join(SHOTS, 'live-notes-settings.png') });
 
     // Microphone test, in a fresh browser with Chrome's fake microphone.
     await context.close();

@@ -111,6 +111,8 @@ contextBridge.exposeInMainWorld('sawChrome', {
 });
 
 contextBridge.exposeInMainWorld('sawApp', {
+  platform: process.platform,
+  setTheme: (dark) => ipcRenderer.invoke('app:theme', Boolean(dark)),
   info: () => ipcRenderer.invoke('app:info'),
   relay: (msg) => ipcRenderer.invoke('app:relay', msg),
   sessionState: (state) => ipcRenderer.invoke('app:session-state', state),

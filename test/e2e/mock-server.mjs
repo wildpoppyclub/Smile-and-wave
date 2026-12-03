@@ -193,8 +193,15 @@ export async function startMockServer({ cert, key, fixturesDir, port = 0 }) {
 
     if (host === 'api.elevenlabs.io') {
       if (url.pathname === '/v1/voices') {
-        res.writeHead(200, { 'content-type': 'application/json' });
-        return res.end(JSON.stringify({ voices: [{ voice_id: 'voice-calm', name: 'Calm Clara' }] }));
+        log.elevenVoices = (log.elevenVoices || 0) + 1;
+        if (req.headers['xi-api-key'] !== KEYS.elevenlabs) return json(res, 401, { detail: { status: 'invalid_api_key' } });
+        return json(res, 200, {
+          voices: [
+            { voice_id: 'voice-hype', name: 'Blaze', labels: { description: 'energetic', use_case: 'advertisement' } },
+            { voice_id: 'voice-calm', name: 'Clara', labels: { description: 'calm, soft', gender: 'female', use_case: 'narration' } },
+            { voice_id: 'voice-news', name: 'Newsy', labels: { description: 'crisp', use_case: 'news' } },
+          ],
+        });
       }
       const m = url.pathname.match(/^\/v1\/text-to-speech\/([^/]+)\/stream$/);
       if (m && req.method === 'POST') {

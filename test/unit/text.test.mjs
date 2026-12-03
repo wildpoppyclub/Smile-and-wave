@@ -103,3 +103,34 @@ test('user message wraps context, delivery and utterance', () => {
   assert.match(m, /<delivery>Vocal delivery: loud\.<\/delivery>/);
   assert.match(m, /<utterance speaker="Speaker 2">\nFix it now\n<\/utterance>/);
 });
+
+test('calm ElevenLabs voices are ranked first', async () => {
+  const { rankVoices, calmScore } = await import('../../extension/lib/voice-rank.js');
+  const voices = [
+    { voice_id: 'a', name: 'Blaze', labels: { description: 'energetic', use_case: 'advertisement' } },
+    { voice_id: 'b', name: 'Clara', labels: { description: 'calm, soft', gender: 'female', use_case: 'narration' } },
+    { voice_id: 'c', name: 'Plain', labels: {} },
+    { voice_id: 'd', name: 'Warm Will', description: 'A warm, reassuring voice.' },
+  ];
+  const ranked = rankVoices(voices);
+  assert.deepEqual(ranked.map((v) => v.id), ['b', 'd', 'c', 'a']);
+  assert.match(ranked[0].label, /^Clara \(calm, soft, female · narration\) · recommended$/);
+  assert.ok(calmScore(voices[0]) < 0);
+  assert.equal(rankVoices([{ voice_id: 'x', name: 'X' }])[0].label, 'X'); // nothing calm: no "recommended"
+});
+
+test('voice character shapes the ElevenLabs request', async () => {
+  const { elevenlabsBody } = await import('../../extension/lib/tts.js');
+  const mellow = elevenlabsBody({ voiceCharacter: 'mellow', speechRate: 1, elevenlabsModel: 'eleven_flash_v2_5' }, 'Hello there.', 'Before.');
+  assert.deepEqual(mellow, {
+    text: 'Hello there.',
+    model_id: 'eleven_flash_v2_5',
+    voice_settings: { stability: 0.82, similarity_boost: 0.7, style: 0, use_speaker_boost: true, speed: 0.93 },
+    previous_text: 'Before.',
+  });
+  const bright = elevenlabsBody({ voiceCharacter: 'bright', speechRate: 1.3 }, 'Hi.');
+  assert.equal(bright.voice_settings.speed, 1.2); // clamped to ElevenLabs' range
+  assert.equal(bright.voice_settings.stability, 0.45);
+  assert.ok(!('previous_text' in bright));
+  assert.equal(elevenlabsBody({ voiceCharacter: 'nonsense' }, 'x').voice_settings.stability, 0.82); // defaults to mellow
+});

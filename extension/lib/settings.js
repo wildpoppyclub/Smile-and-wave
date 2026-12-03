@@ -31,7 +31,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   elevenlabsVoiceId: '',
   elevenlabsModel: 'eleven_flash_v2_5',
   voicePerSpeaker: true,
-  speechRate: 1.05,
+  voiceCharacter: 'mellow', // mellow | natural | bright
+  speechRate: 1,
   maxBacklogSec: 12,
 
   // Mix
@@ -93,6 +94,7 @@ export function normalizeSettings(stored) {
   }
   for (const k of ['anthropicApiKey', 'deepgramApiKey', 'elevenlabsApiKey', 'googleClientId']) out[k] = out[k].trim();
   out.myName = out.myName.replace(/[\r\n<>]/g, ' ').trim().slice(0, 40);
+  if (!['mellow', 'natural', 'bright'].includes(out.voiceCharacter)) out.voiceCharacter = 'mellow';
   return out;
 }
 
@@ -131,7 +133,7 @@ export async function saveSettings(patch) {
 
 /** Keys that only affect playback/overlay and can be applied without reconnecting. */
 export const LIVE_KEYS = new Set([
-  'speak', 'ttsProvider', 'browserVoice', 'deepgramVoice', 'elevenlabsVoiceId', 'elevenlabsModel',
+  'speak', 'ttsProvider', 'browserVoice', 'deepgramVoice', 'elevenlabsVoiceId', 'elevenlabsModel', 'voiceCharacter',
   'voicePerSpeaker', 'speechRate', 'maxBacklogSec', 'originalVolume',
   'showCaptions', 'captionSize', 'captionCount', 'showMood', 'allowReveal', 'softenVideo', 'keepTranscript',
   'googleClientId', 'liveNotesAuto', 'liveNotesSummary', 'liveNotesOriginals', 'myName',

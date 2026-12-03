@@ -63,7 +63,12 @@ export class Pipeline {
     const s = this.settings;
     if (!s.deepgramApiKey) throw new Error('Add your Deepgram API key in Settings first: it powers the live transcription.');
 
-    this.audio = new AudioGraph(this.stream, { originalVolume: s.originalVolume, monitor: this.monitorOriginal });
+    this.audio = new AudioGraph(this.stream, {
+      originalVolume: s.originalVolume,
+      monitor: this.monitorOriginal,
+      character: s.voiceCharacter,
+      sinkId: this.host.sinkId || '',
+    });
     await this.audio.init(this.host.workletUrl);
 
     this.tone = new ToneTracker({ frameSeconds: 512 / this.audio.sttSampleRate });
@@ -289,6 +294,7 @@ export class Pipeline {
     const prev = this.settings;
     this.settings = next;
     this.audio?.setOriginalVolume(next.originalVolume);
+    this.audio?.setCharacter(next.voiceCharacter);
     this.speech?.setSettings(next);
     if (REWRITE_SETTING_KEYS.some((k) => prev[k] !== next[k])) {
       if (prev.anthropicApiKey !== next.anthropicApiKey || prev.model !== next.model) {

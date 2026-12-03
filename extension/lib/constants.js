@@ -82,6 +82,26 @@ export const TTS_PROVIDERS = [
   { id: 'elevenlabs', label: 'ElevenLabs', note: 'Most natural voices, needs an ElevenLabs key.' },
 ];
 
+// How the polite voice sounds. Applied on top of the chosen voice and speed.
+export const VOICE_CHARACTERS = [
+  { id: 'mellow', label: 'Mellow', note: 'Slower, steadier and warmer. Easy to listen to for a whole call.' },
+  { id: 'natural', label: 'Natural', note: 'The voice as it was designed.' },
+  { id: 'bright', label: 'Bright', note: 'A little quicker and livelier.' },
+];
+
+// speed/pitch multiply the user's speaking speed; stability/similarity/style are
+// ElevenLabs voice settings (higher stability = calmer, more even delivery);
+// warmth turns on a gentle EQ that rounds off harsh high frequencies.
+export const CHARACTER_PROFILES = {
+  mellow: { speed: 0.93, pitch: 0.94, stability: 0.82, similarity: 0.7, style: 0, warmth: true },
+  natural: { speed: 1, pitch: 1, stability: 0.6, similarity: 0.75, style: 0, warmth: false },
+  bright: { speed: 1.05, pitch: 1.06, stability: 0.45, similarity: 0.8, style: 0.2, warmth: false },
+};
+
+export function characterProfile(id) {
+  return CHARACTER_PROFILES[id] || CHARACTER_PROFILES.mellow;
+}
+
 export const DEEPGRAM_VOICES = [
   'aura-2-thalia-en',
   'aura-2-athena-en',

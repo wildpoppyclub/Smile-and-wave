@@ -6,7 +6,7 @@
 // the backlog grows too long (someone rants faster than we can speak), the
 // oldest queued sentences are skipped; they stay visible in the captions.
 
-import { DEFAULT_BASE_URLS, ELEVENLABS_FALLBACK_VOICE } from './constants.js';
+import { characterProfile, DEFAULT_BASE_URLS, ELEVENLABS_FALLBACK_VOICE } from './constants.js';
 import { PcmStreamPlayer } from './pcm-player.js';
 
 const CHARS_PER_SECOND = 15; // rough speaking speed at rate 1.0
@@ -43,7 +43,26 @@ export function elevenlabsTtsUrl({ voiceId, baseUrl }) {
   return `${base}/v1/text-to-speech/${encodeURIComponent(voiceId || ELEVENLABS_FALLBACK_VOICE)}/stream?output_format=pcm_24000`;
 }
 
-function startCloudRequest(settings, text, voice, signal) {
+/** ElevenLabs request body: voice settings follow the chosen voice character. */
+export function elevenlabsBody(settings, text, previousText) {
+  const p = characterProfile(settings.voiceCharacter);
+  const body = {
+    text,
+    model_id: settings.elevenlabsModel || 'eleven_flash_v2_5',
+    voice_settings: {
+      stability: p.stability,
+      similarity_boost: p.similarity,
+      style: p.style,
+      use_speaker_boost: true,
+      speed: Math.round(clamp((settings.speechRate || 1) * p.speed, 0.7, 1.2) * 100) / 100,
+    },
+  };
+  // The sentence before this one, so the voice carries its tone across sentences.
+  if (previousText) body.previous_text = previousText.slice(-400);
+  return body;
+}
+
+function startCloudRequest(settings, text, voice, signal, previousText) {
   if (settings.ttsProvider === 'deepgram') {
     return fetch(deepgramTtsUrl({ voice: voice.voice, baseUrl: settings.deepgramBaseUrl }), {
       method: 'POST',
@@ -55,17 +74,7 @@ function startCloudRequest(settings, text, voice, signal) {
   return fetch(elevenlabsTtsUrl({ voiceId: voice.voiceId, baseUrl: settings.elevenlabsBaseUrl }), {
     method: 'POST',
     headers: { 'xi-api-key': settings.elevenlabsApiKey, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      text,
-      model_id: settings.elevenlabsModel || 'eleven_flash_v2_5',
-      voice_settings: {
-        stability: 0.6,
-        similarity_boost: 0.75,
-        style: 0,
-        use_speaker_boost: true,
-        speed: clamp(settings.speechRate || 1, 0.7, 1.2),
-      },
-    }),
+    body: JSON.stringify(elevenlabsBody(settings, text, previousText)),
     signal,
   });
 }
@@ -184,7 +193,8 @@ export class SpeechQueue {
   push(seq, text) {
     const slot = this.slots.get(seq);
     if (!slot || !this.enabled || !text) return;
-    slot.items.push({ text, state: 'queued', prefetch: null });
+    const previous = slot.items.at(-1)?.text || '';
+    slot.items.push({ text, previous, state: 'queued', prefetch: null });
     this.enforceBacklog();
     this.prefetch();
     this.wake();
@@ -252,11 +262,12 @@ export class SpeechQueue {
     const lang = s.outputLanguage && s.outputLanguage !== 'same'
       ? LANG_CODES[s.outputLanguage]
       : s.sttLanguage && s.sttLanguage !== 'multi' ? s.sttLanguage : undefined;
+    const p = characterProfile(s.voiceCharacter);
     return {
       voiceName: s.browserVoice || undefined,
       lang: s.browserVoice ? undefined : lang,
-      pitch: s.voicePerSpeaker ? BROWSER_PITCHES[idx % BROWSER_PITCHES.length] : 1,
-      rate: s.speechRate || 1,
+      pitch: (s.voicePerSpeaker ? BROWSER_PITCHES[idx % BROWSER_PITCHES.length] : 1) * p.pitch,
+      rate: (s.speechRate || 1) * p.speed,
     };
   }
 
@@ -272,7 +283,7 @@ export class SpeechQueue {
       ahead += 1;
       if (!item.prefetch) {
         const ac = new AbortController();
-        item.prefetch = new ChunkBuffer(startCloudRequest(this.settings, item.text, this.voiceFor(slot.speaker), ac.signal), ac);
+        item.prefetch = new ChunkBuffer(startCloudRequest(this.settings, item.text, this.voiceFor(slot.speaker), ac.signal, item.previous), ac);
       }
     }
   }
@@ -354,7 +365,7 @@ export class SpeechQueue {
     if (this.isCloud() && this.player) {
       if (!item.prefetch) {
         const ac = new AbortController();
-        item.prefetch = new ChunkBuffer(startCloudRequest(this.settings, item.text, this.voiceFor(speaker), ac.signal), ac);
+        item.prefetch = new ChunkBuffer(startCloudRequest(this.settings, item.text, this.voiceFor(speaker), ac.signal, item.previous), ac);
       }
       await this.player.play(item.prefetch.read(), { sampleRate: 24000 });
       return;
@@ -365,9 +376,10 @@ export class SpeechQueue {
   async speakBrowserSafe(text, speaker) {
     if (!this.speakBrowser) return;
     const v = this.voiceFor(speaker);
+    const p = characterProfile(this.settings.voiceCharacter);
     const browserVoice = this.settings.ttsProvider === 'browser'
       ? v
-      : { voiceName: this.settings.browserVoice || undefined, pitch: 1, rate: this.settings.speechRate || 1 };
+      : { voiceName: this.settings.browserVoice || undefined, pitch: p.pitch, rate: (this.settings.speechRate || 1) * p.speed };
     const result = await this.speakBrowser(text, browserVoice);
     if (result === 'error') this.warnOnce('browser-tts', "Chrome's built-in voice failed to speak. Check the voice in Settings.");
   }

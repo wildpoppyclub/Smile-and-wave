@@ -9,15 +9,18 @@ import {
   SOFTENING_LEVELS,
   STT_LANGUAGES,
   TTS_PROVIDERS,
+  VOICE_CHARACTERS,
 } from '../lib/constants.js';
 import { Pipeline } from '../lib/pipeline.js';
 import { moodLabel } from '../lib/pipeline-utils.js';
 import { buildSystemPrompt } from '../lib/prompt.js';
 import { classifyError, Rewriter } from '../lib/rewriter.js';
 import { SentenceStream } from '../lib/sentences.js';
-import { loadSettings, saveSettings } from '../lib/settings.js';
+import { loadSettings, normalizeSettings, saveSettings } from '../lib/settings.js';
 import { soften } from '../lib/softener.js';
 import { SpeechQueue } from '../lib/tts.js';
+import { createVoiceChain } from '../lib/voice-tone.js';
+import { rankVoices } from '../lib/voice-rank.js';
 
 const $ = (id) => document.getElementById(id);
 let settings = null;
@@ -25,6 +28,7 @@ let saveTimer = null;
 let pendingPatch = {};
 let audioCtx = null;
 let previewQueue = null;
+let previewChain = null;
 let micPipeline = null;
 let seq = 0;
 
@@ -98,6 +102,8 @@ function renderValues() {
   for (const block of document.querySelectorAll('[data-provider]')) block.hidden = block.dataset.provider !== settings.ttsProvider;
   $('ttsProviderNote').textContent = TTS_PROVIDERS.find((p) => p.id === settings.ttsProvider)?.note || '';
   $('softeningNote').textContent = SOFTENING_LEVELS.find((l) => l.id === settings.softening)?.note || '';
+  $('characterNote').textContent = VOICE_CHARACTERS.find((c) => c.id === settings.voiceCharacter)?.note || '';
+  previewChain?.setCharacter(settings.voiceCharacter);
 }
 
 function toast(text = 'Saved') {
@@ -110,6 +116,20 @@ function toast(text = 'Saved') {
   }, 1400);
 }
 
+// Saves run one at a time: saveSettings reads, merges and writes, so two
+// overlapping saves could otherwise undo each other.
+let saveChain = Promise.resolve();
+
+function persist(patch) {
+  saveChain = saveChain
+    .then(() => saveSettings(patch))
+    .then((next) => {
+      settings = { ...next, ...pendingPatch }; // keep edits made while saving
+      return next;
+    });
+  return saveChain;
+}
+
 function queueSave(patch) {
   Object.assign(pendingPatch, patch);
   Object.assign(settings, patch);
@@ -118,7 +138,7 @@ function queueSave(patch) {
   saveTimer = setTimeout(async () => {
     const p = pendingPatch;
     pendingPatch = {};
-    settings = await saveSettings(p);
+    await persist(p);
     renderValues();
     toast();
   }, 350);
@@ -177,8 +197,9 @@ async function flushSave() {
   if (Object.keys(pendingPatch).length) {
     const p = pendingPatch;
     pendingPatch = {};
-    settings = await saveSettings(p);
+    persist(p);
   }
+  await saveChain;
 }
 
 async function testDeepgram() {
@@ -223,7 +244,7 @@ async function fetchElevenVoices() {
   const res = await fetch(`${base}/v1/voices`, { headers: { 'xi-api-key': settings.elevenlabsApiKey } });
   if (!res.ok) throw new Error(res.status === 401 ? 'ElevenLabs rejected this key.' : `ElevenLabs answered with HTTP ${res.status}.`);
   const data = await res.json();
-  return (data.voices || []).map((v) => ({ id: v.voice_id, label: v.name }));
+  return rankVoices(data.voices || []);
 }
 
 async function loadElevenVoices({ quiet = false } = {}) {
@@ -236,8 +257,12 @@ async function loadElevenVoices({ quiet = false } = {}) {
     const voices = await fetchElevenVoices();
     const sel = $('elevenVoiceSelect');
     sel.replaceChildren(option('', voices.length ? 'Choose a voice' : 'No voices found'), ...voices.map((v) => option(v.id, v.label)));
+    // No voice picked yet: take the calmest one.
+    if (!settings.elevenlabsVoiceId && voices.length) {
+      queueSave({ elevenlabsVoiceId: voices[0].id });
+    }
     sel.value = voices.some((v) => v.id === settings.elevenlabsVoiceId) ? settings.elevenlabsVoiceId : '';
-    if (!quiet) status('elevenStatus', `✓ Key works. ${voices.length} voices available.`, 'ok');
+    if (!quiet) status('elevenStatus', `✓ Key works. ${voices.length} voices available; the calmest is selected.`, 'ok');
   } catch (e) {
     if (!quiet) status('elevenStatus', e.message, 'bad');
   }
@@ -255,9 +280,11 @@ function ensureAudio() {
 function newPreviewQueue() {
   const ctx = ensureAudio();
   previewQueue?.clear();
+  previewChain ??= createVoiceChain(ctx, ctx.destination, settings.voiceCharacter);
+  previewChain.setCharacter(settings.voiceCharacter);
   previewQueue = new SpeechQueue({
     ctx,
-    output: ctx.destination,
+    output: previewChain.input,
     settings: { ...settings, speak: true },
     speakBrowser: speakWithChrome,
     stopBrowser: stopChromeSpeech,
@@ -519,6 +546,19 @@ async function init() {
   $('elevenVoiceSelect').addEventListener('change', (e) => {
     if (e.target.value) queueSave({ elevenlabsVoiceId: e.target.value });
   });
+  // Saving an ElevenLabs key switches the voice over to it and picks a calm voice.
+  let elevenKeyLoaded = settings.elevenlabsApiKey;
+  $('elevenlabsApiKey').addEventListener('change', async () => {
+    const key = $('elevenlabsApiKey').value.trim();
+    if (!key || key === elevenKeyLoaded) return;
+    elevenKeyLoaded = key;
+    if (settings.ttsProvider === 'browser') {
+      queueSave({ ttsProvider: 'elevenlabs', speak: true });
+      toast('Voice switched to ElevenLabs');
+    }
+    await flushSave();
+    await loadElevenVoices();
+  });
   $('tryBtn').addEventListener('click', tryRewrite);
   $('micBtn').addEventListener('click', toggleMic);
   $('previewVoice').addEventListener('click', previewVoice);
@@ -545,13 +585,12 @@ async function init() {
 
   if (settings.ttsProvider === 'elevenlabs' && settings.elevenlabsApiKey) loadElevenVoices({ quiet: true });
 
+  // Settings changed elsewhere (popup, overlay, or our own save): apply them now,
+  // keeping any edits on this page that are still waiting to be saved.
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && changes.settings && !Object.keys(pendingPatch).length) {
-      loadSettings().then((s) => {
-        settings = s;
-        renderValues();
-      });
-    }
+    if (area !== 'local' || !changes.settings) return;
+    settings = { ...normalizeSettings(changes.settings.newValue), ...pendingPatch };
+    renderValues();
   });
 }
 

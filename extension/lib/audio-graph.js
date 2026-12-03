@@ -1,17 +1,21 @@
 // Audio routing for one capture session.
 //
 //   captured stream ─┬─> [playback ctx] originalGain ─> speakers   (the real call, turned down)
-//                    │                  ttsOut ───────> speakers   (the polite voice)
+//                    │                  ttsOut ─> voice tone ─> speakers   (the polite voice)
 //                    └─> [16 kHz ctx]  pcm-tap worklet ─> PCM chunks for STT + tone features
 //
 // Capturing a tab mutes it for the user, so the original audio is only heard
 // through originalGain, at whatever level the user picked.
 
+import { createVoiceChain } from './voice-tone.js';
+
 export class AudioGraph {
-  constructor(stream, { originalVolume = 0.1, monitor = true } = {}) {
+  constructor(stream, { originalVolume = 0.1, monitor = true, character = 'mellow', sinkId = '' } = {}) {
     this.stream = stream;
     this.originalVolume = originalVolume;
     this.monitor = monitor;
+    this.character = character;
+    this.sinkId = sinkId;
     this.ducked = false;
     this.bypass = false;
     this.onChunk = null;
@@ -23,9 +27,12 @@ export class AudioGraph {
 
     this.originalGain = this.playCtx.createGain();
     this.originalGain.gain.value = this.monitor ? this.originalVolume : 0;
-    this.ttsOut = this.playCtx.createGain();
-    this.ttsOut.gain.value = 1;
-    this.ttsOut.connect(this.playCtx.destination);
+    // Desktop app: play on the chosen output device (e.g. your headphones).
+    if (this.sinkId && typeof this.playCtx.setSinkId === 'function') {
+      await this.playCtx.setSinkId(this.sinkId).catch(() => {});
+    }
+    this.voiceChain = createVoiceChain(this.playCtx, this.playCtx.destination, this.character);
+    this.ttsOut = this.voiceChain.input;
     this.originalGain.connect(this.playCtx.destination);
     this.playSource = this.playCtx.createMediaStreamSource(this.stream);
     this.playSource.connect(this.originalGain);
@@ -68,6 +75,11 @@ export class AudioGraph {
     this.applyGain();
   }
 
+  setCharacter(id) {
+    this.character = id;
+    this.voiceChain?.setCharacter(id);
+  }
+
   /** Lower the original further while the polite voice is talking. */
   duck(on) {
     this.ducked = on;
@@ -86,7 +98,8 @@ export class AudioGraph {
     } catch {
       /* ignore */
     }
-    for (const n of [this.playSource, this.sttSource, this.tap, this.originalGain, this.ttsOut]) {
+    this.voiceChain?.disconnect();
+    for (const n of [this.playSource, this.sttSource, this.tap, this.originalGain]) {
       try {
         n?.disconnect();
       } catch {

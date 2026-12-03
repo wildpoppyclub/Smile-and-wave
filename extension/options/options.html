@@ -80,7 +80,7 @@
           <div class="key-row">
             <div class="key-label">
               <label for="elevenlabsApiKey">ElevenLabs API key <span class="opt">optional</span></label>
-              <p>Only needed for ElevenLabs voices. <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noopener">Get a key</a></p>
+              <p>The most natural, mellow voices. Saving a key switches the voice to ElevenLabs. <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noopener">Get a key</a></p>
             </div>
             <div class="key-input">
               <input type="password" id="elevenlabsApiKey" data-setting="elevenlabsApiKey" autocomplete="off" spellcheck="false" placeholder="Paste your ElevenLabs key" />
@@ -169,6 +169,16 @@
             <input type="checkbox" class="switch" data-setting="speak" />
           </label>
 
+          <div class="field">
+            <span class="field-label">Voice character</span>
+            <div class="segmented" data-setting="voiceCharacter" role="radiogroup" aria-label="Voice character">
+              <button role="radio" data-value="mellow" type="button">Mellow</button>
+              <button role="radio" data-value="natural" type="button">Natural</button>
+              <button role="radio" data-value="bright" type="button">Bright</button>
+            </div>
+            <p class="hint" id="characterNote"></p>
+          </div>
+
           <div class="field two-col">
             <div>
               <label class="field-label" for="ttsProvider">Voice service</label>
@@ -190,6 +200,7 @@
                   <select id="elevenVoiceSelect" aria-label="Your ElevenLabs voices"><option value="">Load your voices →</option></select>
                   <button class="btn btn-secondary btn-small" id="loadEleven" type="button">Load</button>
                 </div>
+                <p class="hint">Calm, soft and warm voices are listed first.</p>
                 <input type="text" id="elevenlabsVoiceId" data-setting="elevenlabsVoiceId" placeholder="or paste a voice ID" spellcheck="false" />
                 <label class="field-label sub" for="elevenlabsModel">ElevenLabs model</label>
                 <select id="elevenlabsModel" data-setting="elevenlabsModel"></select>

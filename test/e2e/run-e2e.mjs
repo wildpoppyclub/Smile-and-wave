@@ -466,6 +466,26 @@ print(json.dumps({"first": first.filename, "stored": first.compress_type == 0, "
     await options.locator('#tryMeta .chip', { hasText: /^done \d+ ms$/ }).waitFor({ timeout: 10000 });
     assert.match(await options.locator('#tryResult').textContent(), /involve my lawyer\.$/);
     log('settings page: Deepgram key test and "Try it" rewrite work');
+
+    // ElevenLabs: saving a key switches the voice over and picks the calmest voice.
+    await options.locator('#ttsProvider').selectOption('browser');
+    await options.locator('#elevenlabsApiKey').fill(KEYS.elevenlabs);
+    await options.locator('#elevenlabsApiKey').dispatchEvent('change');
+    await options.locator('#elevenStatus', { hasText: 'the calmest is selected' }).waitFor({ timeout: 10000 });
+    await waitFor(async () => (await options.locator('#ttsProvider').inputValue()) === 'elevenlabs', { what: 'switch to ElevenLabs' });
+    await waitFor(async () => (await options.locator('#elevenVoiceSelect').inputValue()) === 'voice-calm', { what: 'calm voice selected' });
+    assert.match(await options.locator('#elevenVoiceSelect option[value="voice-calm"]').textContent(), /recommended/);
+    assert.equal(await options.locator('.segmented[data-setting="voiceCharacter"] button[aria-checked="true"]').textContent(), 'Mellow');
+    const elevenBefore = mock.log.eleven.length;
+    await options.locator('#previewVoice').click();
+    await waitFor(() => mock.log.eleven.length > elevenBefore, { what: 'ElevenLabs preview request' });
+    const tts = mock.log.eleven.at(-1);
+    assert.equal(tts.voice, 'voice-calm');
+    assert.equal(tts.key, KEYS.elevenlabs);
+    assert.equal(tts.query.output_format, 'pcm_24000');
+    assert.equal(tts.body.model_id, 'eleven_flash_v2_5');
+    assert.deepEqual(tts.body.voice_settings, { stability: 0.82, similarity_boost: 0.7, style: 0, use_speaker_boost: true, speed: 0.93 });
+    log('ElevenLabs key: voice switches to ElevenLabs, the calmest voice is picked, mellow settings are sent');
     await options.setViewportSize({ width: 1280, height: 900 });
     await options.evaluate(() => window.scrollTo(0, 0));
     await shot(options, 'settings', { fullPage: true });

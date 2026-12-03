@@ -28,6 +28,7 @@
     "appId": "club.wildpoppy.smileandwave",
     "productName": "Smile & Wave",
     "artifactName": "Smile-and-Wave-${version}-${os}-${arch}.${ext}",
+    "compression": "maximum",
     "directories": {
       "output": "dist-app",
       "buildResources": "app/build"
@@ -73,7 +74,8 @@
       "shortcutName": "Smile & Wave",
       "runAfterFinish": true,
       "deleteAppDataOnUninstall": false,
-      "artifactName": "Smile-and-Wave-Setup-${version}.${ext}"
+      "artifactName": "Smile-and-Wave-Setup-${version}.${ext}",
+      "differentialPackage": false
     },
     "linux": {
       "target": [

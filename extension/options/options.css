@@ -195,3 +195,6 @@ details[open] { display: grid; gap: 14px; }
 .setup-steps b { color: var(--text); }
 .copy-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
 .copy-row code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; font-size: 12.5px; padding: 7px 9px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); color: var(--text); }
+
+/* The desktop app reuses this page: its chrome-bridge hides [data-ext-only]. */
+html:not(.saw-app) [data-app-only] { display: none !important; }

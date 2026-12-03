@@ -1,0 +1,128 @@
+// Preload for every Smile & Wave window. Exposes:
+//   window.sawChrome  a small chrome.* stand-in so the extension's own pages
+//                     (settings, caption overlay) run unchanged in the app
+//                     (chrome-bridge.js installs it as window.chrome)
+//   window.sawApp     desktop-only calls for the main window
+// Runs sandboxed with context isolation: pages never get Node or ipcRenderer.
+
+const { contextBridge, ipcRenderer } = require('electron');
+
+const VERSION = (process.argv.find((a) => a.startsWith('--saw-version=')) || '').split('=')[1] || '';
+
+const storageListeners = new Set();
+const runtimeListeners = new Set();
+ipcRenderer.on('storage:changed', (_e, changes, area) => {
+  for (const fn of storageListeners) {
+    try {
+      fn(changes, area);
+    } catch (err) {
+      console.error(err);
+    }
+  }
+});
+ipcRenderer.on('runtime:message', (_e, msg) => {
+  for (const fn of runtimeListeners) {
+    try {
+      fn(msg, { id: 'smile-and-wave-app' }, () => {});
+    } catch (err) {
+      console.error(err);
+    }
+  }
+});
+
+function area(name) {
+  return {
+    get: (keys) => ipcRenderer.invoke('storage:get', name, keys ?? null),
+    set: (items) => ipcRenderer.invoke('storage:set', name, items),
+    remove: (keys) => ipcRenderer.invoke('storage:remove', name, keys),
+    setAccessLevel: async () => {},
+  };
+}
+
+// chrome.tts on top of the Web Speech API (plays on the system default output).
+function voices() {
+  return new Promise((resolve) => {
+    const now = speechSynthesis.getVoices();
+    if (now.length) return resolve(now);
+    const done = () => resolve(speechSynthesis.getVoices());
+    speechSynthesis.addEventListener('voiceschanged', done, { once: true });
+    setTimeout(done, 1500);
+  });
+}
+
+const tts = {
+  async getVoices() {
+    return (await voices()).map((v) => ({ voiceName: v.name, lang: v.lang, remote: !v.localService }));
+  },
+  speak(text, opts = {}, callback) {
+    voices().then((list) => {
+      const u = new SpeechSynthesisUtterance(String(text));
+      if (opts.rate) u.rate = opts.rate;
+      if (opts.pitch) u.pitch = opts.pitch;
+      if (opts.lang) u.lang = opts.lang;
+      if (opts.voiceName) u.voice = list.find((v) => v.name === opts.voiceName) || null;
+      u.onend = () => opts.onEvent?.({ type: 'end' });
+      u.onerror = (e) => opts.onEvent?.({ type: e.error === 'interrupted' || e.error === 'canceled' ? 'interrupted' : 'error', errorMessage: e.error });
+      if (!opts.enqueue) speechSynthesis.cancel();
+      speechSynthesis.speak(u);
+      callback?.();
+    });
+  },
+  stop() {
+    speechSynthesis.cancel();
+  },
+};
+
+contextBridge.exposeInMainWorld('sawChrome', {
+  runtime: {
+    id: 'smile-and-wave-app',
+    lastError: undefined,
+    getURL: (p) => `app://smile/extension/${String(p).replace(/^\/+/, '')}`,
+    getManifest: () => ({ name: 'Smile & Wave', version: VERSION }),
+    sendMessage: (msg) => ipcRenderer.invoke('runtime:send', msg),
+    openOptionsPage: () => ipcRenderer.invoke('app:open-settings'),
+    // Return nothing: a Set can't cross the context bridge.
+    onMessage: {
+      addListener: (fn) => {
+        runtimeListeners.add(fn);
+      },
+      removeListener: (fn) => {
+        runtimeListeners.delete(fn);
+      },
+    },
+  },
+  storage: {
+    local: area('local'),
+    session: area('session'),
+    onChanged: {
+      addListener: (fn) => {
+        storageListeners.add(fn);
+      },
+      removeListener: (fn) => {
+        storageListeners.delete(fn);
+      },
+    },
+  },
+  tabs: {
+    create: ({ url } = {}) => ipcRenderer.invoke('tabs:create', url),
+    query: async () => [],
+  },
+  tts,
+});
+
+contextBridge.exposeInMainWorld('sawApp', {
+  info: () => ipcRenderer.invoke('app:info'),
+  relay: (msg) => ipcRenderer.invoke('app:relay', msg),
+  sessionState: (state) => ipcRenderer.invoke('app:session-state', state),
+  showCaptions: (show) => ipcRenderer.invoke('app:show-captions', Boolean(show)),
+  openSettings: (hash) => ipcRenderer.invoke('app:open-settings', hash),
+  saveFile: (filename, data) => ipcRenderer.invoke('app:save-file', { filename, data }),
+  mediaAccess: () => ipcRenderer.invoke('app:media-access'),
+  reply: (id, value) => ipcRenderer.invoke('app:reply', id, value),
+  onCommand: (fn) => {
+    ipcRenderer.on('app:command', (_e, cmd) => fn(cmd));
+  },
+  onRequest: (fn) => {
+    ipcRenderer.on('app:request', (_e, req) => fn(req));
+  },
+});

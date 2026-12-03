@@ -40,4 +40,12 @@ for (const size of [16, 32, 48, 128]) {
   console.log('wrote', `icon${size}.png`);
 }
 writeFileSync(path.join(out, 'icon.svg'), svg(128));
+
+// Desktop app icon for the installers (electron-builder makes .icns/.ico from it).
+const buildDir = path.join(root, 'app/build');
+mkdirSync(buildDir, { recursive: true });
+await page.setViewportSize({ width: 1024, height: 1024 });
+await page.setContent(`<html><body style="margin:0;background:transparent">${svg(1024)}</body></html>`);
+writeFileSync(path.join(buildDir, 'icon.png'), await page.locator('svg').screenshot({ omitBackground: true }));
+console.log('wrote app/build/icon.png');
 await browser.close();

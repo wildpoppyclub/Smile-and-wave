@@ -1,22 +1,27 @@
 # Smile & Wave
 
-A Chrome extension that listens to the other side of your video call and re-voices it in calm, polite language, in real time.
+A Chrome extension and a desktop app that listen to the other side of your call and re-voice it in calm, polite language, in real time.
 
 It is built for the people who have to take the call: account managers, support and delivery staff dealing with clients who are stressed, demanding or abusive. The client still says what they say. You hear the substance (requests, deadlines, numbers, consequences) without the insults, swearing, sarcasm and shouting.
 
 ![Smile & Wave captions on a call](docs/call-overlay.png)
 
+There are two ways to run it, with the same engine and the same settings:
+
+- **[Chrome extension](#install-the-chrome-extension)** for calls in the browser: Google Meet, or Zoom, Teams and Webex on the web.
+- **[Desktop app](#desktop-app-zoom-teams-and-any-other-call-app)** for macOS, Windows and Linux: any call app on your computer, including the Zoom and Teams apps.
+
 ## What it does
 
-- **Captures the call tab's audio** (Google Meet, Zoom, Microsoft Teams and Webex in the browser, or any other web call app).
+- **Hears the call**: the call tab's audio in Chrome (Google Meet, Zoom, Microsoft Teams and Webex in the browser, or any other web call app), or, with the desktop app, any call app on your computer through a virtual audio cable.
 - **Transcribes it live** with Deepgram Nova-3, labelling different speakers.
 - **Rewrites each line with Claude** into calm, courteous language, keeping every request, fact, number, date, name and consequence. If a client threatens legal action, you are still told, just calmly.
-- **Speaks the polite version to you** in a gentle voice (Chrome's built-in voices, Deepgram Aura-2 or ElevenLabs), sentence by sentence as it is written. The real call audio stays faintly underneath (adjustable from 0 to 100%).
+- **Speaks the polite version to you** in a mellow voice, sentence by sentence as it is written: ElevenLabs (the most natural), Deepgram Aura-2 or Chrome's built-in voices. The real call audio stays faintly underneath (adjustable from 0 to 100%).
 - **Reads the tone of voice**: loudness, pitch and pace feed a "vocal heat" estimate that is shown to Claude and drives the mood meter. You hear a calm voice whatever the original intonation was.
-- **Shows polite captions** in a floating panel on the call page, with a per-line hostility rating and a mood meter, so you know when things are heated even though the words are softened.
+- **Shows polite captions** in a floating panel on the call page (in the desktop app, a small window that stays above your call), with a per-line hostility rating and a mood meter, so you know when things are heated even though the words are softened.
 - **Keeps the original one click away.** Each caption has an "Original" link, hidden until you click it, for when you need the exact wording.
-- **Optionally softens faces**: blurs and desaturates the video tiles always, or only when the mood gets heated.
-- **Writes live notes into a shared Google Doc** as the call happens: the polite transcript, plus an AI notes block at the top (summary, decisions, action items, open questions, mood) that keeps itself up to date. Everyone you share it with edits it live in Google Docs, and a colleague's Smile & Wave can write into the same doc.
+- **Optionally softens faces** (Chrome extension): blurs and desaturates the video tiles always, or only when the mood gets heated.
+- **Writes live notes into a shared Google Doc** (Chrome extension) as the call happens: the polite transcript, plus an AI notes block at the top (summary, decisions, action items, open questions, mood) that keeps itself up to date. Everyone you share it with edits it live in Google Docs, and a colleague's Smile & Wave can write into the same doc.
 - **Exports** a plain-text transcript (what was said next to what you heard, e.g. for your manager) and an `.odt` file of the notes and transcript for LibreOffice or Word.
 
 Typical delay: about one to two seconds after the speaker pauses. Long rants are split into chunks so you are never too far behind, and if speech piles up faster than it can be spoken, older lines are shown but not voiced.
@@ -41,9 +46,10 @@ call tab audio ──► offscreen document (Web Audio)
 - Deepgram's pause detection (`speech_final`, `UtteranceEnd`) decides when a line is finished. Short acknowledgements ("yeah", "okay") skip Claude entirely.
 - Claude is called through the official Anthropic SDK with streaming, a cached system prompt and the last few lines as context. The reply starts with a hostility rating (`[8] ...`) followed by the rewrite, which goes to the voice one sentence at a time.
 - If Claude is unreachable, rate-limited or declines a line, a built-in rule-based softener takes over for that line, so you never get the raw abuse instead.
+- The desktop app is an [Electron](https://www.electronjs.org/) shell around the same code. It runs the extension's pipeline, settings page and caption panel unchanged, but reads the call from an audio input (the virtual cable) instead of a tab, and plays the result to the output you choose.
 - With live notes on, finished lines are also batched into the Google Doc every second or so, and every few lines Claude refreshes the AI notes block. Every write sends the revision it was based on (`writeControl.targetRevisionId`), so Google merges it with whatever people are typing instead of overwriting them.
 
-## Install
+## Install the Chrome extension
 
 Chrome or another Chromium browser (Edge, Brave, Arc), version 116 or newer.
 
@@ -52,7 +58,7 @@ Chrome or another Chromium browser (Edge, Brave, Arc), version 116 or newer.
 3. Click **Load unpacked** and choose the **`extension`** folder inside the repository.
 4. Pin Smile & Wave to the toolbar. The settings page opens on first install.
 
-No build step is needed: the Anthropic SDK is already bundled in `extension/vendor/`.
+No build step is needed: the Anthropic SDK is already bundled in `extension/vendor/`. For the Zoom or Teams apps, use the [desktop app](#desktop-app-zoom-teams-and-any-other-call-app) instead.
 
 ## Set up your keys
 
@@ -60,13 +66,13 @@ No build step is needed: the Anthropic SDK is already bundled in `extension/vend
 | --- | --- | --- |
 | **Deepgram** (required) | Live transcription of the call | [console.deepgram.com](https://console.deepgram.com/) |
 | **Claude** (recommended) | Rewriting. Without it, a basic built-in filter only strips swearing and insults. | [platform.claude.com](https://platform.claude.com/) |
-| **ElevenLabs** (optional) | ElevenLabs voices | [elevenlabs.io](https://elevenlabs.io/app/settings/api-keys) |
+| **ElevenLabs** (optional) | The most natural, mellow voices | [elevenlabs.io](https://elevenlabs.io/app/settings/api-keys) |
 
-Paste them into **Settings ▸ Setup** and press **Test**. Then use **Try it**: type something a difficult client might say and press **Rewrite and play**, or **Test with my microphone** and say it out loud. The result shows the hostility rating and how long Claude took.
+Paste them into **Settings ▸ Setup** (in the desktop app, the gear icon opens the same page) and press **Test**. Saving an ElevenLabs key switches the voice to ElevenLabs and picks the calmest voice in your ElevenLabs account. Then use **Try it**: type something a difficult client might say and press **Rewrite and play**, or **Test with my microphone** and say it out loud. The result shows the hostility rating and how long Claude took.
 
 ![Settings](docs/settings.png)
 
-## Use it on a call
+## Use it on a call (Chrome)
 
 1. **Put on headphones.** Otherwise your microphone may pick up the polite voice and the other side will hear it.
 2. Join the call in Chrome.
@@ -76,9 +82,53 @@ Paste them into **Settings ▸ Setup** and press **Test**. Then use **Try it**: 
 
 <img src="docs/popup.png" alt="Popup" width="300">
 
+## Desktop app: Zoom, Teams and any other call app
+
+The Chrome extension can only hear calls inside Chrome. The desktop app hears any call app on your computer: the Zoom and Teams apps, Slack huddles, FaceTime, WhatsApp, a softphone. It runs the same engine with the same settings, and shows the polite captions in a small window that stays above your call.
+
+![The captions window floating above a call](docs/app-captions.png)
+
+<img src="docs/app-main.png" alt="The desktop app's main window" width="320">
+
+### Run it
+
+You need [Node.js](https://nodejs.org/) (the LTS version) to download and build the app.
+
+```sh
+git clone https://github.com/wildpoppyclub/Smile-and-wave.git
+cd Smile-and-wave
+npm install       # downloads Electron (about 100 MB) the first time
+npm run app
+```
+
+The first time, click **Open settings** and add your keys (see [Set up your keys](#set-up-your-keys)). On a Mac, allow microphone access when asked: macOS counts the virtual cable as a microphone.
+
+**Or install it as a normal app:** `npm run app:dist` builds an installer for your computer in `dist-app/`: a `.dmg` on a Mac (Intel and Apple Silicon), a `.exe` on Windows, an `.AppImage` on Linux. Build it on the kind of computer you want to run it on. The installers aren't signed with paid developer certificates. A copy you build yourself opens normally; on another computer, macOS asks you to confirm in System Settings ▸ Privacy & Security ▸ **Open Anyway**, and Windows in SmartScreen ▸ **More info** ▸ **Run anyway**.
+
+### Connect your call app (once)
+
+Smile & Wave listens to a free virtual audio cable. The call app plays the other side into the cable; Smile & Wave hears it there and plays the calm version to your headphones. Your microphone is not touched, so the other side hears you normally.
+
+| | Install | In the call app, set the **speaker** to | In Smile & Wave, **Listen to** |
+| --- | --- | --- | --- |
+| macOS | [BlackHole 2ch](https://existential.audio/blackhole/) | BlackHole 2ch | BlackHole 2ch |
+| Windows | [VB-CABLE](https://vb-audio.com/Cable/) | CABLE Input (VB-Audio Virtual Cable) | CABLE Output |
+| Linux | `pactl load-module module-null-sink sink_name=virtual_cable sink_properties=device.description=Virtual_Cable` | Virtual_Cable | Monitor of Virtual_Cable |
+
+Set **Play to** to your headphones. Smile & Wave picks the cable and your headphones by itself when it finds them, and the meter next to *Listen to* moves when call audio comes in. The speaker setting is under Settings ▸ Audio in Zoom and Settings ▸ Devices in Teams. For an app without its own speaker setting, such as FaceTime, set your computer's sound output to the cable; Smile & Wave still plays to your headphones (other sounds from your computer will go through it too). **Connect Zoom or Teams** in the app shows these steps for your system.
+
+### Use it
+
+1. **Put on headphones.**
+2. Press **Start**, or <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> from any app (<kbd>Option</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> on a Mac). The captions window appears; drag it by its top bar.
+3. **Pause** (in either window, or from the tray icon) lets you hear the call as-is. **Stop** ends it.
+4. After the call, **Export .txt** or **.odt** in the main window.
+
+Closing the main window keeps Smile & Wave running in the menu bar (Mac) or system tray (Windows, Linux), so a call carries on. Open the app again to bring the window back, and choose **Quit** from the tray icon to exit. Live notes (Google Docs) and face softening are only in the Chrome extension for now.
+
 ## Live notes: a shared Google Doc, written as you talk
 
-Turn a call into a Google Doc that fills itself in while people speak, and that everyone you choose can edit at the same time.
+Turn a call into a Google Doc that fills itself in while people speak, and that everyone you choose can edit at the same time. (Chrome extension only, for now.)
 
 ```
 Call notes · meet.google.com · 1 Dec 2026 10:32
@@ -117,17 +167,17 @@ The redirect URI is the same for everyone because the extension has a fixed ID (
 - **Phrasing.** *As them* ("I'd like this fixed by Friday") or *as a summary* ("They'd like this fixed by Friday").
 - **Language you hear.** Same as the speaker, or have it translated as well as softened.
 - **Extra instructions.** Free text added to the instructions, e.g. product names to keep verbatim.
-- **Voice.** Chrome's built-in voices are free and need no key. Deepgram Aura-2 uses your Deepgram key. ElevenLabs sounds most natural. *A different voice for each speaker* helps when several people are on the other side.
+- **Voice.** *Mellow* (default) speaks a little slower and lower, with softened highs and evened-out loudness, so it is easy to listen to for a whole call; *Natural* and *Bright* are livelier. ElevenLabs sounds the most natural: calm, soft and warm voices are listed first, and you can pick any voice in your account. Deepgram Aura-2 uses your Deepgram key. Chrome's built-in voices are free and need no key. *A different voice for each speaker* helps when several people are on the other side.
 - **Real call audio underneath.** 0% replaces their voice entirely; the default 10% keeps you aware of who is talking.
 - **Pause before a line is sent.** Shorter feels snappier; longer cuts people off less.
 - **Your name in the notes.** Labels your own lines (microphone) and your side when you write into a colleague's doc.
 
 ## Privacy and consent
 
-- While it is running, the call tab's audio is streamed to **Deepgram** for transcription, and each transcribed line, with a few previous lines as context, is sent to **Anthropic (Claude)** to be rewritten. With a cloud voice, the polite text is sent to Deepgram or ElevenLabs to be spoken. Nothing is sent anywhere else, and nothing runs when you have not pressed Start.
-- API keys are stored in Chrome's local extension storage on your computer, readable only by the extension's own pages (not by websites or the in-page overlay). Messages from the in-page overlay are limited to overlay controls, so a web page can never ask the extension for a key, a Google token or a transcript.
+- While it is running, the call's audio (the tab, or in the desktop app the input you chose) is streamed to **Deepgram** for transcription, and each transcribed line, with a few previous lines as context, is sent to **Anthropic (Claude)** to be rewritten. With a cloud voice, the polite text is sent to Deepgram or ElevenLabs to be spoken. Nothing is sent anywhere else, and nothing runs when you have not pressed Start.
+- API keys are stored in Chrome's local extension storage on your computer, readable only by the extension's own pages (not by websites or the in-page overlay). Messages from the in-page overlay are limited to overlay controls, so a web page can never ask the extension for a key, a Google token or a transcript. The desktop app keeps keys in its own settings file, encrypted with your system keychain (on Linux, when a keyring is available).
 - **Live notes** write the transcript and AI notes to a Google Doc in your Drive, shared only with the people you add. The Google access token is held in memory only (never on disk, no refresh token) and expires within an hour; Smile & Wave renews it silently while you are signed in to Google in Chrome. **Disconnect** in Settings revokes it.
-- Nothing is written to disk. The transcript lives in Chrome's session memory and is wiped when the browser closes; you can turn it off or clear it in Settings.
+- Nothing is written to disk. The transcript lives in Chrome's session memory and is wiped when the browser closes (in the desktop app, in memory until you quit); you can turn it off or clear it in Settings. Files are only written when you export them.
 - **Transcribing a call may need the consent of everyone on it, depending on where you and they are.** Check what applies to you and your company's policies before using it.
 
 ## Costs
@@ -138,12 +188,13 @@ Claude Opus 5.5 and Sonnet 5.5 requests opt in to Anthropic's server-side refusa
 
 ## Limitations
 
-- Works with calls **in the browser**. The Zoom and Teams desktop apps can't be captured by a Chrome extension; join through the browser instead.
-- Captures what the tab plays, which is everyone except you. Speaker labels come from Deepgram's diarization of the mixed audio and can occasionally mix people up.
+- The Chrome extension works with calls **in the browser**; it can't hear the Zoom or Teams apps. The desktop app can, through a virtual audio cable.
+- Hears what the call plays, which is everyone except you. Speaker labels come from Deepgram's diarization of the mixed audio and can occasionally mix people up.
 - There is always a short delay, because a line has to be finished before it can be rewritten.
 - Faces are softened (blurred and desaturated), not re-rendered with different expressions. Changing facial expressions in real time is on the roadmap below.
 - Live notes need the one-time Google setup above. If two people both write the full transcript into the same doc, each line appears twice (each of you hears the other side): usually one scribe is enough.
 - The AI notes block is rewritten every few lines, so anything typed inside it is replaced; that is what *Your notes* is for.
+- The desktop app has no live notes or face softening yet, and its installers are not signed with paid developer certificates (see [Run it](#run-it)).
 
 ## Troubleshooting
 
@@ -156,6 +207,9 @@ Claude Opus 5.5 and Sonnet 5.5 requests opt in to Anthropic's server-side refusa
 | You hear nothing | Check **Speak the polite version** is on and the voice works with **Preview voice**. Turn up **Real call audio underneath** to hear the call itself. |
 | The delay is too long | Switch the model to Claude Haiku 5.5 and/or shorten **Pause before a line is sent**. |
 | Google sign-in fails with `redirect_uri_mismatch` | Add `https://ogphehlipkpolmfblokopjiandnojggf.chromiumapp.org/` (with the trailing slash) to the OAuth client's authorized redirect URIs. |
+| Desktop app: the meter next to *Listen to* doesn't move | The call app isn't playing into the cable. Set its speaker to the cable (see [Connect your call app](#connect-your-call-app-once)). |
+| Desktop app: you hear the original call at full volume | The call app's speaker is your headphones, or a multi-output device. Set it to the cable only. |
+| Desktop app on a Mac: "Could not open BlackHole 2ch" | Allow the microphone for Smile & Wave in System Settings ▸ Privacy & Security ▸ Microphone. |
 | "You do not have edit access to that doc" | The doc's owner must share it with your Google account as *Can edit*. |
 | "Smile & Wave can only share docs it created" | For a doc you joined, use the Share button in Google Docs itself. |
 
@@ -170,20 +224,30 @@ extension/            the unpacked extension (load this folder)
   lib/                pipeline, Deepgram STT, Claude rewriter, prompt, softener, TTS queue, tone analysis,
                       live notes (google-auth, gdocs, live-doc, notes-composer, mic-scribe) and the .odt writer
   vendor/             bundled @anthropic-ai/sdk (built by `npm run vendor`)
-scripts/              SDK bundling and icon rendering
+app/                  the desktop app (Electron), reusing extension/ as it is
+  main.js             windows, tray, global shortcut, encrypted settings store, API bridge
+  preload.cjs         the small chrome.* stand-in that the extension's pages need
+  renderer/           main window (devices, engine, exports) and the floating captions window
+scripts/              SDK bundling, icon rendering and the desktop installer build
 test/unit/            Node unit tests, including the rewriter against a mock streaming server
 test/e2e/             Chromium end-to-end test with mocked Deepgram, Anthropic, Google and Meet
+test/app/             desktop app end-to-end test, against the same mocks
 test/mocks/           mock Anthropic stream and an in-memory Google Doc model that checks every index
 ```
 
 ```sh
-npm install           # dev tooling only: SDK source, esbuild, ws
+npm install           # dev tooling: SDK source, esbuild, ws, Electron, electron-builder
 npm run vendor        # rebuild extension/vendor/anthropic-sdk.mjs after an SDK upgrade
 npm test              # unit tests
-npm run test:e2e      # end-to-end test in Chromium (needs Playwright with Chromium, and openssl)
+npm run test:e2e      # extension end-to-end test in Chromium (needs Playwright with Chromium, and openssl)
+npm run app           # run the desktop app from source
+npm run test:app      # desktop app end-to-end test (Playwright and openssl; on Linux, under xvfb-run -a)
+npm run app:dist      # build the desktop installer for this computer into dist-app/
 ```
 
 The end-to-end test loads the real, unmodified extension in Chromium and points `meet.google.com`, the Deepgram, Anthropic and ElevenLabs APIs, and Google's sign-in, Docs and Drive endpoints at a local mock server (host-resolver rules plus a throwaway certificate). It captures a fake meeting tab, streams its audio to the mock Deepgram, checks the Claude requests and the voiced sentences, signs in to Google through `chrome.identity`, follows the live doc as it fills in (transcript, originals, AI notes), shares and unshares it, launches a second browser as a colleague who joins the same doc, then checks the overlay, popup, pause/resume, live settings, both exports, stop, the settings page and the microphone scribe. Set `SHOTS=some/dir` to save screenshots, or `HEADED=1` to watch it.
+
+The desktop app test launches the real app with a fake audio input fed from a generated sound file (standing in for the virtual cable), points the Deepgram, Anthropic and ElevenLabs APIs at the same mock server, and checks the captions window, the Claude and mellow ElevenLabs requests, pause and resume from both windows, settings shared live with the settings window, stop and both exports. `SAW_APP_BIN=dist-app/linux-unpacked/smile-and-wave npm run test:app` runs it against a packaged build (`npm run app:dist -- --dir` makes one). Mac builds are ad-hoc signed (`"identity": "-"` in the `mac` build settings) so that Apple Silicon Macs run them; signing with a Developer ID instead needs the usual Electron set-up (hardened runtime with the audio-input entitlement, and notarization). Linux builds are named "Smile and Wave", because AppImage doesn't allow "&" in app names.
 
 The `key` in `manifest.json` only fixes the extension ID for unpacked installs. Remove it before uploading to the Chrome Web Store, which assigns its own ID (then register the store ID's redirect URI with Google).
 
@@ -192,4 +256,5 @@ The `key` in `manifest.json` only fixes the extension ID for unpacked installs. 
 - Real-time facial expression softening on the incoming video.
 - On-device speech-to-text (Whisper or similar on WebGPU) so audio never leaves the computer.
 - Per-person rules ("always filter Dana, never filter Sam").
+- Live notes and face softening in the desktop app, and signed installers with automatic updates.
 - Live notes without Google: an end-to-end-encrypted room between Smile & Wave instances through a small self-hosted relay (a `bunx`-runnable package), with the shared editor inside the extension, for teams that can't put call notes in Google Drive.

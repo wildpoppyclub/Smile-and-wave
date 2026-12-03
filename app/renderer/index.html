@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Smile &amp; Wave</title>
+    <link rel="stylesheet" href="/extension/ui/base.css" />
+    <link rel="stylesheet" href="app.css" />
+    <script src="chrome-bridge.js"></script>
+  </head>
+  <body>
+    <main class="appwin">
+      <header class="head">
+        <img class="logo" src="/extension/icons/icon48.png" alt="" width="38" height="38" />
+        <div class="titles">
+          <h1>Smile &amp; Wave</h1>
+          <p class="sub">Calm calls, in any app.</p>
+        </div>
+        <button id="openSettings" class="icon-btn" title="Settings" aria-label="Settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.04 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.04H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 8.9 4.6 1.7 1.7 0 0 0 9.94 3.04V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.04 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 8.9a1.7 1.7 0 0 0 1.56 1.04H21a2 2 0 1 1 0 4h-.09A1.7 1.7 0 0 0 19.4 15Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+        </button>
+      </header>
+
+      <section id="setupBanner" class="banner" hidden>
+        <strong>Add your keys to start</strong>
+        <p id="setupText">Add a Deepgram key (live transcription) and a Claude key (rewriting) in Settings.</p>
+        <button id="setupBtn" class="btn btn-primary btn-small">Open settings</button>
+      </section>
+
+      <section class="card routing">
+        <div class="card-head">
+          <strong>Call audio</strong>
+          <button id="helpToggle" class="link">Connect Zoom or Teams</button>
+        </div>
+        <div class="field">
+          <label class="label" for="inputDevice">Listen to</label>
+          <div class="select-row">
+            <select id="inputDevice"></select>
+            <span class="level" title="Sound coming in"><i id="levelFill"></i></span>
+          </div>
+        </div>
+        <div class="field">
+          <label class="label" for="outputDevice">Play to</label>
+          <select id="outputDevice"></select>
+        </div>
+        <p id="routingHint" class="hint"></p>
+        <div id="routingHelp" class="help" hidden>
+          <div class="help-os" data-os="darwin">
+            <strong>On a Mac</strong>
+            <ol>
+              <li>Install <a href="https://existential.audio/blackhole/" target="_blank" rel="noopener">BlackHole 2ch</a> (free).</li>
+              <li>In Zoom: Settings ▸ Audio ▸ Speaker <b>BlackHole 2ch</b>. In Teams: Settings ▸ Devices ▸ Speaker <b>BlackHole 2ch</b>.</li>
+              <li>Here: Listen to <b>BlackHole 2ch</b>, Play to <b>your headphones</b>.</li>
+            </ol>
+          </div>
+          <div class="help-os" data-os="win32">
+            <strong>On Windows</strong>
+            <ol>
+              <li>Install <a href="https://vb-audio.com/Cable/" target="_blank" rel="noopener">VB-CABLE</a> (free).</li>
+              <li>In Zoom or Teams, set the speaker to <b>CABLE Input (VB-Audio Virtual Cable)</b>.</li>
+              <li>Here: Listen to <b>CABLE Output</b>, Play to <b>your headphones</b>.</li>
+            </ol>
+          </div>
+          <div class="help-os" data-os="linux">
+            <strong>On Linux</strong>
+            <ol>
+              <li>Create a virtual cable in a terminal:<br><code>pactl load-module module-null-sink sink_name=virtual_cable sink_properties=device.description=Virtual_Cable</code></li>
+              <li>In the call app, set the speaker to <b>Virtual_Cable</b>.</li>
+              <li>Here: Listen to <b>Monitor of Virtual_Cable</b>, Play to <b>your headphones</b>.</li>
+            </ol>
+          </div>
+          <p class="hint">Your microphone stays as it is, so the other side hears you normally. Only the call's sound passes through Smile &amp; Wave, which plays the calm version (and a little of the real call) in your headphones.</p>
+        </div>
+      </section>
+
+      <p id="errorBox" class="error" role="alert" hidden></p>
+      <p id="noticeBox" class="notice" role="status" hidden></p>
+
+      <div class="actions">
+        <button id="startBtn" class="btn btn-primary btn-block">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" fill="currentColor"/></svg>
+          <span id="startLabel">Start</span>
+        </button>
+        <div id="runningActions" class="row" hidden>
+          <button id="pauseBtn" class="btn btn-secondary">Pause</button>
+          <button id="stopBtn" class="btn btn-danger">Stop</button>
+        </div>
+      </div>
+
+      <section id="statusCard" class="card status-card" hidden>
+        <div class="status-line">
+          <span class="dot live" id="statusDot"></span>
+          <span id="statusText">Listening</span>
+        </div>
+        <div class="mood">
+          <span class="mood-name">Mood</span>
+          <span class="meter"><i id="moodFill"></i></span>
+          <span id="moodLabel" class="mood-label">Calm</span>
+        </div>
+        <p id="lastCaption" class="last" hidden></p>
+        <p id="engineLine" class="engine"></p>
+      </section>
+
+      <section class="card quick">
+        <div class="field">
+          <span class="label">Tone</span>
+          <div class="segmented" id="tone" role="radiogroup" aria-label="Tone">
+            <button role="radio" data-value="light">Light</button>
+            <button role="radio" data-value="polite">Polite</button>
+            <button role="radio" data-value="gracious">Gracious</button>
+          </div>
+        </div>
+        <div class="field">
+          <span class="label">Voice</span>
+          <div class="segmented" id="character" role="radiogroup" aria-label="Voice character">
+            <button role="radio" data-value="mellow">Mellow</button>
+            <button role="radio" data-value="natural">Natural</button>
+            <button role="radio" data-value="bright">Bright</button>
+          </div>
+        </div>
+        <label class="field switch-field">
+          <span class="label">Speak the polite version</span>
+          <input type="checkbox" id="speak" class="switch" />
+        </label>
+        <label class="field switch-field">
+          <span class="label">Floating captions</span>
+          <input type="checkbox" id="captions" class="switch" />
+        </label>
+        <div class="field">
+          <label class="label" for="origVol">Real call audio underneath</label>
+          <div class="range-row">
+            <input type="range" id="origVol" min="0" max="100" step="5" />
+            <output id="origVolOut">10%</output>
+          </div>
+        </div>
+      </section>
+
+      <footer class="foot">
+        <span class="exports">
+          <button id="exportTxt" class="link" hidden>Export .txt</button>
+          <button id="exportOdt" class="link" hidden>.odt</button>
+        </span>
+        <span class="hint" id="shortcutHint">Shortcut <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></span>
+      </footer>
+    </main>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

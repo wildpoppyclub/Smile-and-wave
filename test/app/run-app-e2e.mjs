@@ -1,0 +1,269 @@
+// End-to-end test for the desktop app: launches the real Electron app with a
+// fake audio input (standing in for BlackHole / VB-CABLE) that plays speech,
+// points the AI and voice APIs at the local mock services, and checks the
+// whole loop plus the captions window, pause/stop, exports and settings.
+//
+//   npm run test:app            (Linux needs a display: xvfb-run -a npm run test:app)
+//   SHOTS=dir npm run test:app  (also save screenshots)
+//   SAW_APP_BIN=dist-app/linux-unpacked/smile-and-wave npm run test:app
+//                               (test a packaged build instead of the source tree)
+
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { writeSpeechWav } from '../e2e/helpers.mjs';
+import { KEYS, startMockServer, U1 } from '../e2e/mock-server.mjs';
+
+const require = createRequire(import.meta.url);
+const { _electron } = require('playwright');
+const electronPath = require('electron');
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const SHOTS = process.env.SHOTS ? path.resolve(process.env.SHOTS) : null;
+const tmp = mkdtempSync(path.join(os.tmpdir(), 'saw-app-e2e-'));
+const HOSTS = ['api.anthropic.com', 'api.deepgram.com', 'api.elevenlabs.io'];
+const FIRST_POLITE = "I've mentioned three times now that the invoice is wrong";
+
+let step = 0;
+function log(msg) {
+  step += 1;
+  console.log(`  ${String(step).padStart(2)}. ${msg}`);
+}
+
+async function waitFor(fn, { timeout = 15000, interval = 100, what = 'condition' } = {}) {
+  const end = Date.now() + timeout;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error(`Timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, interval));
+  }
+}
+
+async function windowByPath(app, suffix) {
+  return waitFor(() => app.windows().find((w) => w.url().endsWith(suffix)), { what: `window ${suffix}` });
+}
+
+async function main() {
+  console.log('Smile & Wave desktop app end-to-end test');
+  mkdirSync(path.join(tmp, 'fixtures'), { recursive: true });
+  mkdirSync(path.join(tmp, 'saved'), { recursive: true });
+  const wav = path.join(tmp, 'fixtures', 'speech.wav');
+  writeSpeechWav(wav);
+  writeFileSync(path.join(tmp, 'fixtures', 'call.html'), '<!doctype html><title>unused</title>');
+  execFileSync('openssl', [
+    'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2',
+    '-keyout', path.join(tmp, 'key.pem'), '-out', path.join(tmp, 'cert.pem'),
+    '-subj', '/CN=smile-and-wave-test', '-addext', `subjectAltName=${HOSTS.map((h) => `DNS:${h}`).join(',')}`,
+  ], { stdio: 'ignore' });
+  const mock = await startMockServer({
+    cert: readFileSync(path.join(tmp, 'cert.pem')),
+    key: readFileSync(path.join(tmp, 'key.pem')),
+    fixturesDir: path.join(tmp, 'fixtures'),
+  });
+  log(`mock services on 127.0.0.1:${mock.port}`);
+
+  const packaged = process.env.SAW_APP_BIN ? path.resolve(process.env.SAW_APP_BIN) : null;
+  if (packaged) log(`testing the packaged app: ${path.relative(root, packaged)}`);
+  const app = await _electron.launch({
+    executablePath: packaged || electronPath,
+    args: [
+      ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []), // containers run as root
+      '--use-fake-device-for-media-stream',
+      '--use-fake-ui-for-media-stream',
+      `--use-file-for-fake-audio-capture=${wav}`,
+      `--host-resolver-rules=${HOSTS.map((h) => `MAP ${h} 127.0.0.1:${mock.port}`).join(', ')}`,
+      '--no-proxy-server', // talk to the local mocks directly, not through a system proxy
+      '--ignore-certificate-errors',
+      '--autoplay-policy=no-user-gesture-required',
+      ...(SHOTS ? ['--force-device-scale-factor=2'] : []), // sharp screenshots for the docs
+      ...(packaged ? [] : [root]),
+    ],
+    env: { ...process.env, SAW_USER_DATA: path.join(tmp, 'userdata'), SAW_SAVE_DIR: path.join(tmp, 'saved') },
+    timeout: 30000,
+  });
+  const pageErrors = [];
+  const consoleLines = [];
+  const watch = (w) => {
+    w.on('pageerror', (e) => pageErrors.push(`${w.url()}: ${e.message}`));
+    w.on('console', (m) => consoleLines.push(`[${m.type()}] ${w.url().split('/').pop()}: ${m.text()}`));
+  };
+  for (const w of app.windows()) watch(w);
+  app.on('window', watch);
+
+  try {
+    const control = await windowByPath(app, '/app/renderer/index.html');
+    const captions = await windowByPath(app, '/app/renderer/captions.html');
+    await control.locator('#setupBanner').waitFor({ state: 'visible', timeout: 10000 });
+    log('app started: main window and (hidden) captions window; setup banner asks for keys');
+
+    const served = await control.evaluate(async () => ({
+      inside: (await fetch('/extension/manifest.json')).status,
+      outside: (await fetch('/app/..%2fpackage.json')).status,
+    }));
+    assert.deepEqual(served, { inside: 200, outside: 404 });
+    log('the app serves only its own app/ and extension/ files');
+
+    await control.evaluate(async (keys) => {
+      await chrome.storage.local.set({
+        settings: {
+          deepgramApiKey: keys.deepgram,
+          anthropicApiKey: keys.anthropic,
+          elevenlabsApiKey: keys.elevenlabs,
+          ttsProvider: 'elevenlabs',
+          elevenlabsVoiceId: 'voice-calm',
+          voiceCharacter: 'mellow',
+          model: 'claude-opus-5-5',
+        },
+      });
+    }, KEYS);
+    await control.locator('#setupBanner').waitFor({ state: 'hidden', timeout: 5000 });
+    const inputs = await waitFor(async () => {
+      const list = await control.locator('#inputDevice option').allTextContents();
+      return list.some((t) => /Fake/.test(t)) && list;
+    }, { what: 'audio inputs to be listed' });
+    await waitFor(async () => (await control.locator('#levelFill').evaluate((el) => parseFloat(el.style.width) || 0)) > 5, { what: 'input level meter to move' });
+    log(`keys saved; devices listed (${inputs.length} inputs) and the level meter shows sound coming in`);
+
+    await control.locator('#helpToggle').click();
+    const os = { darwin: 'darwin', win32: 'win32' }[process.platform] || 'linux';
+    await control.locator(`#routingHelp .help-os[data-os="${os}"]`).waitFor({ state: 'visible', timeout: 5000 });
+    const shownHelp = await control.locator('#routingHelp .help-os:visible').count();
+    assert.equal(shownHelp, 1, 'only this computer\'s routing steps are shown');
+    if (SHOTS) mkdirSync(SHOTS, { recursive: true });
+    if (SHOTS) await control.locator('#routingHelp').screenshot({ path: path.join(SHOTS, 'app-routing-help.png') });
+    await control.locator('#helpToggle').click();
+    log(`"Connect Zoom or Teams" shows the ${os} routing steps`);
+
+    await control.locator('#startBtn').click();
+    await control.locator('#statusText', { hasText: 'Listening' }).waitFor({ timeout: 15000 });
+    log('Start: the engine is listening to the chosen input');
+
+    await waitFor(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some((w) => w.getTitle() === 'Smile & Wave captions' && w.isVisible())), { what: 'captions window to show' });
+    const overlay = captions.locator('smile-and-wave-overlay');
+    await overlay.locator('.root.app').waitFor({ timeout: 10000 });
+    await overlay.locator('.polite', { hasText: FIRST_POLITE }).waitFor({ timeout: 25000 });
+    log('floating captions window shows the polite version of the rude line');
+
+    // Engine traffic, through the app's CORS bridge for api.* hosts
+    const conn = mock.log.listen.at(-1);
+    assert.equal(conn.protocols, `token, ${KEYS.deepgram}`);
+    await waitFor(() => conn.bytes / 32000 > 2.5, { what: 'more than 2.5 s of 16 kHz audio to reach Deepgram' });
+    const req = mock.log.anthropic.find((r) => r.utterance === U1);
+    assert.ok(req, 'rude line sent to Claude');
+    assert.equal(req.headers.authorization, `Bearer ${KEYS.anthropic}`, 'key passes through the app\'s CORS bridge');
+    assert.equal(req.headers['anthropic-version'], '2026-10-21');
+    assert.match(req.headers['anthropic-beta'] || '', /server-side-fallback-2026-07-01/);
+    assert.equal(req.body.fallbacks, 'default');
+    await waitFor(() => mock.log.eleven.some((e) => /involve my lawyer/.test(e.body.text)), { what: 'ElevenLabs voice requests' });
+    const sentences = mock.log.eleven.filter((e) => e.voice === 'voice-calm');
+    assert.ok(sentences.length >= 2, 'spoken sentence by sentence');
+    assert.deepEqual(sentences[0].body.voice_settings, { stability: 0.82, similarity_boost: 0.7, style: 0, use_speaker_boost: true, speed: 0.93 });
+    const second = mock.log.eleven.find((e) => /involve my lawyer/.test(e.body.text));
+    assert.match(second.body.previous_text || '', /three times now/, 'previous sentence passed for a smooth delivery');
+    log(`Deepgram, Claude and ElevenLabs calls all work from the app (${sentences.length} mellow ElevenLabs sentences)`);
+
+    const bounds = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'Smile & Wave captions').getBounds());
+    assert.ok(bounds.height > 80 && bounds.height < 500, `captions window fits its content (${bounds.height}px)`);
+    await control.locator('#lastCaption', { hasText: FIRST_POLITE }).waitFor({ timeout: 5000 });
+    log(`main window shows the last line and mood; captions window sized to fit (${bounds.width}×${bounds.height})`);
+    if (SHOTS) {
+      // Screenshots for the docs: wait for the whole exchange, label the fake devices the way a
+      // Mac with BlackHole shows them (the hint is the app's own text for a virtual cable), and
+      // let the captions window finish resizing to its content.
+      await overlay.locator('.polite', { hasText: "I'm not happy with this version" }).waitFor({ timeout: 20000 });
+      await control.evaluate(() => {
+        document.getElementById('inputDevice').selectedOptions[0].textContent = 'BlackHole 2ch';
+        document.getElementById('outputDevice').selectedOptions[0].textContent = 'AirPods Pro';
+        const hint = document.getElementById('routingHint');
+        hint.classList.remove('warn');
+        hint.textContent = "Listening to BlackHole 2ch. Set your call app's speaker to it, and wear headphones.";
+      });
+      await waitFor(async () => {
+        const content = await overlay.locator('.root').evaluate((el) => Math.ceil(el.getBoundingClientRect().height + 2));
+        const win = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'Smile & Wave captions').getBounds().height);
+        return Math.abs(content - win) <= 1;
+      }, { what: 'captions window to fit its content' });
+      await new Promise((r) => setTimeout(r, 400));
+      mkdirSync(SHOTS, { recursive: true });
+      await control.screenshot({ path: path.join(SHOTS, 'app-main-running.png') });
+      await captions.screenshot({ path: path.join(SHOTS, 'app-captions.png'), omitBackground: true });
+    }
+
+    // Pause from the captions window, resume from the main window
+    await overlay.locator('.btn.pause').click();
+    await control.locator('#statusText', { hasText: 'Paused' }).waitFor({ timeout: 5000 });
+    await control.locator('#pauseBtn', { hasText: 'Resume' }).click();
+    await control.locator('#statusText', { hasText: 'Listening' }).waitFor({ timeout: 5000 });
+    log('pause from the captions window, resume from the main window');
+
+    // Settings window: the extension's settings page, running in the app
+    await control.locator('#openSettings').click();
+    const settings = await windowByPath(app, '/extension/options/options.html');
+    await settings.waitForLoadState('domcontentloaded');
+    await waitFor(async () => (await settings.locator('#deepgramApiKey').inputValue()) === KEYS.deepgram, { what: 'settings to load keys' });
+    assert.equal(await settings.locator('#notes').isVisible(), false, 'Google live notes are extension-only');
+    assert.equal(await settings.locator('.how[data-app-only]').isVisible(), true);
+    await settings.locator('.segmented[data-setting="voiceCharacter"] button[data-value="natural"]').click();
+    await waitFor(async () => (await control.locator('#character button[data-value="natural"]').getAttribute('aria-checked')) === 'true', { what: 'main window to pick up the change' });
+    await settings.locator('.segmented[data-setting="voiceCharacter"] button[data-value="mellow"]').click();
+    log('settings window shares settings with the main window live (voice character Natural → Mellow)');
+    if (SHOTS) await settings.screenshot({ path: path.join(SHOTS, 'app-settings.png') });
+
+    // Stop, then exports
+    await control.locator('#stopBtn').click();
+    await control.locator('#startBtn').waitFor({ state: 'visible', timeout: 5000 });
+    await waitFor(() => app.evaluate(({ BrowserWindow }) => !BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'Smile & Wave captions').isVisible()), { what: 'captions window to hide' });
+    await waitFor(() => conn.closeStream || mock.log.listen.at(-1).closeStream, { what: 'Deepgram stream closed' });
+    log('Stop closes the stream and hides the captions window');
+
+    await control.locator('#exportTxt').click();
+    await control.locator('#exportOdt').click();
+    const saved = path.join(tmp, 'saved');
+    const txt = await waitFor(() => {
+      const f = execFileSync('ls', [saved], { encoding: 'utf8' }).split('\n').find((n) => n.endsWith('.txt'));
+      return f ? path.join(saved, f) : null;
+    }, { what: '.txt export' });
+    assert.match(readFileSync(txt, 'utf8'), /Heard: {4}I've mentioned three times now/);
+    const odtName = await waitFor(() => execFileSync('ls', [saved], { encoding: 'utf8' }).split('\n').find((n) => n.endsWith('.odt')), { what: '.odt export' });
+    const odtCheck = execFileSync('python3', ['-I', '-c', 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; print(z.infolist()[0].filename)', path.join(saved, odtName)], { encoding: 'utf8' }).trim();
+    assert.equal(odtCheck, 'mimetype');
+    log('exports: transcript .txt and LibreOffice .odt saved');
+
+    // Keys on disk
+    const info = await control.evaluate(() => sawApp.info());
+    const store = readFileSync(path.join(tmp, 'userdata', 'smile-and-wave.json'), 'utf8');
+    if (info.encrypted) {
+      assert.ok(!store.includes(KEYS.deepgram) && !store.includes(KEYS.anthropic), 'API keys are encrypted at rest');
+      log('API keys are encrypted with the system keychain');
+    } else {
+      assert.ok(existsSync(path.join(tmp, 'userdata', 'smile-and-wave.json')));
+      log('no system keychain in this test machine, so keys are stored unencrypted here (encrypted on macOS/Windows)');
+    }
+
+    assert.deepEqual(pageErrors, [], 'no page errors');
+    console.log(`\nAll checks passed (${step} steps).`);
+  } catch (e) {
+    const control = app.windows().find((w) => w.url().endsWith('/app/renderer/index.html'));
+    if (control) {
+      const shown = await control.evaluate(() => ({ error: document.getElementById('errorBox').textContent, notice: document.getElementById('noticeBox').textContent })).catch(() => null);
+      if (shown) console.error('Main window error box:', JSON.stringify(shown));
+    }
+    if (consoleLines.length) console.error('Console:\n' + consoleLines.slice(-30).join('\n'));
+    if (pageErrors.length) console.error('Page errors:\n' + pageErrors.join('\n'));
+    throw e;
+  } finally {
+    await app.close().catch(() => {});
+    await mock.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+main().catch((e) => {
+  console.error('\nAPP E2E FAILED:', e);
+  process.exitCode = 1;
+});

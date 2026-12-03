@@ -24,7 +24,7 @@
           <a href="#voice">Voice</a>
           <a href="#listening">Listening</a>
           <a href="#display">Captions &amp; video</a>
-          <a href="#notes">Live notes</a>
+          <a href="#notes" data-ext-only>Live notes</a>
           <a href="#privacy">Privacy</a>
           <a href="#advanced">Advanced</a>
         </nav>
@@ -38,7 +38,12 @@
             language with Claude, and speaks it to you in a gentle voice, a second or so later. Requests, deadlines,
             numbers and consequences are kept. Insults, swearing and sarcasm are not.
           </p>
-          <ol class="how">
+          <ol class="how" data-app-only>
+            <li><span>1</span><p>Install a free virtual cable (BlackHole on Mac, VB-CABLE on Windows) and set your call app's speaker to it.</p></li>
+            <li><span>2</span><p>In Smile &amp; Wave, listen to the cable and play to your headphones, then press <b>Start</b>.</p></li>
+            <li><span>3</span><p>You hear the polite version; floating captions stay on top of every app.</p></li>
+          </ol>
+          <ol class="how" data-ext-only>
             <li><span>1</span><p>Join your call in Chrome: Meet, Zoom, Teams, Webex or any web app.</p></li>
             <li><span>2</span><p>Click the Smile &amp; Wave icon and press <b>Start on this tab</b>.</p></li>
             <li><span>3</span><p>Put on headphones. You hear the polite version; the real call stays faintly underneath.</p></li>
@@ -289,7 +294,7 @@
             <span><strong>Let me check the original wording</strong><small>Adds an "Original" link to each caption. Hidden until you click it.</small></span>
             <input type="checkbox" class="switch" data-setting="allowReveal" />
           </label>
-          <div class="field two-col">
+          <div class="field two-col" data-ext-only>
             <div>
               <label class="field-label" for="softenVideo">Soften faces on video</label>
               <select id="softenVideo" data-setting="softenVideo">
@@ -302,7 +307,7 @@
           </div>
         </section>
 
-        <section id="notes" class="card section">
+        <section id="notes" class="card section" data-ext-only>
           <div class="section-head">
             <h2>Live notes</h2>
             <p>Write the call into a shared Google Doc as it happens. Everyone you share it with can edit it live in Google Docs, and an AI notes block at the top (summary, decisions, action items, open questions) keeps itself up to date.</p>
@@ -373,8 +378,9 @@
           </div>
           <ul class="facts">
             <li>Call audio is streamed to Deepgram for transcription while Smile &amp; Wave is running, and each transcribed line is sent to Claude to be rewritten. Nothing goes anywhere else.</li>
-            <li>Nothing is recorded to disk. The transcript below lives in Chrome's session memory and is wiped when the browser closes.</li>
-            <li>With live notes on, the transcript and AI notes are written to a Google Doc in your Google Drive, shared only with the people you choose. Smile &amp; Wave's Google access token stays in memory and is never stored.</li>
+            <li data-ext-only>Nothing is recorded to disk. The transcript below lives in Chrome's session memory and is wiped when the browser closes.</li>
+            <li data-app-only>Nothing is recorded to disk unless you export it. The transcript lives in the app's memory and is gone when you quit. API keys are encrypted with your system keychain (on Linux, when a keyring is available).</li>
+            <li data-ext-only>With live notes on, the transcript and AI notes are written to a Google Doc in your Google Drive, shared only with the people you choose. Smile &amp; Wave's Google access token stays in memory and is never stored.</li>
             <li>Laws on transcribing calls vary. Some places need everyone on the call to agree. Check what applies to you.</li>
           </ul>
           <label class="switch-row">
@@ -407,7 +413,7 @@
               <label class="field-label" for="sttModel">Deepgram model</label>
               <input type="text" id="sttModel" data-setting="sttModel" placeholder="nova-3" spellcheck="false" />
             </div>
-            <button class="btn btn-secondary btn-small" id="shortcuts" type="button">Change the keyboard shortcut</button>
+            <button class="btn btn-secondary btn-small" id="shortcuts" type="button" data-ext-only>Change the keyboard shortcut</button>
           </details>
         </section>
 

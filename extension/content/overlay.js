@@ -6,6 +6,8 @@
 (() => {
   if (window.__smileAndWaveOverlay) return;
   window.__smileAndWaveOverlay = true;
+  // In the desktop app the overlay fills its own always-on-top window.
+  const APP_MODE = Boolean(window.__sawAppMode);
 
   const ICONS = {
     logo: '<svg viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="sawg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2dd4bf"/><stop offset="1" stop-color="#22c55e"/></linearGradient></defs><circle cx="16" cy="16" r="15" fill="url(#sawg)"/><circle cx="11.2" cy="13" r="1.9" fill="#053b36"/><circle cx="20.8" cy="13" r="1.9" fill="#053b36"/><path d="M9.5 18.2c1.6 3 4 4.5 6.5 4.5s4.9-1.5 6.5-4.5" fill="none" stroke="#053b36" stroke-width="2.3" stroke-linecap="round"/></svg>',
@@ -36,6 +38,9 @@
       user-select: none;
     }
     .root.positioned { transform: none; }
+    .root.app { left: 0; top: 0; bottom: auto; transform: none; width: 100vw; }
+    .root.app .bar { -webkit-app-region: drag; cursor: default; }
+    .root.app .btn, .root.app .reveal, .root.app .polite, .root.app .orig { -webkit-app-region: no-drag; }
     .root.leaving { opacity: 0; }
     .bar { display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 12px; cursor: grab; border-bottom: 1px solid var(--line); }
     .root.minimized .bar { border-bottom: 0; }
@@ -169,7 +174,17 @@
     state.root = root;
     wire();
     applyPrefs(state.prefs);
-    send('overlay-get-pos').then((r) => r?.pos && placeAt(r.pos.x, r.pos.y));
+    if (APP_MODE) {
+      root.classList.add('app');
+      // Keep the window exactly as tall as the panel.
+      let frame = 0;
+      new ResizeObserver(() => {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(() => send('app-captions-size', { height: root.getBoundingClientRect().height + 2 }));
+      }).observe(root);
+    } else {
+      send('overlay-get-pos').then((r) => r?.pos && placeAt(r.pos.x, r.pos.y));
+    }
   }
 
   function q(sel) {
@@ -188,6 +203,7 @@
     });
     q('.stop').addEventListener('click', () => send('stop'));
     q('.doc').addEventListener('click', () => send('open-doc'));
+    if (APP_MODE) return; // the app window itself is dragged by the bar
     enableDrag(q('.bar'));
     window.addEventListener('resize', () => {
       if (!state.root.classList.contains('positioned')) return;

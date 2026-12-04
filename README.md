@@ -344,3 +344,7 @@ The `key` in `manifest.json` only fixes the extension ID for unpacked installs. 
 - Per-person rules ("always filter Dana, never filter Sam").
 - Face softening in the desktop app, sharing and joining docs from it, and signed installers (with updates on a Mac too).
 - Live notes without Google: an end-to-end-encrypted room between Smile & Wave instances through a small self-hosted relay (a `bunx`-runnable package), with the shared editor inside the extension, for teams that can't put call notes in Google Drive.
+
+## License
+
+Smile & Wave is free for personal, hobby and other noncommercial use under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). Commercial use, including using it in a business or building it into a paid product, needs the copyright holder's permission. Bundled third-party software, such as VB-CABLE, keeps its own license.

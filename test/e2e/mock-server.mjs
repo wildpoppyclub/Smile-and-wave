@@ -25,8 +25,9 @@ export const KEYS = {
 
 export const U1 = "Are you guys completely incompetent? I told you three times the invoice was wrong. Fix it by Friday or I'm calling my lawyer.";
 export const U2 = 'Yeah, okay.';
-export const U3a = "This is the worst work I've ever seen.";
-export const U3b = 'Redo the whole deck by tomorrow morning.';
+// Deepgram's final segments can end mid-sentence: these two make one line.
+export const U3a = "This is the worst work I've ever seen, so redo";
+export const U3b = 'the whole deck by tomorrow morning.';
 
 function results({ text, start, end, isFinal, speechFinal, speaker = 0 }) {
   const words = text.split(/\s+/);

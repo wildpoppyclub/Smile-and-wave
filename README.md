@@ -1,3 +1,5 @@
+<img src="extension/icons/icon128.png" alt="" width="72">
+
 # Smile & Wave
 
 A Chrome extension and a desktop app that listen to the other side of your call and re-voice it in calm, polite language, in real time.
@@ -16,7 +18,7 @@ There are two ways to run it, with the same engine and the same settings:
 - **Hears the call**: the call tab's audio in Chrome (Google Meet, Zoom, Microsoft Teams and Webex in the browser, or any other web call app), or, with the desktop app, any call app on your computer through a virtual audio cable.
 - **Transcribes it live** with Deepgram Nova-3, labelling different speakers.
 - **Rewrites each line with Claude** into calm, courteous language, keeping every request, fact, number, date, name and consequence. If a client threatens legal action, you are still told, just calmly.
-- **Speaks the polite version to you** in a mellow voice, sentence by sentence as it is written: ElevenLabs (the most natural), Deepgram Aura-2 or Chrome's built-in voices. The real call audio stays faintly underneath (adjustable from 0 to 100%).
+- **Speaks the polite version to you** in a mellow voice, sentence by sentence as it is written: ElevenLabs (the most natural), Deepgram Aura-2 or Chrome's built-in voices. You hear only the polite voice: the real call audio is off unless you turn it up.
 - **Reads the tone of voice**: loudness, pitch and pace feed a "vocal heat" estimate that is shown to Claude and drives the mood meter. You hear a calm voice whatever the original intonation was.
 - **Shows polite captions** in a floating panel on the call page (in the desktop app, a small window that stays above your call), with a per-line hostility rating and a mood meter, so you know when things are heated even though the words are softened.
 - **Keeps the original one click away.** Each caption has an "Original" link, hidden until you click it, for when you need the exact wording.
@@ -24,13 +26,13 @@ There are two ways to run it, with the same engine and the same settings:
 - **Writes live notes into a shared Google Doc** (Chrome extension) as the call happens: the polite transcript, plus an AI notes block at the top (summary, decisions, action items, open questions, mood) that keeps itself up to date. Everyone you share it with edits it live in Google Docs, and a colleague's Smile & Wave can write into the same doc.
 - **Exports** a plain-text transcript (what was said next to what you heard, e.g. for your manager) and an `.odt` file of the notes and transcript for LibreOffice or Word.
 
-Typical delay: about one to two seconds after the speaker pauses. Long rants are split into chunks so you are never too far behind, and if speech piles up faster than it can be spoken, older lines are shown but not voiced.
+It doesn't wait for the speaker to stop: each sentence is rewritten as soon as it is finished, by the fastest Claude model with thinking off, and the voice starts with the first sentence of the rewrite. If speech piles up faster than it can be spoken, older lines are shown but not voiced.
 
 ## How it works
 
 ```
 call tab audio ──► offscreen document (Web Audio)
-                    ├─► real call audio, turned down ─────────────────────► your headphones
+                    ├─► real call audio (off unless you turn it up) ──────► your headphones
                     └─► 16 kHz PCM + loudness/pitch ─► Deepgram (live STT)
                                                           │ utterances
                                                           ▼
@@ -41,10 +43,10 @@ call tab audio ──► offscreen document (Web Audio)
                           voice (Chrome / Aura-2 / ElevenLabs)   captions overlay on the call page
 ```
 
-- `chrome.tabCapture` + an offscreen document hold the tab's audio stream. Capturing a tab mutes it, so the extension plays the original back itself, at the volume you choose.
+- `chrome.tabCapture` + an offscreen document hold the tab's audio stream. Capturing a tab mutes it, so you hear only the polite voice, plus the original at the volume you choose (off by default).
 - An AudioWorklet converts the audio to 16 kHz PCM for Deepgram's streaming WebSocket and measures level and pitch every 32 ms.
-- Deepgram's pause detection (`speech_final`, `UtteranceEnd`) decides when a line is finished. Short acknowledgements ("yeah", "okay") skip Claude entirely.
-- Claude is called through the official Anthropic SDK with streaming, a cached system prompt and the last few lines as context. The reply starts with a hostility rating (`[8] ...`) followed by the rewrite, which goes to the voice one sentence at a time.
+- A line goes to Claude as soon as a sentence is finished, or at a pause (Deepgram's `speech_final` and `UtteranceEnd`), whichever comes first. Short acknowledgements ("yeah", "okay") skip Claude entirely.
+- Claude is called through the official Anthropic SDK with streaming, a cached system prompt and the last few lines as context. The default model, Claude Haiku 5.5, runs with thinking off so the reply starts straight away, and the connections to Claude and the voice service are kept warm during a call. The reply starts with a hostility rating (`[8] ...`) followed by the rewrite, which goes to the voice one sentence at a time.
 - If Claude is unreachable, rate-limited or declines a line, a built-in rule-based softener takes over for that line, so you never get the raw abuse instead.
 - The desktop app is an [Electron](https://www.electronjs.org/) shell around the same code. It runs the extension's pipeline, settings page and caption panel unchanged, but reads the call from an audio input (the virtual cable) instead of a tab, and plays the result to the output you choose.
 - With live notes on, finished lines are also batched into the Google Doc every second or so, and every few lines Claude refreshes the AI notes block. Every write sends the revision it was based on (`writeControl.targetRevisionId`), so Google merges it with whatever people are typing instead of overwriting them.
@@ -92,7 +94,7 @@ The Chrome extension can only hear calls inside Chrome. The desktop app hears an
 
 ### Install it
 
-**Windows:** GitHub builds the installer on every push. Open the repository's **Actions** tab ▸ the latest **Windows installer** run ▸ **Artifacts** ▸ **Smile-and-Wave-Setup** (a zip with the .exe inside; you need to be signed in to GitHub with access to the repository). Then run `Smile-and-Wave-Setup-1.2.0.exe`. It installs in a few seconds for your Windows account, with no administrator prompt, adds Smile & Wave to the Start menu and the desktop, and opens it. Everything the app needs is inside the installer (the engine, its fonts and icons), so there is nothing else to install: no Node.js, no browser. The installer isn't signed with a paid code-signing certificate, so Windows SmartScreen may say *Windows protected your PC*: click **More info** ▸ **Run anyway**. Uninstall it from Settings ▸ Apps like any other app; your keys and settings are kept in `%APPDATA%\Smile & Wave` in case you reinstall.
+**Windows:** GitHub builds the installer on every push. Open the repository's **Actions** tab ▸ the latest **Windows installer** run ▸ **Artifacts** ▸ **Smile-and-Wave-Setup** (a zip with the .exe inside; you need to be signed in to GitHub with access to the repository). Then run `Smile-and-Wave-Setup-1.3.0.exe`. It installs in a few seconds for your Windows account, with no administrator prompt, adds Smile & Wave to the Start menu and the desktop, and opens it. Everything the app needs is inside the installer (the engine, its fonts and icons, and the VB-CABLE virtual audio cable), so there is nothing else to download: no Node.js, no browser, no driver. To update, run the new installer over the old version: your keys and settings stay where they are, so there is nothing to enter again. The installer isn't signed with a paid code-signing certificate, so Windows SmartScreen may say *Windows protected your PC*: click **More info** ▸ **Run anyway**. Uninstall it from Settings ▸ Apps like any other app; your keys and settings are kept in `%APPDATA%\Smile & Wave` in case you reinstall.
 
 **Build the installer yourself** on Windows, macOS or Linux, with [Node.js](https://nodejs.org/) (the LTS version):
 
@@ -100,7 +102,7 @@ The Chrome extension can only hear calls inside Chrome. The desktop app hears an
 git clone https://github.com/wildpoppyclub/Smile-and-wave.git
 cd Smile-and-wave
 npm install                  # downloads Electron (about 100 MB) the first time
-npm run app:dist -- --win    # makes dist-app/Smile-and-Wave-Setup-1.2.0.exe
+npm run app:dist -- --win    # makes dist-app/Smile-and-Wave-Setup-1.3.0.exe
 ```
 
 `npm run app:dist` on its own builds for the computer you're on: a `.dmg` on a Mac (Intel and Apple Silicon), an `.AppImage` on Linux. A Mac asks you to confirm an app from an unidentified developer once, in System Settings ▸ Privacy & Security ▸ **Open Anyway**, and to allow microphone access, because macOS counts the virtual cable as a microphone. `npm run app` runs it from source instead.
@@ -109,7 +111,7 @@ npm run app:dist -- --win    # makes dist-app/Smile-and-Wave-Setup-1.2.0.exe
 
 1. **Transcription key** (required): paste your Deepgram key.
 2. **Rewriting key** (recommended): paste your Claude key.
-3. **Virtual audio cable**: ticked by itself once the app finds one; until then it links to the free download for your system (see below).
+3. **Virtual audio cable**: on Windows, Smile & Wave installs VB-CABLE by itself (see below). On a Mac or Linux it links to the free download for your system. Ticked once the app finds the cable.
 
 You can hide the checklist once the Deepgram key is in. ElevenLabs and everything else are in the settings page (the sliders icon).
 
@@ -120,12 +122,16 @@ Smile & Wave listens to a free virtual audio cable. The call app plays the other
 | | Install | In the call app, set the **speaker** to | In Smile & Wave, **Listen to** |
 | --- | --- | --- | --- |
 | macOS | [BlackHole 2ch](https://existential.audio/blackhole/) | BlackHole 2ch | BlackHole 2ch |
-| Windows | [VB-CABLE](https://vb-audio.com/Cable/) | CABLE Input (VB-Audio Virtual Cable) | CABLE Output |
+| Windows | [VB-CABLE](https://vb-audio.com/Cable/), installed by Smile & Wave | CABLE Input (VB-Audio Virtual Cable) | CABLE Output |
 | Linux | `pactl load-module module-null-sink sink_name=virtual_cable sink_properties=device.description=Virtual_Cable` | Virtual_Cable | Monitor of Virtual_Cable |
 
-The cable is a small audio driver, so it is a separate, one-time install rather than part of the Smile & Wave installer: installing a driver needs administrator rights (and on Windows a restart), and VB-Audio only allows VB-CABLE to be bundled with other software under a separate agreement. It is free and takes a minute.
+**On Windows, Smile & Wave installs the cable for you.** The app carries VB-Audio's official VB-CABLE package (driver pack 46, unchanged). The first time a new version opens and finds no cable, it checks vb-audio.com for a newer package (it downloads one only if there is one, and runs it only if Windows confirms VB-Audio's signature; otherwise it uses its own copy), then runs VB-Audio's setup silently. Windows asks for permission: click **Yes**, and **Install** if it asks about VB-Audio's device software. The CABLE devices usually appear within seconds; if not, the checklist asks you to restart your PC. If you said no, press **Install VB-CABLE** in the checklist. When a newer VB-CABLE comes out, the main window offers to update it. Installing a cable can make it your default speaker or microphone; if that happens, the main window tells you and opens Sound settings so you can pick your headphones and real microphone again.
 
-Set **Play to** to your headphones. Smile & Wave picks the cable and your headphones by itself when it finds them, and the waveform in the main window moves when call audio comes in. The speaker setting is under Settings ▸ Audio in Zoom and Settings ▸ Devices in Teams. For an app without its own speaker setting, such as FaceTime, set your computer's sound output to the cable; Smile & Wave still plays to your headphones (other sounds from your computer will go through it too). **Connect Zoom or Teams** in the app shows these steps for your system.
+VB-CABLE is made by VB-Audio Software. The origin of VB-CABLE: [www.vb-cable.com](https://vb-cable.com/). VB-CABLE is donationware, all participations are welcome: [shop.vb-audio.com](https://shop.vb-audio.com/). It is distributed with Smile & Wave as is, under VB-Audio's [licensing terms](https://vb-audio.com/Services/licensing.htm); companies deploying it on many computers should check those terms, as VB-Audio sells licences for that.
+
+On a Mac or Linux the cable is a separate, free, one-time install (see the table).
+
+Set **Play to** to your headphones. Smile & Wave picks the cable and your headphones by itself when it finds them, and the waveform in the main window moves when call audio comes in. The speaker setting is under Settings ▸ Audio in Zoom and Settings ▸ Devices in Teams. For an app without its own speaker setting, such as FaceTime, set your computer's sound output to the cable; Smile & Wave still plays to your headphones (other sounds from your computer will go through it too). **Connect Zoom or Teams** in the app shows these steps for your system. Until a cable is set up, **Listen to** can be your microphone, to try it with your own voice; your voice is never played back to you.
 
 ### Use it
 
@@ -172,13 +178,13 @@ The redirect URI is the same for everyone because the extension has a fixed ID (
 
 ## Settings worth knowing
 
-- **Model.** Claude Opus 5.5 is the default and the most capable at reading sarcasm, subtext and messy speech. **Claude Haiku 5.5 answers fastest and costs a fraction as much**: if the delay feels long, switch to it (Settings ▸ Rewriting ▸ Model). Claude Sonnet 5.5 sits in between. Use **Try it** to compare the delay on your own connection.
+- **Model.** **Claude Haiku 5.5** (the default) answers fastest and costs a fraction as much, with thinking off. Claude Sonnet 5.5 is a little slower and a little sharper. Claude Opus 5.5 is the best at reading sarcasm, subtext and messy speech, but it thinks before every line, so replies take longer. Use **Try it** to compare the delay on your own connection. (Updating from 1.2 moves Opus to Haiku once; pick Opus again in Settings ▸ Rewriting ▸ Model if you want it.)
 - **Tone.** *Light* removes abuse but keeps their directness. *Polite* (default) is courteous and professional. *Gracious* is warm and patient.
 - **Phrasing.** *As them* ("I'd like this fixed by Friday") or *as a summary* ("They'd like this fixed by Friday").
 - **Language you hear.** Same as the speaker, or have it translated as well as softened.
 - **Extra instructions.** Free text added to the instructions, e.g. product names to keep verbatim.
 - **Voice.** *Mellow* (default) speaks a little slower and lower, with softened highs and evened-out loudness, so it is easy to listen to for a whole call; *Natural* and *Bright* are livelier. ElevenLabs sounds the most natural: calm, soft and warm voices are listed first, and you can pick any voice in your account. Deepgram Aura-2 uses your Deepgram key. Chrome's built-in voices are free and need no key. *A different voice for each speaker* helps when several people are on the other side.
-- **Real call audio underneath.** 0% replaces their voice entirely; the default 10% keeps you aware of who is talking.
+- **Real call audio underneath.** Off by default: you hear only the polite voice. Turn it up to keep the real call faintly underneath, so you know who is talking.
 - **Pause before a line is sent.** Shorter feels snappier; longer cuts people off less.
 - **Your name in the notes.** Labels your own lines (microphone) and your side when you write into a colleague's doc.
 
@@ -192,7 +198,7 @@ The redirect URI is the same for everyone because the extension has a fixed ID (
 
 ## Costs
 
-You pay each provider directly, per use. As a rough guide for an hour in which the other side talks a lot (around 400 lines), at list prices in late 2026: Claude Opus 5.5 is on the order of a dollar or two, Sonnet 5.5 under a dollar, Haiku 5.5 a few cents. Live AI notes add roughly the same again (one notes refresh every few lines, re-reading the call so far). Google Docs and Drive are free within their usage limits. *Add my own voice* opens a second Deepgram stream. Deepgram streaming bills per minute of audio, and cloud voices per character spoken; see their pricing pages. Chrome's built-in voices are free.
+You pay each provider directly, per use. As a rough guide for an hour in which the other side talks a lot (around 400 lines), at list prices in late 2026: Claude Haiku 5.5 (the default) a few cents, Sonnet 5.5 under a dollar, Opus 5.5 on the order of a dollar or two. Live AI notes add roughly the same again (one notes refresh every few lines, re-reading the call so far). Google Docs and Drive are free within their usage limits. *Add my own voice* opens a second Deepgram stream. Deepgram streaming bills per minute of audio, and cloud voices per character spoken; see their pricing pages. Chrome's built-in voices are free.
 
 Claude Opus 5.5 and Sonnet 5.5 requests opt in to Anthropic's server-side refusal fallback (`fallbacks: "default"`), so a line that a safety classifier declines is retried on another model instead of failing. If a line is still declined, the built-in softener handles it.
 
@@ -200,11 +206,11 @@ Claude Opus 5.5 and Sonnet 5.5 requests opt in to Anthropic's server-side refusa
 
 - The Chrome extension works with calls **in the browser**; it can't hear the Zoom or Teams apps. The desktop app can, through a virtual audio cable.
 - Hears what the call plays, which is everyone except you. Speaker labels come from Deepgram's diarization of the mixed audio and can occasionally mix people up.
-- There is always a short delay, because a line has to be finished before it can be rewritten.
+- There is always a short delay, because a sentence has to be finished before it can be rewritten.
 - Faces are softened (blurred and desaturated), not re-rendered with different expressions. Changing facial expressions in real time is on the roadmap below.
 - Live notes need the one-time Google setup above. If two people both write the full transcript into the same doc, each line appears twice (each of you hears the other side): usually one scribe is enough.
 - The AI notes block is rewritten every few lines, so anything typed inside it is replaced; that is what *Your notes* is for.
-- The desktop app has no live notes or face softening yet, and its installers are not signed with paid developer certificates (see [Install it](#install-it)). It needs a virtual audio cable, which is a separate free install.
+- The desktop app has no live notes or face softening yet, and its installers are not signed with paid developer certificates (see [Install it](#install-it)). It needs a virtual audio cable: installed for you on Windows, a separate free install on a Mac or Linux.
 
 ## Troubleshooting
 
@@ -215,11 +221,13 @@ Claude Opus 5.5 and Sonnet 5.5 requests opt in to Anthropic's server-side refusa
 | Captions say "basic softening" | No Claude key, or Claude failed for that line. The panel shows why. Test the key in Settings. |
 | The other side hears the polite voice | Use headphones. |
 | You hear nothing | Check **Speak the polite version** is on and the voice works with **Preview voice**. Turn up **Real call audio underneath** to hear the call itself. |
-| The delay is too long | Switch the model to Claude Haiku 5.5 and/or shorten **Pause before a line is sent**. |
+| The delay is too long | Check the model is Claude Haiku 5.5 (Settings ▸ Rewriting ▸ Model) and shorten **Pause before a line is sent**. |
 | Google sign-in fails with `redirect_uri_mismatch` | Add `https://ogphehlipkpolmfblokopjiandnojggf.chromiumapp.org/` (with the trailing slash) to the OAuth client's authorized redirect URIs. |
 | Desktop app: the waveform stays flat during a call | The call app isn't playing into the cable. Set its speaker to the cable (see [Connect your call app](#connect-your-call-app-once)). |
 | Desktop app: you hear the original call at full volume | The call app's speaker is your headphones, or a multi-output device. Set it to the cable only. |
 | Desktop app on Windows: "Windows protected your PC" | The installer isn't code-signed yet. Click **More info** ▸ **Run anyway**. |
+| Desktop app on Windows: VB-CABLE isn't there | Press **Install VB-CABLE** in the checklist and click **Yes** (and **Install**) when Windows asks. If the CABLE devices still don't show, restart your PC. |
+| Desktop app on Windows: no sound at all after installing VB-CABLE | Windows made the cable your default speaker. Click **Open Sound settings** in the main window's warning and choose your headphones or speakers. |
 | Desktop app on a Mac: "Could not open BlackHole 2ch" | Allow the microphone for Smile & Wave in System Settings ▸ Privacy & Security ▸ Microphone. |
 | "You do not have edit access to that doc" | The doc's owner must share it with your Google account as *Can edit*. |
 | "Smile & Wave can only share docs it created" | For a doc you joined, use the Share button in Google Docs itself. |
@@ -239,6 +247,8 @@ extension/            the unpacked extension (load this folder)
   vendor/             bundled @anthropic-ai/sdk (built by `npm run vendor`)
 app/                  the desktop app (Electron), reusing extension/ as it is
   main.js             windows, tray, global shortcut, encrypted settings store, API bridge
+  cable.js            VB-CABLE install on Windows: the bundled package, or a newer one from vb-audio.com
+  vendor/vbcable/     VB-Audio's official VB-CABLE package, unchanged (see its README)
   preload.cjs         the small chrome.* stand-in that the extension's pages need
   renderer/           main window (setup checklist, devices, engine, exports) and the floating captions window
   assets/             tray icons
@@ -264,7 +274,7 @@ npm run icons         # redraw every icon (extension, app, tray, Windows .ico) f
 
 The end-to-end test loads the real, unmodified extension in Chromium and points `meet.google.com`, the Deepgram, Anthropic and ElevenLabs APIs, and Google's sign-in, Docs and Drive endpoints at a local mock server (host-resolver rules plus a throwaway certificate). It captures a fake meeting tab, streams its audio to the mock Deepgram, checks the Claude requests and the voiced sentences, signs in to Google through `chrome.identity`, follows the live doc as it fills in (transcript, originals, AI notes), shares and unshares it, launches a second browser as a colleague who joins the same doc, then checks the overlay, popup, pause/resume, live settings, both exports, stop, the settings page and the microphone scribe. Set `SHOTS=some/dir` to save screenshots, or `HEADED=1` to watch it.
 
-The desktop app test launches the real app with a fake audio input fed from a generated sound file (standing in for the virtual cable), points the Deepgram, Anthropic and ElevenLabs APIs at the same mock server, and checks the captions window, the Claude and mellow ElevenLabs requests, pause and resume from both windows, settings shared live with the settings window, stop and both exports. `SAW_APP_BIN=dist-app/linux-unpacked/smile-and-wave npm run test:app` runs it against a packaged build (`npm run app:dist -- --dir` makes one). Mac builds are ad-hoc signed (`"identity": "-"` in the `mac` build settings) so that Apple Silicon Macs run them; signing with a Developer ID instead needs the usual Electron set-up (hardened runtime with the audio-input entitlement, and notarization). Linux builds are named "Smile and Wave", because AppImage doesn't allow "&" in app names. The Windows installer is a per-user, one-click NSIS installer; off Windows, the build reads the uninstaller straight out of a special build of the installer (electron-builder's own route on recent macOS) instead of running it under Wine. With `SHOTS=dir`, the app test also saves screenshots; whole-window shots are cut from a grab of the display (ImageMagick's `import`), so they include the window buttons that the system draws over the title bar.
+The desktop app test launches the real app with a fake audio input fed from a generated sound file (standing in for the virtual cable), points the Deepgram, Anthropic and ElevenLabs APIs at the same mock server, and checks the captions window, the Claude and mellow ElevenLabs requests, pause and resume from both windows, settings shared live with the settings window, stop and both exports. It then reopens the app on the same user data, as after an update, and checks that every key is kept and that VB-CABLE installs by itself on the first open and not again after that (with `SAW_CABLE_FAKE=1`, which stands in for vb-audio.com and PowerShell). `SAW_APP_BIN=dist-app/linux-unpacked/smile-and-wave npm run test:app` runs it against a packaged build (`npm run app:dist -- --dir` makes one). Mac builds are ad-hoc signed (`"identity": "-"` in the `mac` build settings) so that Apple Silicon Macs run them; signing with a Developer ID instead needs the usual Electron set-up (hardened runtime with the audio-input entitlement, and notarization). Linux builds are named "Smile and Wave", because AppImage doesn't allow "&" in app names. The Windows installer is a per-user, one-click NSIS installer; off Windows, the build reads the uninstaller straight out of a special build of the installer (electron-builder's own route on recent macOS) instead of running it under Wine. With `SHOTS=dir`, the app test also saves screenshots; whole-window shots are cut from a grab of the display (ImageMagick's `import`), so they include the window buttons that the system draws over the title bar.
 
 The interface uses the [Geist](https://vercel.com/font) and Geist Mono typefaces, bundled under the SIL Open Font License 1.1 (`extension/ui/fonts/OFL-Geist.txt`).
 

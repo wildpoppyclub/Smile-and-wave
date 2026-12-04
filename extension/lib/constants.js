@@ -9,7 +9,7 @@ export const MODELS = [
   {
     id: 'claude-haiku-5-5',
     label: 'Claude Haiku 5.5',
-    note: 'Fastest. Near-instant replies, best for live calls.',
+    note: 'Fastest replies. Best for live calls.',
   },
   {
     id: 'claude-sonnet-5-5',
@@ -19,7 +19,7 @@ export const MODELS = [
   {
     id: 'claude-opus-5-5',
     label: 'Claude Opus 5.5',
-    note: 'Best at sarcasm and subtext, but it thinks first: about a second more lag.',
+    note: 'Best at sarcasm and subtext, but it thinks before every line, so replies take longer.',
   },
 ];
 

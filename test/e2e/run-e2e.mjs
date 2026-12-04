@@ -136,9 +136,6 @@ async function main() {
           deepgramApiKey: keys.deepgram,
           anthropicApiKey: keys.anthropic,
           ttsProvider: 'deepgram',
-          // Opus picked in Settings after the 1.3 update (settings version 2), so it sticks.
-          settingsVersion: 2,
-          model: 'claude-opus-5-5',
           softenVideo: 'off',
           googleClientId: clientId,
           liveNotesAuto: true,
@@ -208,10 +205,10 @@ async function main() {
     assert.ok(sentToClaude.includes(`${U3a} ${U3b}`), 'second line sent to Claude as one utterance');
     assert.ok(!sentToClaude.includes(U2), '"Yeah, okay." is passed through without an API call');
     const req = mock.log.anthropic.find((r) => r.utterance === U1);
-    assert.equal(req.body.model, 'claude-opus-5-5');
+    assert.equal(req.body.model, 'claude-haiku-5-5', 'the fast model by default');
     assert.equal(req.body.stream, true);
-    assert.equal(req.body.fallbacks, 'default');
-    assert.match(req.headers['anthropic-beta'] || '', /server-side-fallback-2026-07-01/);
+    assert.deepEqual(req.body.thinking, { type: 'disabled' }, 'no thinking before the reply');
+    assert.ok(!('fallbacks' in req.body) && !/server-side-fallback/.test(req.headers['anthropic-beta'] || ''));
     assert.equal(req.headers['anthropic-version'], '2026-10-21');
     assert.equal(req.headers.authorization, `Bearer ${KEYS.anthropic}`);
     assert.equal(req.body.output_config.effort, 'low');
@@ -230,8 +227,7 @@ async function main() {
     assert.ok(doc.text.indexOf('Live transcript') < doc.text.indexOf("I've mentioned three times now"), 'lines go under the transcript heading');
     await waitFor(() => doc.namedText('saw-ai-notes')[0]?.includes('Action items'), { what: 'AI notes in the doc', timeout: 20000 });
     const notesReq = mock.log.notes[0];
-    assert.equal(notesReq.body.model, 'claude-opus-5-5');
-    assert.equal(notesReq.body.fallbacks, 'default');
+    assert.equal(notesReq.body.model, 'claude-haiku-5-5');
     assert.match(notesReq.body.system[0].text, /"Sam" are their own words/);
     const writes = mock.log.docsCalls.filter((c) => c.op === 'batchUpdate' && c.id === doc.documentId);
     assert.ok(writes.slice(1).every((w) => w.writeControl?.targetRevisionId), 'every write after the template merges with collaborators');

@@ -54,7 +54,7 @@ export const CANNED = new Map([
     "[8] I've mentioned three times now that the invoice is wrong, and I'm really frustrated. Please fix it by Friday; otherwise I'll have to involve my lawyer.",
   ],
   [
-    "This is the worst work I've ever seen. Redo the whole deck by tomorrow morning.",
+    "This is the worst work I've ever seen, so redo the whole deck by tomorrow morning.",
     "[7] I'm not happy with this version. Please redo the whole deck by tomorrow morning.",
   ],
 ]);

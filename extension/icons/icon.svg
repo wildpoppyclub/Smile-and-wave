@@ -1,7 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs><clipPath id="tile"><rect width="128" height="128" rx="30"/></clipPath></defs>
   <g transform="translate(0 0) scale(1)">
     <rect width="128" height="128" rx="30" fill="#111113"/>
-    <path d="M17 64 L27 38 L37 90 L47 46 L56 78 L63 60" fill="none" stroke="#5a5a63" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M63 60 C69 49 76 49 82 64 C88 79 95 79 101 64 C104 57 108 56 111 60" fill="none" stroke="#3ddc97" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <g clip-path="url(#tile)"><defs><clipPath id="f-b"><path d="M14 128 V118 C14 97 36 86 64 86 C92 86 114 97 114 118 V128 Z"/></clipPath></defs>
+    <path d="M14 128 V118 C14 97 36 86 64 86 C92 86 114 97 114 118 V128 Z" fill="#8e929b"/>
+    <g clip-path="url(#f-b)">
+      <path d="M50.5 86 L64 114 L77.5 86 Z" fill="#f4f4f6"/>
+      <path d="M48 85 L64 117 M80 85 L64 117" stroke="#6a6e77" stroke-width="3.2" fill="none"/>
+      <path d="M60 87.5 H68 L66.6 93.5 H61.4 Z" fill="#3ddc97"/>
+       <path d="M61.4 93.5 H66.6 L68.8 106 L64 112 L59.2 106 Z" fill="#3ddc97"/>
+    </g>
+    <circle cx="64" cy="49" r="29" fill="#ffd23f"/>
+    <ellipse cx="53.5" cy="42" rx="3.7" ry="6.3" fill="#18181b"/>
+    <ellipse cx="74.5" cy="42" rx="3.7" ry="6.3" fill="#18181b"/>
+    <path d="M45.5 54 Q64 77 82.5 54" fill="none" stroke="#18181b" stroke-width="4.8" stroke-linecap="round"/></g>
   </g>
 </svg>

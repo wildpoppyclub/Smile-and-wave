@@ -11,7 +11,7 @@
 
   // Line icons (24 px grid, drawn with the current colour; see .btn svg).
   const ICONS = {
-    logo: '<svg viewBox="12 30 104 68" aria-hidden="true"><path class="j" d="M17 64 L27 38 L37 90 L47 46 L56 78 L63 60"/><path class="w" d="M63 60 C69 49 76 49 82 64 C88 79 95 79 101 64 C104 57 108 56 111 60"/></svg>',
+    logo: '<svg viewBox="10 12 108 108" aria-hidden="true"><defs><clipPath id="saw-logo-b"><path d="M14 120 V119 C14 98 36 87 64 87 C92 87 114 98 114 119 V120 Z"/></clipPath></defs> <path d="M14 120 V119 C14 98 36 87 64 87 C92 87 114 98 114 119 V120 Z" fill="#8e929b"/> <g clip-path="url(#saw-logo-b)"> <path d="M50.5 87 L64 115 L77.5 87 Z" fill="#f4f4f6"/> <path d="M60.2 88 H67.8 L69.4 106 L64 112 L58.6 106 Z" fill="#3ddc97"/> </g> <circle cx="64" cy="48" r="31" fill="#ffd23f"/> <ellipse cx="53" cy="41" rx="4.6" ry="7.4" fill="#18181b"/> <ellipse cx="75" cy="41" rx="4.6" ry="7.4" fill="#18181b"/> <path d="M44 54 Q64 79 84 54" fill="none" stroke="#18181b" stroke-width="6.4" stroke-linecap="round"/></svg>',
     pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6v12M15 6v12"/></svg>',
     play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.8v12.4c0 .8.9 1.3 1.6.8l9.4-6.2c.6-.4.6-1.2 0-1.6L9.6 5c-.7-.5-1.6 0-1.6.8Z"/></svg>',
     smaller: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 18 8 6l4.5 12M5.2 13.8h5.6M15.5 12h5"/></svg>',
@@ -48,9 +48,8 @@
     .bar { display: flex; align-items: center; gap: 10px; height: 38px; padding: 0 6px 0 12px; cursor: grab; border-bottom: 1px solid var(--line); }
     .root.minimized .bar { border-bottom: 0; }
     .bar:active { cursor: grabbing; }
-    .logo { width: 20px; height: 13px; flex: none; }
-    .logo svg { width: 20px; height: 13px; display: block; fill: none; stroke-width: 11; stroke-linecap: round; stroke-linejoin: round; }
-    .logo .j { stroke: #5e5e66; } .logo .w { stroke: var(--calm); }
+    .logo { width: 18px; height: 18px; flex: none; }
+    .logo svg { width: 18px; height: 18px; display: block; }
     .title { font-weight: 550; font-size: 12.5px; letter-spacing: -0.005em; white-space: nowrap; }
     .status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
     .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--calm); animation: pulse 2s ease-out infinite; }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Segmenter, groupBySpeaker } from '../../extension/lib/segmenter.js';
 import { ToneTracker, scoreDelivery } from '../../extension/lib/tone.js';
 import { wavDataOffset, int16leToFloat32, float32ToInt16 } from '../../extension/lib/pcm.js';
-import { normalizeSettings, missingKeys, overlayPrefs, DEFAULT_SETTINGS } from '../../extension/lib/settings.js';
+import { normalizeSettings, missingKeys, overlayPrefs, DEFAULT_SETTINGS, SETTINGS_VERSION } from '../../extension/lib/settings.js';
 import { buildListenUrl } from '../../extension/lib/stt-deepgram.js';
 import { deepgramTtsUrl, elevenlabsTtsUrl, estimateSeconds } from '../../extension/lib/tts.js';
 import { temperature, moodLabel, speakerLabel } from '../../extension/lib/pipeline-utils.js';
@@ -83,7 +83,7 @@ test('pcm helpers', () => {
 });
 
 test('settings normalisation clamps and drops junk', () => {
-  const s = normalizeSettings({ originalVolume: 7, speechRate: 'x', bogus: 1, deepgramApiKey: '  key  ', diarize: 0 });
+  const s = normalizeSettings({ settingsVersion: SETTINGS_VERSION, originalVolume: 7, speechRate: 'x', bogus: 1, deepgramApiKey: '  key  ', diarize: 0 });
   assert.equal(s.originalVolume, 1);
   assert.equal(s.speechRate, DEFAULT_SETTINGS.speechRate);
   assert.equal(s.deepgramApiKey, 'key');
@@ -92,6 +92,54 @@ test('settings normalisation clamps and drops junk', () => {
   assert.deepEqual(missingKeys(normalizeSettings({})), ['deepgram', 'anthropic']);
   assert.deepEqual(missingKeys(normalizeSettings({ deepgramApiKey: 'a', anthropicApiKey: 'b', ttsProvider: 'elevenlabs' })), ['elevenlabs']);
   assert.ok(!JSON.stringify(overlayPrefs(normalizeSettings({ anthropicApiKey: 'secret' }))).includes('secret'));
+});
+
+test('new installs get the fast model and no original audio', () => {
+  const s = normalizeSettings(undefined);
+  assert.equal(s.model, 'claude-haiku-5-5');
+  assert.equal(s.originalVolume, 0);
+  assert.equal(s.settingsVersion, SETTINGS_VERSION);
+});
+
+test('settings saved by 1.2 move to the fast model and keep every key', () => {
+  const old = {
+    anthropicApiKey: 'sk-ant-abc',
+    deepgramApiKey: 'dg-123',
+    elevenlabsApiKey: 'el-456',
+    model: 'claude-opus-5-5',
+    originalVolume: 0.1,
+    ttsProvider: 'elevenlabs',
+    elevenlabsVoiceId: 'voice-1',
+    softening: 'gracious',
+    myName: 'Sam',
+  };
+  const s = normalizeSettings(old);
+  assert.equal(s.anthropicApiKey, 'sk-ant-abc');
+  assert.equal(s.deepgramApiKey, 'dg-123');
+  assert.equal(s.elevenlabsApiKey, 'el-456');
+  assert.equal(s.model, 'claude-haiku-5-5');
+  assert.equal(s.originalVolume, 0);
+  assert.equal(s.ttsProvider, 'elevenlabs');
+  assert.equal(s.elevenlabsVoiceId, 'voice-1');
+  assert.equal(s.softening, 'gracious');
+  assert.equal(s.myName, 'Sam');
+  assert.equal(s.settingsVersion, SETTINGS_VERSION);
+  // A deliberate choice made after the upgrade sticks.
+  const later = normalizeSettings({ ...s, model: 'claude-opus-5-5', originalVolume: 0.2 });
+  assert.equal(later.model, 'claude-opus-5-5');
+  assert.equal(later.originalVolume, 0.2);
+  // Sonnet users keep Sonnet.
+  assert.equal(normalizeSettings({ model: 'claude-sonnet-5-5' }).model, 'claude-sonnet-5-5');
+});
+
+test('segmenter sends a finished sentence while the speaker keeps going', () => {
+  const out = [];
+  const s = new Segmenter({ onUtterance: (u) => out.push(u), idleFlushMs: 10_000 });
+  const words = 'I told you three times the invoice was wrong.'.split(' ').map((x, i) => w(x, i * 0.3, i * 0.3 + 0.25));
+  s.pushFinal({ text: 'I told you three times the invoice was wrong.', words, start: 0, end: 3, speechFinal: false });
+  assert.equal(out.length, 1);
+  assert.equal(out[0].reason, 'sentence');
+  s.dispose();
 });
 
 test('service URLs', () => {

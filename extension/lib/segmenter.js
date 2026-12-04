@@ -2,8 +2,10 @@
 //
 // Deepgram sends `is_final` segments every few seconds and marks natural pauses
 // with `speech_final`. We flush an utterance on a pause, on an UtteranceEnd
-// event, when the speaker changes, or when a long rant hits a length limit, so
-// latency stays bounded even when someone never stops talking.
+// event, when the speaker changes, as soon as a finished sentence is long enough
+// to rewrite on its own, or when a run-on sentence hits a length limit. So the
+// polite voice follows a long speech sentence by sentence instead of waiting
+// for the speaker to stop.
 
 export function groupBySpeaker(segment, fallbackSpeaker = 0) {
   const words = segment.words || [];
@@ -32,7 +34,7 @@ export function groupBySpeaker(segment, fallbackSpeaker = 0) {
 }
 
 export class Segmenter {
-  constructor({ onUtterance, softMaxWords = 24, hardMaxWords = 45, idleFlushMs = 1800 } = {}) {
+  constructor({ onUtterance, softMaxWords = 8, hardMaxWords = 30, idleFlushMs = 1200 } = {}) {
     this.onUtterance = onUtterance;
     this.softMaxWords = softMaxWords;
     this.hardMaxWords = hardMaxWords;

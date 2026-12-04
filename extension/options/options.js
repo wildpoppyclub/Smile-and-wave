@@ -70,7 +70,7 @@ function formatOutput(key, value) {
     case 'maxBacklogSec':
       return `${value} s`;
     case 'originalVolume':
-      return `${Math.round(value * 100)}%`;
+      return Number(value) > 0 ? `${Math.round(value * 100)}%` : 'Off';
     case 'endpointingMs':
       return `${value} ms`;
     case 'captionSize':

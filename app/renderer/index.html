@@ -70,15 +70,19 @@
             </button>
             <div class="step-body">
               <p class="step-text" id="cableText"></p>
+              <p class="cable-progress" id="cableProgress" role="status" hidden><span class="spinner" aria-hidden="true"></span><span id="cableStage"></span></p>
               <div class="step-actions">
+                <button id="cableInstall" class="btn btn-primary btn-small" type="button" hidden>Install VB-CABLE</button>
                 <a id="cableLink" class="btn btn-primary btn-small" href="https://vb-audio.com/Cable/" target="_blank" rel="noopener">
                   <span id="cableLinkLabel">Download VB-CABLE</span>
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 16 16 8M9.5 8H16v6.5"/></svg>
                 </a>
                 <button id="cableCopy" class="btn btn-primary btn-small" type="button" hidden>Copy command</button>
               </div>
+              <p class="credit" id="cableCredit" hidden>VB-CABLE is made by VB-Audio, <a href="https://vb-cable.com/" target="_blank" rel="noopener">www.vb-cable.com</a>. It is donationware: all participations are welcome.</p>
             </div>
           </li>
+        </ol>
       </section>
 
       <section id="stage" class="stage card" data-state="idle" aria-label="Status">
@@ -130,6 +134,14 @@
           </label>
         </div>
         <p id="routingHint" class="hint"></p>
+        <div id="deviceWarning" class="banner warn" role="status" hidden>
+          <p id="deviceWarningText"></p>
+          <button id="deviceWarningBtn" class="btn btn-secondary btn-small" type="button"></button>
+        </div>
+        <div id="cableUpdate" class="banner" role="status" hidden>
+          <p id="cableUpdateText"></p>
+          <button id="cableUpdateBtn" class="btn btn-secondary btn-small" type="button">Update</button>
+        </div>
         <div id="routingHelp" class="help card" hidden>
           <div class="help-os" data-os="darwin">
             <ol>
@@ -140,7 +152,7 @@
           </div>
           <div class="help-os" data-os="win32">
             <ol>
-              <li>Install <a href="https://vb-audio.com/Cable/" target="_blank" rel="noopener">VB-CABLE</a> (free) and restart your PC.</li>
+              <li>VB-CABLE: Smile &amp; Wave installs it for you the first time it opens (Windows asks for permission). Restart your PC if the CABLE devices don't show up.</li>
               <li>In Zoom or Teams, set the speaker to <b>CABLE Input (VB-Audio Virtual Cable)</b>.</li>
               <li>Here: listen to <b>CABLE Output</b>, play to <b>your headphones</b>.</li>
             </ol>
@@ -189,7 +201,7 @@
             <label class="row-label" for="origVol">Real call underneath</label>
             <div class="range-row">
               <input type="range" id="origVol" min="0" max="100" step="5" />
-              <output id="origVolOut" class="mono">10%</output>
+              <output id="origVolOut" class="mono">Off</output>
             </div>
           </div>
         </div>

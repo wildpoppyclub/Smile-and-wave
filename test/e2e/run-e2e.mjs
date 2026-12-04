@@ -136,6 +136,8 @@ async function main() {
           deepgramApiKey: keys.deepgram,
           anthropicApiKey: keys.anthropic,
           ttsProvider: 'deepgram',
+          // Opus picked in Settings after the 1.3 update (settings version 2), so it sticks.
+          settingsVersion: 2,
           model: 'claude-opus-5-5',
           softenVideo: 'off',
           googleClientId: clientId,

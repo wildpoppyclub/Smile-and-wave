@@ -9,8 +9,10 @@
 
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, safeStorage, screen, session, shell, systemPreferences, Tray } from 'electron';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { BUNDLED, CableInstaller, compareVersions } from './cable.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ORIGIN = 'app://smile';
@@ -453,6 +455,67 @@ async function handleRuntime(msg) {
 }
 
 // ---------------------------------------------------------------------------
+// VB-CABLE (Windows). SAW_CABLE_FAKE=1 runs the whole flow with stand-ins for
+// the network and PowerShell, so the tests can drive it on any OS.
+
+let cable = null;
+
+function fakeCable() {
+  const calls = [];
+  globalThis.__sawCableCalls = calls;
+  return {
+    fetch: async (url) => {
+      calls.push(['fetch', url]);
+      return new Response('<a href="https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip">Pack46</a>', { status: 200 });
+    },
+    powershell: async (script, env) => {
+      calls.push(['powershell', script.includes('RunAs') ? 'install' : script.includes('Authenticode') ? 'signature' : 'driver-version', env.SAW_FILE ? path.basename(env.SAW_FILE) : '']);
+      await new Promise((r) => setTimeout(r, 300));
+      if (script.includes('RunAs')) return { code: Number(process.env.SAW_CABLE_FAKE_EXIT || 0), stdout: '' };
+      if (script.includes('Authenticode')) return { code: 0, stdout: '{"status":"Valid","subject":"CN=BUREL VINCENT"}' };
+      return { code: 0, stdout: process.env.SAW_CABLE_FAKE_DRIVER ? JSON.stringify({ version: process.env.SAW_CABLE_FAKE_DRIVER }) : '{}' };
+    },
+  };
+}
+
+function cableInstaller() {
+  if (cable) return cable;
+  const fake = process.env.SAW_CABLE_FAKE === '1' ? fakeCable() : null;
+  cable = new CableInstaller({
+    bundledZip: path.join(ROOT, 'app', 'vendor', 'vbcable', BUNDLED.file),
+    workDir: path.join(app.getPath('temp'), 'Smile and Wave', 'VB-CABLE'),
+    fetch: fake?.fetch || ((url, init) => net.fetch(url, init)),
+    ...(fake ? { powershell: fake.powershell } : {}),
+  });
+  return cable;
+}
+
+function cableSupported() {
+  return process.platform === 'win32' || process.env.SAW_CABLE_FAKE === '1';
+}
+
+async function rememberCable(patch) {
+  await storageSet('local', { cable: { ...(localStore.cable || {}), ...patch } });
+  return localStore.cable;
+}
+
+/** Newest VB-CABLE vs the installed driver. Runs once per app version. */
+async function checkCable() {
+  const c = cableInstaller();
+  const [latest, installedVersion] = await Promise.all([c.checkLatest(), c.installedDriverVersion().catch(() => null)]);
+  const rec = localStore.cable || {};
+  let updateAvailable = false;
+  if (installedVersion) {
+    const olderThanBundled = compareVersions(installedVersion, BUNDLED.driverVersion) < 0;
+    const newerPackOut = Boolean(latest && latest > BUNDLED.pack && (rec.installedPack || 0) < latest && compareVersions(installedVersion, BUNDLED.driverVersion) <= 0);
+    updateAvailable = olderThanBundled || newerPackOut;
+  }
+  const result = { latest, installedVersion, updateAvailable };
+  await rememberCable({ checkedFor: app.getVersion(), latest, update: updateAvailable ? { latest, installedVersion } : null });
+  return result;
+}
+
+// ---------------------------------------------------------------------------
 // IPC
 
 function registerIpc() {
@@ -500,6 +563,30 @@ function registerIpc() {
     return systemPreferences.askForMediaAccess('microphone');
   });
   ipcMain.handle('app:theme', (e, dark) => applyTheme(BrowserWindow.fromWebContents(e.sender), Boolean(dark)));
+  ipcMain.handle('app:sound-settings', () => {
+    const uri = { win32: 'ms-settings:sound', darwin: 'x-apple.systempreferences:com.apple.preference.sound' }[process.platform];
+    if (uri) shell.openExternal(uri).catch(() => {});
+  });
+  ipcMain.handle('cable:info', () => ({
+    supported: cableSupported(),
+    bundledPack: BUNDLED.pack,
+    record: localStore.cable || {},
+    bootedAt: Date.now() - os.uptime() * 1000,
+    // How long to watch for the CABLE devices after installing (shorter in tests).
+    waitMs: Number(process.env.SAW_CABLE_FAKE === '1' && process.env.SAW_CABLE_FAKE_WAIT_MS) || 30000,
+  }));
+  ipcMain.handle('cable:check', () => (cableSupported() ? checkCable() : null));
+  ipcMain.handle('cable:remember', (_e, patch) => rememberCable(patch && typeof patch === 'object' ? patch : {}));
+  ipcMain.handle('cable:install', async (e) => {
+    if (!cableSupported()) return { ok: false, reason: 'unsupported' };
+    const r = await cableInstaller().install({
+      onProgress: (stage, extra = {}) => {
+        if (!e.sender.isDestroyed()) e.sender.send('cable:progress', { stage, ...extra });
+      },
+    });
+    if (r.ok) await rememberCable({ installedPack: r.pack, installedAt: Date.now(), driverVersion: r.driverVersion || null, update: null });
+    return r;
+  });
   ipcMain.handle('app:info', () => ({
     version: app.getVersion(),
     platform: process.platform,

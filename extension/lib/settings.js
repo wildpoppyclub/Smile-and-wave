@@ -4,14 +4,21 @@
 
 export const SETTINGS_KEY = 'settings';
 
+// Bumped when a default changes in a way that should also reach people who
+// already saved their settings (see migrate() below).
+export const SETTINGS_VERSION = 2;
+
 export const DEFAULT_SETTINGS = Object.freeze({
   // API keys (stored locally on this device only, never synced).
   anthropicApiKey: '',
   deepgramApiKey: '',
   elevenlabsApiKey: '',
 
-  // Rewrite (Claude)
-  model: 'claude-opus-5-5',
+  settingsVersion: SETTINGS_VERSION,
+
+  // Rewrite (Claude). Haiku 5.5 with thinking off answers fastest, so the
+  // polite voice starts with the least lag.
+  model: 'claude-haiku-5-5',
   softening: 'polite', // light | polite | gracious
   perspective: 'first', // first | third
   outputLanguage: 'same',
@@ -36,7 +43,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   maxBacklogSec: 12,
 
   // Mix
-  originalVolume: 0.1, // 0..1, how loud the real call audio stays underneath
+  originalVolume: 0, // 0..1, how loud the real call audio stays underneath (0 = only the polite voice)
 
   // Overlay
   showCaptions: true,
@@ -74,10 +81,26 @@ const NUMBER_RANGES = {
   captionCount: [1, 6],
 };
 
+/**
+ * Version 1 settings (up to app 1.2) defaulted to Claude Opus 5.5, which always
+ * thinks before it answers, and kept the real call audio playing underneath.
+ * Version 2 moves Opus users to Haiku 5.5 (thinking off, far less lag) and turns
+ * the original audio off. API keys and every other choice are kept.
+ */
+function migrate(out, from) {
+  if (from < 2) {
+    if (out.model === 'claude-opus-5-5') out.model = 'claude-haiku-5-5';
+    out.originalVolume = 0;
+  }
+  out.settingsVersion = SETTINGS_VERSION;
+  return out;
+}
+
 /** Merge stored values over the defaults, dropping unknown keys and fixing types. */
 export function normalizeSettings(stored) {
   const out = { ...DEFAULT_SETTINGS };
   if (!stored || typeof stored !== 'object') return out;
+  const from = Number(stored.settingsVersion) || 1;
   for (const [key, def] of Object.entries(DEFAULT_SETTINGS)) {
     if (!(key in stored)) continue;
     const v = stored[key];
@@ -95,7 +118,7 @@ export function normalizeSettings(stored) {
   for (const k of ['anthropicApiKey', 'deepgramApiKey', 'elevenlabsApiKey', 'googleClientId']) out[k] = out[k].trim();
   out.myName = out.myName.replace(/[\r\n<>]/g, ' ').trim().slice(0, 40);
   if (!['mellow', 'natural', 'bright'].includes(out.voiceCharacter)) out.voiceCharacter = 'mellow';
-  return out;
+  return migrate(out, from);
 }
 
 /** Which keys are needed for the current configuration but missing. */
@@ -121,7 +144,12 @@ export function overlayPrefs(settings) {
 
 export async function loadSettings() {
   const { [SETTINGS_KEY]: stored } = await chrome.storage.local.get(SETTINGS_KEY);
-  return normalizeSettings(stored);
+  const settings = normalizeSettings(stored);
+  // Save a migrated copy once, so every page and window sees the same values.
+  if (stored && typeof stored === 'object' && stored.settingsVersion !== settings.settingsVersion) {
+    await chrome.storage.local.set({ [SETTINGS_KEY]: settings }).catch(() => {});
+  }
+  return settings;
 }
 
 export async function saveSettings(patch) {

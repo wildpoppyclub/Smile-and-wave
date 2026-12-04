@@ -271,6 +271,19 @@ export class SpeechQueue {
     };
   }
 
+  /** Open the connection to a cloud voice ahead of the first line (a free metadata call). */
+  warmUp() {
+    const s = this.settings;
+    if (!s.speak || !this.isCloud() || typeof fetch !== 'function') return;
+    const [url, headers] = s.ttsProvider === 'deepgram'
+      ? [`${trimBase(s.deepgramBaseUrl, DEFAULT_BASE_URLS.deepgram).replace(/^ws(s?):/, 'http$1:')}/v1/projects`, { Authorization: `Token ${s.deepgramApiKey}` }]
+      : [`${trimBase(s.elevenlabsBaseUrl, DEFAULT_BASE_URLS.elevenlabs)}/v1/models`, { 'xi-api-key': s.elevenlabsApiKey }];
+    if (!Object.values(headers)[0].replace(/^Token /, '')) return;
+    fetch(url, { headers, signal: AbortSignal.timeout(8000) })
+      .then((r) => r.body?.cancel())
+      .catch(() => {});
+  }
+
   isCloud() {
     return this.settings.ttsProvider === 'deepgram' || this.settings.ttsProvider === 'elevenlabs';
   }

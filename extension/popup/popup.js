@@ -4,6 +4,12 @@ import { buildOdt, odtFilename } from '../lib/odt.js';
 import { loadSettings, missingKeys, saveSettings } from '../lib/settings.js';
 import { paintRanges } from '../ui/controls.js';
 
+/** The original-audio slider reads Off at zero. */
+function volumeLabel(percent) {
+  const n = Math.round(Number(percent));
+  return n > 0 ? `${n}%` : 'Off';
+}
+
 const $ = (id) => document.getElementById(id);
 let tab = null;
 let session = null;
@@ -104,7 +110,7 @@ function render() {
     for (const b of $('tone').querySelectorAll('button')) b.setAttribute('aria-checked', String(b.dataset.value === settings.softening));
     $('speak').checked = settings.speak;
     $('origVol').value = String(Math.round(settings.originalVolume * 100));
-    $('origVolOut').textContent = `${Math.round(settings.originalVolume * 100)}%`;
+    $('origVolOut').textContent = volumeLabel(settings.originalVolume * 100);
   }
   paintRanges();
 }
@@ -303,7 +309,7 @@ function wire() {
   });
   $('speak').addEventListener('change', (e) => update({ speak: e.target.checked }));
   $('origVol').addEventListener('input', (e) => {
-    $('origVolOut').textContent = `${e.target.value}%`;
+    $('origVolOut').textContent = volumeLabel(e.target.value);
   });
   $('origVol').addEventListener('change', (e) => update({ originalVolume: Number(e.target.value) / 100 }));
 

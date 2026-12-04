@@ -83,7 +83,7 @@ async function main() {
 
   const packaged = process.env.SAW_APP_BIN ? path.resolve(process.env.SAW_APP_BIN) : null;
   if (packaged) log(`testing the packaged app: ${path.relative(root, packaged)}`);
-  const app = await _electron.launch({
+  const launchApp = (env = {}) => _electron.launch({
     executablePath: packaged || electronPath,
     args: [
       ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []), // containers run as root
@@ -97,7 +97,7 @@ async function main() {
       ...(SHOTS ? ['--force-device-scale-factor=2'] : []), // sharp screenshots for the docs
       ...(packaged ? [] : [root]),
     ],
-    env: { ...process.env, SAW_USER_DATA: path.join(tmp, 'userdata'), SAW_SAVE_DIR: path.join(tmp, 'saved') },
+    env: { ...process.env, SAW_USER_DATA: path.join(tmp, 'userdata'), SAW_SAVE_DIR: path.join(tmp, 'saved'), ...env },
     timeout: 30000,
   });
   const pageErrors = [];
@@ -106,8 +106,12 @@ async function main() {
     w.on('pageerror', (e) => pageErrors.push(`${w.url()}: ${e.message}`));
     w.on('console', (m) => consoleLines.push(`[${m.type()}] ${w.url().split('/').pop()}: ${m.text()}`));
   };
-  for (const w of app.windows()) watch(w);
-  app.on('window', watch);
+  const watchApp = (a) => {
+    for (const w of a.windows()) watch(w);
+    a.on('window', watch);
+    return a;
+  };
+  let app = watchApp(await launchApp());
 
   try {
     const control = await windowByPath(app, '/app/renderer/index.html');
@@ -138,6 +142,8 @@ async function main() {
     assert.equal(savedKey, KEYS.deepgram);
     log('a Deepgram key pasted into the checklist is saved (a Claude key pasted there is caught); the next step opens');
 
+    // Settings as version 1.2 saved them (no settings version, Opus, original audio on):
+    // 1.3 moves them to the fast model and mutes the original, and keeps every key.
     await control.evaluate(async (keys) => {
       await chrome.storage.local.set({
         settings: {
@@ -148,10 +154,12 @@ async function main() {
           elevenlabsVoiceId: 'voice-calm',
           voiceCharacter: 'mellow',
           model: 'claude-opus-5-5',
+          originalVolume: 0.6,
         },
       });
     }, KEYS);
     await control.locator('#stepClaude.done').waitFor({ timeout: 5000 });
+    await control.locator('#origVolOut', { hasText: 'Off' }).waitFor({ timeout: 5000 });
     const inputs = await waitFor(async () => {
       const list = await control.locator('#inputDevice option').allTextContents();
       return list.some((t) => /Fake/.test(t)) && list;
@@ -192,8 +200,10 @@ async function main() {
     assert.ok(req, 'rude line sent to Claude');
     assert.equal(req.headers.authorization, `Bearer ${KEYS.anthropic}`, 'key passes through the app\'s CORS bridge');
     assert.equal(req.headers['anthropic-version'], '2026-10-21');
-    assert.match(req.headers['anthropic-beta'] || '', /server-side-fallback-2026-07-01/);
-    assert.equal(req.body.fallbacks, 'default');
+    assert.equal(req.body.model, 'claude-haiku-5-5', 'settings saved by 1.2 move to the fast model');
+    assert.deepEqual(req.body.thinking, { type: 'disabled' }, 'no thinking before the reply');
+    assert.equal(req.body.output_config.effort, 'low');
+    assert.ok(!('fallbacks' in req.body) && !/server-side-fallback/.test(req.headers['anthropic-beta'] || ''), 'no fallback beta on Haiku');
     await waitFor(() => mock.log.eleven.some((e) => /involve my lawyer/.test(e.body.text)), { what: 'ElevenLabs voice requests' });
     const sentences = mock.log.eleven.filter((e) => e.voice === 'voice-calm');
     assert.ok(sentences.length >= 2, 'spoken sentence by sentence');
@@ -287,6 +297,43 @@ async function main() {
       assert.ok(existsSync(path.join(tmp, 'userdata', 'smile-and-wave.json')));
       log('no system keychain in this test machine, so keys are stored unencrypted here (encrypted on macOS/Windows)');
     }
+
+    // An update: the new version opens the same user data. Nothing to re-enter, and on
+    // Windows the first open installs VB-CABLE by itself (faked here: no network, no PowerShell).
+    const { version } = info;
+    await app.close();
+    app = watchApp(await launchApp({ SAW_CABLE_FAKE: '1', SAW_CABLE_FAKE_WAIT_MS: '1500' }));
+    const reopened = await windowByPath(app, '/app/renderer/index.html');
+    await reopened.locator('#stepDeepgram.done').waitFor({ timeout: 10000 });
+    await reopened.locator('#stepClaude.done').waitFor({ timeout: 5000 });
+    assert.equal(await reopened.locator('#startBtn').isDisabled(), false, 'Start works without entering keys again');
+    const kept = await reopened.evaluate(async () => (await chrome.storage.local.get('settings')).settings);
+    assert.deepEqual(
+      [kept.deepgramApiKey, kept.anthropicApiKey, kept.elevenlabsApiKey, kept.settingsVersion, kept.model, kept.originalVolume],
+      [KEYS.deepgram, KEYS.anthropic, KEYS.elevenlabs, 2, 'claude-haiku-5-5', 0],
+    );
+    log('reopened as after an update: every key kept, nothing to re-enter; settings saved as version 2 (fast model, original muted)');
+
+    await reopened.locator('#setupCard').waitFor({ state: 'visible', timeout: 5000 });
+    await reopened.locator('#cableProgress').waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await reopened.locator('#cableCredit').isVisible(), true, 'VB-Audio is credited');
+    await reopened.locator('#cableText', { hasText: 'Restart your PC to finish' }).waitFor({ timeout: 20000 });
+    const calls = await app.evaluate(() => globalThis.__sawCableCalls);
+    assert.deepEqual(calls, [['fetch', 'https://vb-audio.com/Cable/'], ['powershell', 'install', 'VBCABLE_Setup_x64.exe']]);
+    const record = await reopened.evaluate(async () => (await sawApp.cable.info()).record);
+    assert.equal(record.autoTried, version);
+    assert.equal(record.installedPack, 46);
+    log('first open of the new version installs VB-CABLE by itself (checks vb-audio.com, runs the bundled Pack 46 setup), then asks for a restart');
+
+    await app.close();
+    app = watchApp(await launchApp({ SAW_CABLE_FAKE: '1', SAW_CABLE_FAKE_DRIVER: '3.3.1.7' }));
+    const third = await windowByPath(app, '/app/renderer/index.html');
+    await third.locator('#cableText', { hasText: 'Restart your PC to finish' }).waitFor({ timeout: 10000 });
+    assert.equal(await third.locator('#cableInstall').isVisible(), false);
+    const check = await third.evaluate(() => sawApp.cable.check());
+    assert.deepEqual(check, { latest: 46, installedVersion: '3.3.1.7', updateAvailable: true });
+    assert.equal((await app.evaluate(() => globalThis.__sawCableCalls)).filter((c) => c[1] === 'install').length, 0, 'no second permission prompt');
+    log('the next open does not install again (still asks for the restart); an older VB-CABLE driver is offered the update');
 
     assert.deepEqual(pageErrors, [], 'no page errors');
     console.log(`\nAll checks passed (${step} steps).`);

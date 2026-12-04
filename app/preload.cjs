@@ -127,4 +127,15 @@ contextBridge.exposeInMainWorld('sawApp', {
   onRequest: (fn) => {
     ipcRenderer.on('app:request', (_e, req) => fn(req));
   },
+  openSoundSettings: () => ipcRenderer.invoke('app:sound-settings'),
+  // VB-CABLE on Windows (see app/cable.js).
+  cable: {
+    info: () => ipcRenderer.invoke('cable:info'),
+    check: () => ipcRenderer.invoke('cable:check'),
+    install: () => ipcRenderer.invoke('cable:install'),
+    remember: (patch) => ipcRenderer.invoke('cable:remember', patch),
+    onProgress: (fn) => {
+      ipcRenderer.on('cable:progress', (_e, p) => fn(p));
+    },
+  },
 });

@@ -2,23 +2,24 @@
 
 export const APP_NAME = 'Smile & Wave';
 
-// Claude models offered for the rewrite step. Opus 5.5 is the default; Haiku 5.5
-// is the low-latency choice for people who care most about lag.
+// Claude models offered for the rewrite step. Haiku 5.5 is the default: with
+// thinking off it starts answering fastest, so the polite voice lags least.
+// Opus 5.5 always thinks before it answers, which adds a noticeable pause.
 export const MODELS = [
   {
-    id: 'claude-opus-5-5',
-    label: 'Claude Opus 5.5',
-    note: 'Most capable. Best at sarcasm, subtext and messy speech.',
+    id: 'claude-haiku-5-5',
+    label: 'Claude Haiku 5.5',
+    note: 'Fastest. Near-instant replies, best for live calls.',
   },
   {
     id: 'claude-sonnet-5-5',
     label: 'Claude Sonnet 5.5',
-    note: 'Balanced speed and quality.',
+    note: 'A little slower, a little sharper.',
   },
   {
-    id: 'claude-haiku-5-5',
-    label: 'Claude Haiku 5.5',
-    note: 'Fastest and cheapest. Lowest lag.',
+    id: 'claude-opus-5-5',
+    label: 'Claude Opus 5.5',
+    note: 'Best at sarcasm and subtext, but it thinks first: about a second more lag.',
   },
 ];
 

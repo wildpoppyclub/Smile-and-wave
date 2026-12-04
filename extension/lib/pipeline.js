@@ -22,6 +22,9 @@ import { ToneTracker } from './tone.js';
 import { SpeechQueue } from './tts.js';
 
 const CONTEXT_TURNS = 6;
+// Re-open idle connections to Claude and the voice service this often (free
+// calls), so the first line after a quiet spell doesn't wait for a handshake.
+const WARM_EVERY_MS = 30000;
 const REWRITE_SETTING_KEYS = ['anthropicApiKey', 'anthropicBaseUrl', 'model', 'softening', 'perspective', 'outputLanguage', 'customInstructions'];
 const STT_SETTING_KEYS = ['deepgramApiKey', 'deepgramBaseUrl', 'sttModel', 'sttLanguage', 'diarize', 'endpointingMs'];
 
@@ -45,6 +48,8 @@ export class Pipeline {
     this.consecutiveFailures = 0;
     this.lastNotice = new Map();
     this.abort = new AbortController();
+    this.lastNetAt = Date.now();
+    this.warmTimer = null;
     this.sessionTag = Math.random().toString(36).slice(2, 7);
   }
 
@@ -87,12 +92,14 @@ export class Pipeline {
       onWarn: (message) => this.notice('warn', message),
     });
     this.buildRewriter();
+    this.speech.warmUp();
 
     this.stt = this.createStt();
     this.audio.onChunk = (chunk) => this.onAudioChunk(chunk);
     await this.stt.connect();
 
     this.moodTimer = setInterval(() => this.decayMood(), 5000);
+    this.warmTimer = setInterval(() => this.keepWarm(), WARM_EVERY_MS);
     this.emit({ kind: 'status', status: 'listening', basicMode: !this.rewriter });
     if (!this.rewriter) this.notice('warn', 'No Claude API key: using basic built-in softening. Add a key in Settings for natural rewrites.');
   }
@@ -103,6 +110,13 @@ export class Pipeline {
       ? new Rewriter({ apiKey: s.anthropicApiKey, baseURL: s.anthropicBaseUrl, model: s.model, systemPrompt: buildSystemPrompt(s) })
       : null;
     this.rewriter?.warmUp();
+  }
+
+  keepWarm() {
+    if (this.stopped || this.paused || Date.now() - this.lastNetAt < WARM_EVERY_MS) return;
+    this.lastNetAt = Date.now();
+    this.rewriter?.warmUp();
+    this.speech?.warmUp();
   }
 
   createStt() {
@@ -153,6 +167,7 @@ export class Pipeline {
 
   async processUtterance(u) {
     const seq = this.seq++;
+    this.lastNetAt = Date.now();
     const label = speakerLabel(u.speaker);
     const vocal = this.tone.measure(u.start, u.end, u.speaker, u.wordCount);
     const caption = {
@@ -315,6 +330,7 @@ export class Pipeline {
     if (this.stopped) return;
     this.abort.abort();
     clearInterval(this.moodTimer);
+    clearInterval(this.warmTimer);
     this.segmenter?.dispose();
     this.speech?.clear();
     this.stt?.close();

@@ -18,8 +18,9 @@ const CABLE_HELP = {
   win32: {
     label: 'Download VB-CABLE',
     url: 'https://vb-audio.com/Cable/',
-    todo: "Carries Zoom or Teams sound into Smile & Wave. Install VB-CABLE, restart your PC, then choose CABLE Input as the speaker in your call app.",
+    todo: 'Carries Zoom or Teams sound into Smile & Wave. Smile & Wave installs it for you: Windows asks for permission, then whether to install the device software.',
     speaker: 'CABLE Input',
+    installer: true,
   },
   darwin: {
     label: 'Download BlackHole',
@@ -45,6 +46,10 @@ let preview = null;
 let cableLabel = null; // the virtual cable's input label, once one is found
 let timerId = 0;
 let openStep = ''; // the setup step the user opened, if not the next one to do
+let cableInfo = null; // what the main process knows about VB-CABLE (Windows)
+let cableUi = { stage: 'idle', message: '', pack: 0 }; // install progress shown in the cable step
+let cableUpdate = null; // { latest, installedVersion } when a newer VB-CABLE is out
+let deviceIssue = ''; // a default Windows device that points at the cable
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -69,11 +74,19 @@ function band(v) {
   return 'var(--calm)';
 }
 
+/** The original-audio slider reads Off at zero. */
+function volumeLabel(percent) {
+  const n = Math.round(Number(percent));
+  return n > 0 ? `${n}%` : 'Off';
+}
+
 function selectedLabel(sel) {
   return sel.selectedOptions[0]?.textContent || '';
 }
 
 function cableHelp() {
+  // The VB-CABLE installer path (Windows; the tests fake it on other systems).
+  if (cableInfo?.supported) return CABLE_HELP.win32;
   return CABLE_HELP[info.platform] || CABLE_HELP.linux;
 }
 
@@ -173,6 +186,17 @@ async function refreshDevices() {
   fillSelect($('inputDevice'), inputs, prefs.input || cable?.deviceId || 'default');
   const headphones = outputs.find((d) => d.deviceId === 'default' && !CABLE.test(d.label)) || outputs.find((d) => !CABLE.test(d.label));
   fillSelect($('outputDevice'), outputs, prefs.output || headphones?.deviceId || 'default');
+  // Installing a cable can make it the system default, which silences your
+  // speakers (and the built-in voice) or your microphone in the call.
+  const defaultOut = outputs.find((d) => d.deviceId === 'default');
+  const defaultIn = all.find((d) => d.kind === 'audioinput' && d.deviceId === 'default');
+  if (defaultOut && CABLE.test(defaultOut.label)) {
+    deviceIssue = `${info.platform === 'win32' ? 'Windows' : 'Your computer'} is sending all sound to the virtual cable, so you would hear nothing. In Sound settings, choose your headphones or speakers as the output.`;
+  } else if (defaultIn && CABLE.test(defaultIn.label)) {
+    deviceIssue = 'Your default microphone is the virtual cable, so people on the call may not hear you. In Sound settings, choose your real microphone as the input.';
+  } else {
+    deviceIssue = '';
+  }
   renderRouting();
   render();
   if (!pipeline) startPreview();
@@ -189,7 +213,9 @@ function renderRouting() {
   } else if (CABLE.test(input)) {
     hint.textContent = `Set your call app's speaker to ${cableHelp().speaker}, and wear headphones.`;
   } else {
-    hint.textContent = 'This is a microphone. To filter Zoom or Teams, listen to a virtual cable instead.';
+    hint.textContent = cableLabel
+      ? `This is a microphone, so Smile & Wave would rewrite what you say (a test). To filter Zoom or Teams, listen to ${cableLabel}.`
+      : 'This is a microphone, so Smile & Wave would rewrite what you say (a test). To filter Zoom or Teams, it needs the virtual cable above.';
     hint.classList.add('warn');
   }
   $('inputName').textContent = input;
@@ -278,15 +304,142 @@ function renderSetup() {
   }
   const count = Object.values(steps).filter(Boolean).length;
   $('setupCount').textContent = `${count} of 3`;
+  const installer = cableInstallerOn();
+  const busy = ['checking', 'downloading', 'verifying', 'installing', 'waiting'].includes(cableUi.stage);
+  // A hidden checklist comes back while VB-CABLE installs, or when it needs a restart.
+  const cableNews = installer && !steps.stepCable && cableUi.stage !== 'idle';
   $('setupHide').hidden = !steps.stepDeepgram;
-  $('setupCard').hidden = count === 3 || (steps.stepDeepgram && prefs.setupHidden);
-  $('cableText').textContent = cableLabel ? `Found ${cableLabel}.` : help.todo;
-  $('cableLink').hidden = !help.url;
+  $('setupCard').hidden = count === 3 || (steps.stepDeepgram && prefs.setupHidden && !cableNews);
+  $('cableText').textContent = cableStepText();
+  $('cableText').hidden = busy;
+  $('cableProgress').hidden = !busy;
+  $('cableStage').textContent = CABLE_STAGES[cableUi.stage] || '';
+  $('cableInstall').hidden = !installer || busy || Boolean(cableLabel) || cableUi.stage === 'restart';
+  $('cableInstall').textContent = ['declined', 'failed', 'missing'].includes(cableUi.stage) ? 'Try again' : 'Install VB-CABLE';
+  // Manual download stays available on Windows as a fallback after a failure.
+  $('cableLink').hidden = !help.url || (installer && cableUi.stage !== 'failed');
   if (help.url) {
     $('cableLink').href = help.url;
     $('cableLinkLabel').textContent = help.label;
   }
   $('cableCopy').hidden = !help.command;
+  $('cableCredit').hidden = !installer && info.platform !== 'win32';
+}
+
+// ---------------------------------------------------------------------------
+// VB-CABLE (Windows): installed by the app itself, from the copy it ships with
+// or a newer one from vb-audio.com.
+
+const CABLE_STAGES = {
+  checking: 'Checking vb-audio.com for the newest VB-CABLE…',
+  downloading: 'Downloading VB-CABLE from vb-audio.com…',
+  verifying: "Checking VB-Audio's signature…",
+  installing: 'Installing VB-CABLE. Windows asks for permission: click Yes, then Install.',
+  waiting: 'Installed. Waiting for Windows to add the CABLE devices…',
+};
+
+function cableInstallerOn() {
+  return Boolean(cableInfo?.supported && cableHelp().installer);
+}
+
+function cableStepText() {
+  if (cableLabel) return `Found ${cableLabel}. In Zoom or Teams, set the speaker to ${cableHelp().speaker}.`;
+  if (!cableInstallerOn()) return cableHelp().todo;
+  switch (cableUi.stage) {
+    case 'restart':
+      return 'VB-CABLE is installed. Restart your PC to finish, then open Smile & Wave again.';
+    case 'declined':
+      return "Windows didn't get permission to install VB-CABLE. Click Install and choose Yes.";
+    case 'failed':
+      return `Couldn't install VB-CABLE${cableUi.message ? `: ${cableUi.message}` : '.'} Try again, or install it yourself from vb-audio.com.`;
+    case 'missing':
+      return "VB-CABLE still isn't showing after the restart. Install it again.";
+    default:
+      return cableHelp().todo;
+  }
+}
+
+async function cablePresent() {
+  const all = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+  return all.some((d) => d.kind === 'audioinput' && CABLE.test(d.label));
+}
+
+/** Watch for the CABLE devices after an install. Windows often adds them within seconds. */
+async function waitForCable(ms = 30000) {
+  ms ||= 30000;
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    if (await cablePresent()) return true;
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+  return false;
+}
+
+async function installCable() {
+  if (!cableInstallerOn() || ['checking', 'downloading', 'verifying', 'installing', 'waiting'].includes(cableUi.stage)) return;
+  cableUi = { stage: 'checking', message: '', pack: 0 };
+  openStep = 'stepCable';
+  render();
+  const r = await sawApp.cable.install();
+  if (r?.ok) {
+    cableUi = { stage: 'waiting', message: '', pack: r.pack };
+    render();
+    const found = await waitForCable(cableInfo?.waitMs);
+    cableUi = { stage: found ? 'done' : 'restart', message: '', pack: r.pack };
+    if (found) {
+      prefs.input = ''; // pick the new CABLE Output automatically
+      await savePrefs({ input: '' });
+      cableUpdate = null;
+      showNotice(`VB-CABLE is installed. In Zoom or Teams, set the speaker to ${cableHelp().speaker}.`, 15000);
+    }
+    await refreshDevices();
+  } else {
+    cableUi = { stage: r?.reason === 'declined' ? 'declined' : 'failed', message: r?.message || '', pack: 0 };
+    render();
+  }
+}
+
+/** First open of this version: install VB-CABLE if it's missing, or look for a newer one. */
+async function autoCable() {
+  if (!cableInstallerOn()) return;
+  cableInfo = await sawApp.cable.info();
+  const rec = cableInfo.record || {};
+  if (!cableLabel) {
+    if (rec.autoTried !== info.version) {
+      await sawApp.cable.remember({ autoTried: info.version });
+      installCable();
+    } else if (rec.installedAt) {
+      cableUi = { stage: rec.installedAt > cableInfo.bootedAt ? 'restart' : 'missing', message: '', pack: rec.installedPack || 0 };
+      render();
+    }
+    return;
+  }
+  if (rec.checkedFor === info.version) {
+    cableUpdate = rec.update || null;
+  } else {
+    const c = await sawApp.cable.check();
+    cableUpdate = c?.updateAvailable ? { latest: c.latest, installedVersion: c.installedVersion } : null;
+  }
+  render();
+}
+
+function renderCableBanners() {
+  const busy = ['checking', 'downloading', 'verifying', 'installing', 'waiting'].includes(cableUi.stage);
+  const showUpdate = Boolean(cableUpdate && cableLabel);
+  $('cableUpdate').hidden = !showUpdate;
+  if (showUpdate) {
+    $('cableUpdateText').textContent = busy
+      ? CABLE_STAGES[cableUi.stage]
+      : cableUi.stage === 'restart'
+        ? 'VB-CABLE is updated. Restart your PC to finish.'
+        : `A newer VB-CABLE is out${cableUpdate.latest ? ` (package ${cableUpdate.latest})` : ''}. You have version ${cableUpdate.installedVersion}.`;
+    $('cableUpdateBtn').hidden = busy || cableUi.stage === 'restart';
+  }
+  $('deviceWarning').hidden = !deviceIssue;
+  if (deviceIssue) {
+    $('deviceWarningText').textContent = deviceIssue;
+    $('deviceWarningBtn').textContent = 'Open Sound settings';
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -353,10 +506,14 @@ async function start() {
     if (!preview) await startPreview();
     if (!preview) throw new Error('No audio input.');
     const outputId = $('outputDevice').value;
+    // A microphone is a test: never play your own voice back to you, and don't
+    // transcribe while the polite voice is speaking (speakers would loop it).
+    const fromCable = CABLE.test(selectedLabel($('inputDevice')));
     const p = new Pipeline({
       stream: preview.stream.clone(), // the waveform keeps the original
       settings,
-      monitorOriginal: true,
+      monitorOriginal: fromCable,
+      halfDuplex: !fromCable,
       host: {
         emit: onEvent,
         speakBrowser: speakWithChrome,
@@ -468,6 +625,7 @@ function render() {
   const running = Boolean(pipeline);
   const missing = settings ? missingKeys(settings) : [];
   renderSetup();
+  renderCableBanners();
 
   const status = !running ? (busy ? 'starting' : 'idle') : session?.paused ? 'paused' : session?.status || 'listening';
   $('stage').dataset.state = running ? (status === 'paused' ? 'paused' : 'running') : 'idle';
@@ -502,7 +660,7 @@ function render() {
     for (const b of $('character').querySelectorAll('button')) b.setAttribute('aria-checked', String(b.dataset.value === settings.voiceCharacter));
     $('speak').checked = settings.speak;
     $('origVol').value = String(Math.round(settings.originalVolume * 100));
-    $('origVolOut').textContent = `${Math.round(settings.originalVolume * 100)}%`;
+    $('origVolOut').textContent = volumeLabel(settings.originalVolume * 100);
   }
   $('captions').checked = prefs.captions;
   $('exports').hidden = !transcript.length;
@@ -535,6 +693,14 @@ function wire() {
       saveKey(form);
     });
   }
+  $('cableInstall').addEventListener('click', () => installCable());
+  $('cableUpdateBtn').addEventListener('click', () => installCable());
+  $('deviceWarningBtn').addEventListener('click', () => sawApp.openSoundSettings());
+  sawApp.cable.onProgress(({ stage, pack }) => {
+    if (!CABLE_STAGES[stage]) return;
+    cableUi = { stage, message: '', pack: pack || cableUi.pack };
+    render();
+  });
   $('cableCopy').addEventListener('click', async () => {
     await navigator.clipboard.writeText(cableHelp().command || '').catch(() => {});
     $('cableCopy').textContent = 'Copied';
@@ -568,7 +734,7 @@ function wire() {
     if (pipeline) sawApp.showCaptions(e.target.checked);
   });
   $('origVol').addEventListener('input', (e) => {
-    $('origVolOut').textContent = `${e.target.value}%`;
+    $('origVolOut').textContent = volumeLabel(e.target.value);
   });
   $('origVol').addEventListener('change', (e) => update({ originalVolume: Number(e.target.value) / 100 }));
   $('exportTxt').addEventListener('click', exportTxt);
@@ -630,10 +796,12 @@ async function init() {
   const stored = await chrome.storage.local.get(PREFS_KEY);
   prefs = { ...prefs, ...(stored[PREFS_KEY] || {}) };
   settings = await loadSettings();
+  cableInfo = await sawApp.cable.info();
   render();
   await unlockDeviceLabels();
   await refreshDevices();
   publish();
+  autoCable().catch((e) => console.warn('VB-CABLE check failed:', e));
 }
 
 init();

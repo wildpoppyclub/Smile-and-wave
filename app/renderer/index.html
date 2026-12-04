@@ -102,6 +102,7 @@
           <span id="lastWho" class="last-who"></span>
           <p id="lastCaption" class="last-text"></p>
         </div>
+        <p id="lastMine" class="last-mine" hidden><b>You</b> <span id="lastMineText"></span></p>
         <p id="errorBox" class="msg error" role="alert" hidden></p>
         <p id="noticeBox" class="msg notice" role="status" hidden></p>
         <div class="actions">
@@ -116,24 +117,100 @@
           </div>
         </div>
         <p id="engineLine" class="engine"></p>
+        <div id="docBox" class="doc-line" role="status" hidden>
+          <span id="docDot" class="dot"></span>
+          <span id="docText" class="doc-text"></span>
+          <button id="docOpen" class="btn btn-secondary btn-small" type="button" hidden>Open doc</button>
+        </div>
+      </section>
+
+      <div id="updateBanner" class="banner update" role="status" hidden>
+        <p id="updateText"></p>
+        <button id="updateBtn" class="btn btn-primary btn-small" type="button">Restart to update</button>
+      </div>
+
+      <section class="group" aria-labelledby="connectTitle">
+        <div class="group-head">
+          <h2 id="connectTitle">Connect</h2>
+        </div>
+        <div class="rows card">
+          <div class="row conn" id="connCall">
+            <span class="conn-dot" aria-hidden="true"></span>
+            <span class="conn-text"><strong>Zoom &amp; Teams</strong><small id="connCallState"></small></span>
+            <button id="helpToggle" class="btn btn-secondary btn-small" type="button" aria-expanded="false" aria-controls="routingHelp">How</button>
+          </div>
+          <div class="row conn" id="connGoogle">
+            <span class="conn-dot" aria-hidden="true"></span>
+            <span class="conn-text"><strong>Google Docs</strong><small id="connGoogleState"></small></span>
+            <button id="googleBtn" class="btn btn-secondary btn-small" type="button">Connect</button>
+          </div>
+          <label class="row" id="notesRow" hidden>
+            <span class="row-label">Write each call into a Google Doc</span>
+            <input type="checkbox" id="liveNotes" class="switch" />
+          </label>
+        </div>
+        <button id="connectAll" class="btn btn-primary btn-block" type="button" hidden>Connect Zoom, Teams &amp; Google</button>
+        <p id="connectError" class="msg error" role="alert" hidden></p>
+        <div id="routingHelp" class="help card" hidden>
+          <div class="help-os" data-os="darwin">
+            <ol>
+              <li>Install <a href="https://existential.audio/blackhole/" target="_blank" rel="noopener">BlackHole 2ch</a> (free).</li>
+              <li>In Zoom: Settings ▸ Audio ▸ Speaker <b>BlackHole 2ch</b>. In Teams: Settings ▸ Devices ▸ Speaker <b>BlackHole 2ch</b>. Leave the microphone on your real microphone.</li>
+              <li>Here: listen to <b>BlackHole 2ch</b>, play to <b>your headphones</b>.</li>
+            </ol>
+          </div>
+          <div class="help-os" data-os="win32">
+            <ol>
+              <li>VB-CABLE: Smile &amp; Wave installs it for you (Windows asks for permission). Restart your PC if the CABLE devices don't show up.</li>
+              <li>In Zoom (Settings ▸ Audio) or Teams (Settings ▸ Devices), set the <b>Speaker</b> to <b>CABLE Input</b>. Leave the <b>Microphone</b> on your real microphone, not CABLE Output.</li>
+              <li>Here: listen to <b>CABLE Output</b>, play to <b>your headphones</b>.</li>
+            </ol>
+          </div>
+          <div class="help-os" data-os="linux">
+            <ol>
+              <li>Create a virtual cable in a terminal:<code>pactl load-module module-null-sink sink_name=virtual_cable sink_properties=device.description=Virtual_Cable</code></li>
+              <li>In the call app, set the speaker to <b>Virtual_Cable</b>. Leave the microphone on your real microphone.</li>
+              <li>Here: listen to <b>Monitor of Virtual_Cable</b>, play to <b>your headphones</b>.</li>
+            </ol>
+          </div>
+          <p class="hint">Zoom and Teams don't let other apps change their speaker, so this one setting is yours to change, once. The other side hears your microphone as normal.</p>
+          <div class="step-actions"><button id="callDone" class="btn btn-primary btn-small" type="button">Done, the speaker is set</button></div>
+        </div>
+        <div id="googleSetup" class="help card" hidden>
+          <p class="step-text">Google sign-in isn't built into this copy of Smile &amp; Wave yet. Whoever builds it sets it up once (free, about 5 minutes): <a href="https://github.com/wildpoppyclub/Smile-and-wave#google-sign-in-one-time-setup" target="_blank" rel="noopener">how to set it up</a>. Or paste a Google "Desktop app" client here:</p>
+          <form id="googleClientForm" class="client-form">
+            <input id="googleClientId" type="text" placeholder="Client ID (….apps.googleusercontent.com)" autocomplete="off" spellcheck="false" aria-label="Google client ID" />
+            <input id="googleClientSecret" type="password" placeholder="Client secret" autocomplete="off" spellcheck="false" aria-label="Google client secret" />
+            <button class="btn btn-primary btn-small" type="submit">Save and connect</button>
+          </form>
+          <p id="googleClientError" class="step-error" role="alert" hidden></p>
+        </div>
       </section>
 
       <section class="group" aria-labelledby="audioTitle">
         <div class="group-head">
           <h2 id="audioTitle">Audio</h2>
-          <button id="helpToggle" class="link" aria-expanded="false" aria-controls="routingHelp">Connect Zoom or Teams</button>
         </div>
         <div class="rows card">
           <label class="row">
             <span class="row-label">Listen to</span>
             <select id="inputDevice"></select>
           </label>
+          <div class="row" id="micRow">
+            <label class="row-label" for="micDevice">Your microphone</label>
+            <div class="mic-ctl">
+              <span class="mic-level" aria-hidden="true"><i id="micLevel"></i></span>
+              <select id="micDevice"></select>
+              <input type="checkbox" id="micOn" class="switch" aria-label="Write down what you say too" />
+            </div>
+          </div>
           <label class="row">
             <span class="row-label">Play to</span>
             <select id="outputDevice"></select>
           </label>
         </div>
         <p id="routingHint" class="hint"></p>
+        <p id="micHint" class="hint"></p>
         <div id="deviceWarning" class="banner warn" role="status" hidden>
           <p id="deviceWarningText"></p>
           <button id="deviceWarningBtn" class="btn btn-secondary btn-small" type="button"></button>
@@ -141,30 +218,6 @@
         <div id="cableUpdate" class="banner" role="status" hidden>
           <p id="cableUpdateText"></p>
           <button id="cableUpdateBtn" class="btn btn-secondary btn-small" type="button">Update</button>
-        </div>
-        <div id="routingHelp" class="help card" hidden>
-          <div class="help-os" data-os="darwin">
-            <ol>
-              <li>Install <a href="https://existential.audio/blackhole/" target="_blank" rel="noopener">BlackHole 2ch</a> (free).</li>
-              <li>In Zoom: Settings ▸ Audio ▸ Speaker <b>BlackHole 2ch</b>. In Teams: Settings ▸ Devices ▸ Speaker <b>BlackHole 2ch</b>.</li>
-              <li>Here: listen to <b>BlackHole 2ch</b>, play to <b>your headphones</b>.</li>
-            </ol>
-          </div>
-          <div class="help-os" data-os="win32">
-            <ol>
-              <li>VB-CABLE: Smile &amp; Wave installs it for you the first time it opens (Windows asks for permission). Restart your PC if the CABLE devices don't show up.</li>
-              <li>In Zoom or Teams, set the speaker to <b>CABLE Input (VB-Audio Virtual Cable)</b>.</li>
-              <li>Here: listen to <b>CABLE Output</b>, play to <b>your headphones</b>.</li>
-            </ol>
-          </div>
-          <div class="help-os" data-os="linux">
-            <ol>
-              <li>Create a virtual cable in a terminal:<code>pactl load-module module-null-sink sink_name=virtual_cable sink_properties=device.description=Virtual_Cable</code></li>
-              <li>In the call app, set the speaker to <b>Virtual_Cable</b>.</li>
-              <li>Here: listen to <b>Monitor of Virtual_Cable</b>, play to <b>your headphones</b>.</li>
-            </ol>
-          </div>
-          <p class="hint">Your microphone is untouched, so the other side hears you as normal. Only the call's sound passes through Smile &amp; Wave.</p>
         </div>
       </section>
 
@@ -214,8 +267,20 @@
           <button id="exportOdt" class="link">.odt</button>
         </span>
         <span class="spacer"></span>
-        <span id="version" class="version mono"></span>
+        <button id="addChrome" class="link" type="button">Chrome extension</button>
+        <button id="version" class="link version mono" type="button" title="Check for updates"></button>
       </footer>
+      <div id="chromeHelp" class="help card" hidden>
+        <p class="step-text"><b>Optional:</b> the Chrome extension does the same for Google Meet and other calls in Chrome, no cable needed. Chrome only adds extensions you pick yourself, so:</p>
+        <ol>
+          <li>In Chrome's extensions page (<span id="chromeOpened">opened for you</span>), turn on <b>Developer mode</b>, top right.</li>
+          <li>Click <b>Load unpacked</b> and choose this folder (its path is copied, so paste it):<code id="chromeFolder"></code></li>
+        </ol>
+        <div class="step-actions">
+          <button id="chromeShow" class="btn btn-secondary btn-small" type="button">Show folder</button>
+          <button id="chromeClose" class="btn btn-secondary btn-small" type="button">Close</button>
+        </div>
+      </div>
     </main>
     <script type="module" src="app.js"></script>
   </body>

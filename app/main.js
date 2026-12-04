@@ -7,17 +7,21 @@
 // window (the extension's overlay) and the settings window (the extension's
 // settings page). Extension pages get a small chrome.* bridge from preload.cjs.
 
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, safeStorage, screen, session, shell, systemPreferences, Tray } from 'electron';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, safeStorage, screen, session, shell, systemPreferences, Tray } from 'electron';
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BUNDLED, CableInstaller, compareVersions } from './cable.js';
+import { GoogleSignIn } from './google-signin.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ORIGIN = 'app://smile';
 const SERVED = ['app/', 'extension/'];
-const API_HOSTS = new Set(['api.anthropic.com', 'api.deepgram.com', 'api.elevenlabs.io']);
+// Hosts the pages call directly: the AI and voice APIs, and Google Docs/Drive for live notes.
+const API_HOSTS = new Set(['api.anthropic.com', 'api.deepgram.com', 'api.elevenlabs.io', 'docs.googleapis.com', 'www.googleapis.com']);
 const SECRET_FIELDS = ['anthropicApiKey', 'deepgramApiKey', 'elevenlabsApiKey'];
 const SHORTCUT = 'Alt+Shift+S';
 
@@ -39,6 +43,11 @@ const sessionStore = {}; // chrome.storage.session stand-in (memory only)
 let localStore = {}; // chrome.storage.local stand-in, persisted with API keys encrypted
 let storePath = '';
 let saving = Promise.resolve();
+// Google sign-in, kept out of the pages' storage: { client, account } (secrets encrypted on disk).
+let googleStore = { client: null, account: null };
+let bundledGoogle = null; // app/google-client.json, written into release builds (see README)
+// Tests: never open a real browser or program; "visit" Google's sign-in page instead.
+const FAKE_BROWSER = process.env.SAW_FAKE_BROWSER === '1';
 
 // ---------------------------------------------------------------------------
 // Storage (API keys encrypted with the OS keychain via safeStorage)
@@ -51,6 +60,22 @@ function canEncrypt() {
   }
 }
 
+/** A secret as stored: encrypted with the OS keychain when there is one. */
+function conceal(v) {
+  return typeof v === 'string' && v && canEncrypt() ? { enc: safeStorage.encryptString(v).toString('base64') } : v;
+}
+
+function reveal(v) {
+  if (v && typeof v === 'object' && v.enc) {
+    try {
+      return safeStorage.decryptString(Buffer.from(v.enc, 'base64'));
+    } catch {
+      return '';
+    }
+  }
+  return typeof v === 'string' ? v : '';
+}
+
 async function loadStore() {
   storePath = path.join(app.getPath('userData'), 'smile-and-wave.json');
   try {
@@ -58,33 +83,39 @@ async function loadStore() {
     const s = raw.local?.settings;
     if (s) {
       for (const f of SECRET_FIELDS) {
-        const v = s[f];
-        if (v && typeof v === 'object' && v.enc) {
-          try {
-            s[f] = safeStorage.decryptString(Buffer.from(v.enc, 'base64'));
-          } catch {
-            s[f] = '';
-          }
-        }
+        if (s[f] && typeof s[f] === 'object') s[f] = reveal(s[f]);
       }
     }
     localStore = raw.local || {};
+    const g = raw.google || {};
+    const client = g.client?.clientId ? { clientId: String(g.client.clientId), clientSecret: reveal(g.client.clientSecret) } : null;
+    const account = g.account ? { ...g.account, refreshToken: reveal(g.account.refreshToken) } : null;
+    googleStore = { client: client?.clientSecret ? client : null, account: account?.refreshToken ? account : null };
   } catch {
     localStore = {};
+  }
+  try {
+    const b = JSON.parse(await readFile(path.join(ROOT, 'app', 'google-client.json'), 'utf8'));
+    if (b.clientId && b.clientSecret) bundledGoogle = { clientId: String(b.clientId), clientSecret: String(b.clientSecret) };
+  } catch {
+    /* this build has no Google client built in */
   }
 }
 
 function persistStore() {
   const copy = JSON.parse(JSON.stringify(localStore));
   const s = copy.settings;
-  if (s && canEncrypt()) {
-    for (const f of SECRET_FIELDS) {
-      if (typeof s[f] === 'string' && s[f]) s[f] = { enc: safeStorage.encryptString(s[f]).toString('base64') };
-    }
+  if (s) {
+    for (const f of SECRET_FIELDS) s[f] = conceal(s[f]);
   }
+  const { client, account } = googleStore;
+  const google = {
+    client: client ? { clientId: client.clientId, clientSecret: conceal(client.clientSecret) } : null,
+    account: account ? { ...account, refreshToken: conceal(account.refreshToken) } : null,
+  };
   saving = saving
     .then(() => mkdir(path.dirname(storePath), { recursive: true }))
-    .then(() => writeFile(storePath, JSON.stringify({ version: 1, local: copy }, null, 2), { mode: 0o600 }))
+    .then(() => writeFile(storePath, JSON.stringify({ version: 1, local: copy, google }, null, 2), { mode: 0o600 }))
     .catch((e) => console.error('Could not save settings:', e.message));
   return saving;
 }
@@ -265,13 +296,13 @@ function secureWebPreferences(extra = {}) {
 
 function lockDown(win) {
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https:\/\//.test(url)) shell.openExternal(url);
+    openExternal(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e, url) => {
     if (!url.startsWith(ORIGIN)) {
       e.preventDefault();
-      if (/^https:\/\//.test(url)) shell.openExternal(url);
+      openExternal(url);
     }
   });
 }
@@ -516,6 +547,148 @@ async function checkCable() {
 }
 
 // ---------------------------------------------------------------------------
+// Google sign-in for live notes (see google-signin.js). The client comes from,
+// in order: one pasted into the app, the environment (tests), or the one built
+// into release builds (app/google-client.json).
+
+function googleClient() {
+  if (googleStore.client) return googleStore.client;
+  const { SAW_GOOGLE_CLIENT_ID: id, SAW_GOOGLE_CLIENT_SECRET: secret } = process.env;
+  if (id && secret) return { clientId: id, clientSecret: secret };
+  return bundledGoogle;
+}
+
+/** Open a web page in the user's browser (tests only note it down). */
+async function openExternal(url) {
+  if (!/^https:\/\//.test(String(url))) return;
+  if (FAKE_BROWSER) {
+    (globalThis.__sawOpened ||= []).push(String(url));
+    return;
+  }
+  await shell.openExternal(url);
+}
+
+const google = new GoogleSignIn({
+  fetch: (url, init) => net.fetch(url, { ...init, bypassCustomProtocolHandlers: true }),
+  openBrowser: async (url) => {
+    // Tests: a browser that is already signed in follows Google's redirect straight back.
+    if (FAKE_BROWSER) return void net.fetch(url, { bypassCustomProtocolHandlers: true }).catch(() => {});
+    await shell.openExternal(url);
+  },
+  getClient: googleClient,
+  load: () => googleStore.account,
+  save: async (account) => {
+    googleStore.account = account;
+    await persistStore();
+    broadcast('google:changed', google.status());
+  },
+});
+
+function googleResult(e) {
+  return { ok: false, reason: e?.reason || 'failed', error: e?.message || String(e), ...google.status() };
+}
+
+// ---------------------------------------------------------------------------
+// The Chrome extension (optional): Chrome only loads extensions from the Web
+// Store or from a folder you pick, so the app copies its own copy to a folder
+// and opens Chrome's extensions page.
+
+const EXTENSION_ID = 'ogphehlipkpolmfblokopjiandnojggf'; // fixed by the "key" in manifest.json
+
+async function copyTree(from, to) {
+  await mkdir(to, { recursive: true });
+  for (const name of await readdir(from)) {
+    const src = path.join(from, name);
+    const dst = path.join(to, name);
+    if ((await stat(src)).isDirectory()) await copyTree(src, dst);
+    else await writeFile(dst, await readFile(src));
+  }
+}
+
+async function prepareExtension() {
+  const folder = path.join(app.getPath('userData'), 'Chrome extension');
+  // Copied over the old one, so Chrome picks up the version that matches this app.
+  await copyTree(path.join(ROOT, 'extension'), folder);
+  return folder;
+}
+
+function findChrome() {
+  const env = process.env;
+  const candidates = {
+    win32: [env.PROGRAMFILES, env['PROGRAMFILES(X86)'], env.LOCALAPPDATA].filter(Boolean).map((d) => path.join(d, 'Google', 'Chrome', 'Application', 'chrome.exe')),
+    darwin: ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'],
+    linux: ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser'],
+  }[process.platform] || [];
+  return candidates.find((p) => existsSync(p)) || null;
+}
+
+async function addToChrome() {
+  const folder = await prepareExtension();
+  clipboard.writeText(folder); // ready to paste into Chrome's "Load unpacked" box
+  const chrome = findChrome();
+  let opened = false;
+  if (FAKE_BROWSER) (globalThis.__sawOpened ||= []).push('chrome://extensions/');
+  else if (chrome && process.platform !== 'darwin') {
+    // A running Chrome opens the page in a new tab.
+    spawn(chrome, ['chrome://extensions/'], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
+    opened = true;
+  }
+  return { ok: true, folder, opened, chrome: Boolean(chrome), id: EXTENSION_ID };
+}
+
+// ---------------------------------------------------------------------------
+// Updates (Windows): new versions come from the GitHub releases, download in the
+// background and install when you restart the app. Your keys and settings live
+// in the user data folder, which updates never touch.
+
+const updates = { state: 'idle', version: '', percent: 0, error: '' }; // idle|checking|downloading|ready|none|error
+let updater = null;
+
+function setUpdates(patch) {
+  Object.assign(updates, patch);
+  broadcast('update:state', { ...updates });
+}
+
+async function setUpUpdates() {
+  const fake = process.env.SAW_UPDATE_FAKE; // tests: "ready:9.9.9"
+  if (fake) {
+    const [state, version = ''] = fake.split(':');
+    updater = {
+      checkForUpdates: async () => setUpdates({ state, version, percent: 100 }),
+      quitAndInstall: () => {
+        globalThis.__sawInstalled = true;
+      },
+    };
+    return;
+  }
+  if (!app.isPackaged || process.platform !== 'win32') return;
+  const { default: pkg } = await import('electron-updater');
+  updater = pkg.autoUpdater;
+  updater.autoDownload = true;
+  updater.autoInstallOnAppQuit = true; // quitting from the tray installs it too
+  updater.on('checking-for-update', () => setUpdates({ state: 'checking', error: '' }));
+  updater.on('update-not-available', () => setUpdates({ state: 'none' }));
+  updater.on('update-available', (i) => setUpdates({ state: 'downloading', version: i.version, percent: 0 }));
+  updater.on('download-progress', (p) => setUpdates({ state: 'downloading', percent: Math.round(p.percent || 0) }));
+  updater.on('update-downloaded', (i) => setUpdates({ state: 'ready', version: i.version, percent: 100 }));
+  // Offline, or no release to read: the next check tries again.
+  updater.on('error', (e) => setUpdates({ state: updates.state === 'ready' ? 'ready' : 'error', error: updateError(e) }));
+}
+
+/** electron-updater's errors are long (URLs, headers); say what went wrong in a few words. */
+function updateError(e) {
+  const m = String(e?.message || e || '');
+  if (/\b(401|403|404)\b/.test(m)) return "the releases on GitHub aren't public";
+  if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ERR_INTERNET_DISCONNECTED|ERR_NAME_NOT_RESOLVED|ERR_NETWORK/i.test(m)) return 'no internet connection';
+  return m.split('\n')[0].slice(0, 160) || 'unknown error';
+}
+
+function checkForUpdates() {
+  if (!updater || updates.state === 'downloading' || updates.state === 'ready') return;
+  updater.checkForUpdates()?.catch?.(() => {});
+}
+
+// ---------------------------------------------------------------------------
 // IPC
 
 function registerIpc() {
@@ -523,8 +696,8 @@ function registerIpc() {
   ipcMain.handle('storage:set', (_e, name, items) => storageSet(name, items));
   ipcMain.handle('storage:remove', (_e, name, keys) => storageRemove(name, keys));
   ipcMain.handle('runtime:send', (_e, msg) => handleRuntime(msg));
-  ipcMain.handle('tabs:create', (_e, url) => {
-    if (/^https:\/\//.test(String(url))) shell.openExternal(url);
+  ipcMain.handle('tabs:create', async (_e, url) => {
+    await openExternal(url);
     return { ok: true };
   });
   ipcMain.handle('app:open-settings', (_e, hash) => openSettings(hash || ''));
@@ -592,7 +765,68 @@ function registerIpc() {
     platform: process.platform,
     shortcut: SHORTCUT,
     encrypted: canEncrypt(),
+    // Tests: treat this fake input as the virtual cable.
+    testCable: process.env.SAW_TEST_CABLE_LABEL || '',
   }));
+
+  // Google
+  ipcMain.handle('google:status', () => google.status());
+  ipcMain.handle('google:connect', async () => {
+    try {
+      const status = await google.signIn();
+      showControl(); // back from the browser
+      return { ok: true, ...status };
+    } catch (e) {
+      return googleResult(e);
+    }
+  });
+  ipcMain.handle('google:cancel', () => {
+    google.cancel();
+    return google.status();
+  });
+  ipcMain.handle('google:disconnect', async () => ({ ok: true, ...(await google.signOut()) }));
+  ipcMain.handle('google:token', async (_e, opts) => {
+    try {
+      return { ok: true, token: await google.accessToken({ force: Boolean(opts?.force) }) };
+    } catch (e) {
+      return googleResult(e);
+    }
+  });
+  ipcMain.handle('google:set-client', async (_e, c) => {
+    const clientId = String(c?.clientId || '').trim();
+    const clientSecret = String(c?.clientSecret || '').trim();
+    if (!/^[\w.-]+\.apps\.googleusercontent\.com$/.test(clientId)) return { ok: false, error: 'The client ID ends in .apps.googleusercontent.com.' };
+    if (!clientSecret || /\s/.test(clientSecret)) return { ok: false, error: 'Paste the client secret as well.' };
+    if (googleClient()?.clientId !== clientId) {
+      googleStore.account = null; // a sign-in belongs to one client
+      google.forget();
+    }
+    googleStore.client = { clientId, clientSecret };
+    await persistStore();
+    return { ok: true, ...google.status() };
+  });
+
+  // Chrome extension, updates
+  ipcMain.handle('chrome:add', async () => {
+    try {
+      return await addToChrome();
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  });
+  ipcMain.handle('chrome:show-folder', async () => shell.openPath(await prepareExtension()));
+  ipcMain.handle('update:state', () => ({ ...updates }));
+  ipcMain.handle('update:check', () => {
+    checkForUpdates();
+    return { ...updates };
+  });
+  ipcMain.handle('update:install', () => {
+    if (updates.state !== 'ready' || !updater) return { ok: false };
+    quitting = true;
+    // Silent install, then Smile & Wave opens again on the new version.
+    setImmediate(() => updater.quitAndInstall(true, true));
+    return { ok: true };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -617,6 +851,9 @@ if (!app.requestSingleInstanceLock()) {
     tray.on('click', showControl);
     updateTray();
     if (!globalShortcut.register(SHORTCUT, () => sendCommand('toggle'))) console.warn(`Shortcut ${SHORTCUT} is taken by another app.`);
+    await setUpUpdates().catch((e) => console.warn('Updates are off:', e.message));
+    setTimeout(checkForUpdates, process.env.SAW_UPDATE_FAKE ? 1500 : 15000);
+    setInterval(checkForUpdates, 4 * 60 * 60 * 1000);
   });
 
   app.on('activate', showControl);

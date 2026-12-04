@@ -1,6 +1,12 @@
 # Builds the Windows installer (Smile-and-Wave-Setup-<version>.exe) on every push that
 # touches the app, and attaches it to the run: Actions ▸ the run ▸ Artifacts.
 # It is the same cross-build as `npm run app:dist -- --win` on a Linux machine.
+#
+# On the default branch, a version that has no release yet (the "version" in
+# package.json) is also published as a GitHub release, v<version>, with the
+# installer and latest.yml. Installed copies of Smile & Wave check those
+# releases and update themselves; keys and settings stay. Bump the version to
+# ship an update.
 name: Windows installer
 
 on:
@@ -19,7 +25,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write # to publish releases; nothing else is written
 
 jobs:
   build:
@@ -32,7 +38,26 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+
+      # Optional: the Google OAuth client (type "Desktop app") that "Connect Google"
+      # uses, from the repository secrets SAW_GOOGLE_CLIENT_ID and
+      # SAW_GOOGLE_CLIENT_SECRET. Without them people paste a client into the app.
+      - name: Add the Google sign-in client
+        env:
+          SAW_GOOGLE_CLIENT_ID: ${{ secrets.SAW_GOOGLE_CLIENT_ID }}
+          SAW_GOOGLE_CLIENT_SECRET: ${{ secrets.SAW_GOOGLE_CLIENT_SECRET }}
+        run: |
+          if [ -n "$SAW_GOOGLE_CLIENT_ID" ] && [ -n "$SAW_GOOGLE_CLIENT_SECRET" ]; then
+            node -e 'require("fs").writeFileSync("app/google-client.json", JSON.stringify({ clientId: process.env.SAW_GOOGLE_CLIENT_ID.trim(), clientSecret: process.env.SAW_GOOGLE_CLIENT_SECRET.trim() }) + "\n")'
+            echo "Connect Google is built in (client from the repository secrets)."
+          else
+            echo "::notice::No SAW_GOOGLE_CLIENT_ID / SAW_GOOGLE_CLIENT_SECRET secrets, so Connect Google asks for a client the first time. See README ▸ Google sign-in."
+          fi
+
+      # Builds without publishing (scripts/dist-app.mjs); the release is made below,
+      # only on the default branch.
       - run: npm run app:dist -- --win
+
       - uses: actions/upload-artifact@v4
         with:
           name: Smile-and-Wave-Setup
@@ -40,3 +65,29 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           compression-level: 0 # the installer is already compressed
+
+      - name: Publish the release that installed copies update from
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./package.json").version')
+          tag="v$version"
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --silent 2>/dev/null; then
+            echo "::notice::Release $tag already exists, so nothing was published. Bump the version in package.json to ship an update."
+            exit 0
+          fi
+          for required in dist-app/Smile-and-Wave-Setup-"$version".exe dist-app/latest.yml; do
+            [ -f "$required" ] || { echo "::error::$required is missing"; exit 1; }
+          done
+          files=()
+          for f in dist-app/Smile-and-Wave-Setup-"$version".exe dist-app/Smile-and-Wave-Setup-"$version".exe.blockmap dist-app/latest.yml; do
+            if [ -f "$f" ]; then files+=("$f"); fi
+          done
+          gh release create "$tag" "${files[@]}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Smile & Wave $version" \
+            --notes "Windows: download **Smile-and-Wave-Setup-$version.exe** below and run it. If you already have Smile & Wave 1.4.0 or later, it updates itself: a *Restart to update* bar appears in the main window. Your keys and settings stay."
+          echo "::notice::Published $tag"

@@ -39,7 +39,8 @@ async function windowShot(app, title, file) {
   rmSync(grab);
 }
 const tmp = mkdtempSync(path.join(os.tmpdir(), 'saw-app-e2e-'));
-const HOSTS = ['api.anthropic.com', 'api.deepgram.com', 'api.elevenlabs.io'];
+const HOSTS = ['api.anthropic.com', 'api.deepgram.com', 'api.elevenlabs.io', 'accounts.google.com', 'oauth2.googleapis.com', 'docs.googleapis.com', 'www.googleapis.com'];
+const MIC_LINE = /\d\d:\d\d {2}You {2}Are you guys completely incompetent\?/; // your own microphone, as said
 const FIRST_POLITE = "I've mentioned three times now that the invoice is wrong";
 
 let step = 0;
@@ -103,6 +104,9 @@ async function main() {
   const pageErrors = [];
   const consoleLines = [];
   const watch = (w) => {
+    w.on('response', (r) => {
+      if (r.status() >= 400) consoleLines.push(`[http ${r.status()}] ${r.request().method()} ${r.url()}`);
+    });
     w.on('pageerror', (e) => pageErrors.push(`${w.url()}: ${e.message}`));
     w.on('console', (m) => consoleLines.push(`[${m.type()}] ${w.url().split('/').pop()}: ${m.text()}`));
   };
@@ -258,7 +262,10 @@ async function main() {
     const settings = await windowByPath(app, '/extension/options/options.html');
     await settings.waitForLoadState('domcontentloaded');
     await waitFor(async () => (await settings.locator('#deepgramApiKey').inputValue()) === KEYS.deepgram, { what: 'settings to load keys' });
-    assert.equal(await settings.locator('#notes').isVisible(), false, 'Google live notes are extension-only');
+    assert.equal(await settings.locator('#notes').isVisible(), true, 'live notes settings show in the app');
+    assert.equal(await settings.locator('#googleConnect').isVisible(), false, "the extension's Google sign-in is hidden (the app connects from its main window)");
+    assert.equal(await settings.locator('#googleClientId').isVisible(), false);
+    assert.equal(await settings.locator('[data-setting="liveNotesOriginals"]').isVisible(), true);
     assert.equal(await settings.locator('.page-head p[data-app-only]').isVisible(), true, 'app-only text is shown in the app');
     assert.equal(await settings.locator('.page-head p[data-ext-only]').isVisible(), false, 'extension-only text is hidden in the app');
     await settings.locator('.segmented[data-setting="voiceCharacter"] button[data-value="natural"]').click();
@@ -334,6 +341,124 @@ async function main() {
     assert.deepEqual(check, { latest: 46, installedVersion: '3.3.1.7', updateAvailable: true });
     assert.equal((await app.evaluate(() => globalThis.__sawCableCalls)).filter((c) => c[1] === 'install').length, 0, 'no second permission prompt');
     log('the next open does not install again (still asks for the restart); an older VB-CABLE driver is offered the update');
+
+    // A computer with the cable (one fake input stands in for CABLE Output), Google sign-in
+    // built in, a browser that is already signed in to Google, and an update waiting.
+    await app.close();
+    app = watchApp(await launchApp({
+      SAW_TEST_CABLE_LABEL: 'Fake Audio Input 1',
+      SAW_GOOGLE_CLIENT_ID: 'mock-desktop.apps.googleusercontent.com',
+      SAW_GOOGLE_CLIENT_SECRET: 'mock-secret',
+      SAW_FAKE_BROWSER: '1',
+      SAW_UPDATE_FAKE: 'ready:9.9.9',
+    }));
+    const main = await windowByPath(app, '/app/renderer/index.html');
+    await main.locator('#connCall .conn-text small', { hasText: /Connected through Fake Audio Input 1|Last step/ }).waitFor({ timeout: 10000 });
+    assert.equal(await main.locator('#connectAll').isVisible(), true);
+    assert.match(await main.locator('#connGoogleState').textContent(), /Google Doc/);
+    // The fake call audio is playing into the "cable", so Zoom/Teams counts as connected by itself.
+    await main.locator('#connCall.ok', { hasText: 'Connected through Fake Audio Input 1' }).waitFor({ timeout: 10000 });
+    await main.locator('#connectAll', { hasText: 'Connect Google' }).click();
+    await main.locator('#connGoogleState', { hasText: 'Connected as sam@example.com' }).waitFor({ timeout: 10000 });
+    assert.equal(await main.locator('#connectAll').isVisible(), false, 'everything connected: the button goes away');
+    const auth = mock.log.auth.at(-1);
+    assert.equal(auth.code_challenge_method, 'S256');
+    assert.equal(auth.access_type, 'offline');
+    assert.equal(auth.client_id, 'mock-desktop.apps.googleusercontent.com');
+    assert.deepEqual(mock.google.tokenCalls.map((c) => c.grant_type), ['authorization_code']);
+    const stored = JSON.parse(readFileSync(path.join(tmp, 'userdata', 'smile-and-wave.json'), 'utf8'));
+    assert.equal(stored.google.account.email, 'sam@example.com');
+    assert.equal(JSON.stringify(stored.local).includes('refresh'), false, 'the Google sign-in is kept away from page storage');
+    assert.equal(await main.locator('#liveNotes').isChecked(), true);
+    log('one Connect button: Zoom/Teams counts as connected once call sound arrives on the cable, and Google signs in through the browser (PKCE, refresh token kept by the app)');
+
+    assert.equal(await main.locator('#micOn').isChecked(), true, 'your microphone is written down by default');
+    assert.equal(await main.locator('#micDevice').inputValue(), 'default');
+    await main.locator('#startBtn').click();
+    await main.locator('#statusText', { hasText: 'Listening' }).waitFor({ timeout: 15000 });
+    const streams = await waitFor(() => {
+      const recent = mock.log.listen.slice(-2);
+      return recent.length === 2 && recent.some((c) => c.url.searchParams.get('diarize') === 'true') && recent.some((c) => !c.url.searchParams.has('diarize')) && recent;
+    }, { what: 'two Deepgram streams: the call and your microphone' });
+    const doc = await waitFor(() => [...mock.google.docs.values()].find((d) => d.title.startsWith('Call notes ·')), { what: 'the live Google Doc' });
+    await waitFor(() => MIC_LINE.test(doc.text) && doc.text.includes(FIRST_POLITE), { timeout: 30000, what: 'both sides of the call in the doc' });
+    await waitFor(() => doc.text.includes('Fix the invoice (Friday)'), { timeout: 30000, what: 'AI notes in the doc' });
+    await main.locator('#docText', { hasText: /Live notes: \d+ lines/ }).waitFor({ timeout: 10000 });
+    await main.locator('#lastMine', { hasText: /incompetent|okay|deck/ }).waitFor({ timeout: 10000 }); // your latest line
+    assert.equal(doc.owner, 'sam@example.com');
+    if (SHOTS) {
+      // The main window for the docs: name the fake devices the way Windows shows them, and
+      // leave out the (fake) update banner.
+      await main.evaluate(() => {
+        document.getElementById('inputDevice').selectedOptions[0].textContent = 'CABLE Output (VB-Audio Virtual Cable)';
+        document.getElementById('micDevice').selectedOptions[0].textContent = 'Headset Microphone';
+        document.getElementById('outputDevice').selectedOptions[0].textContent = 'Headphones';
+        document.getElementById('updateBanner').style.display = 'none';
+        document.getElementById('noticeBox').style.display = 'none';
+        const rename = () => {
+          for (const el of document.querySelectorAll('#connCallState, #routingHint, #micHint')) {
+            const t = el.textContent.replace('Fake Audio Input 1', 'CABLE Output').replace('Virtual_Cable', 'CABLE Input');
+            if (t !== el.textContent) el.textContent = t;
+          }
+          // The fake microphone plays the same file as the call; show a line you might say.
+          const mine = document.getElementById('lastMineText');
+          if (mine.textContent !== "Understood. I'll send the corrected invoice today.") mine.textContent = "Understood. I'll send the corrected invoice today.";
+        };
+        rename();
+        window.__shotNames = new MutationObserver(rename); // the app re-renders during the call
+        window.__shotNames.observe(document.body, { subtree: true, childList: true, characterData: true });
+      });
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'Smile & Wave').setPosition(0, 0));
+      await new Promise((r) => setTimeout(r, 400));
+      await windowShot(app, 'Smile & Wave', path.join(SHOTS, 'app-main.png'));
+      await main.evaluate(() => {
+        window.__shotNames.disconnect();
+        document.getElementById('updateBanner').style.removeProperty('display');
+        document.getElementById('noticeBox').style.removeProperty('display');
+      });
+    }
+    {
+      // Nothing in the main window is wider than the window, even with long lines in it.
+      const overflow = await main.evaluate(() => {
+        const box = document.querySelector('.appwin');
+        return box.scrollWidth - box.clientWidth;
+      });
+      assert.ok(overflow <= 0, `main window content fits its width (${overflow}px too wide)`);
+    }
+    log(`Start: your microphone is a second stream (${streams.length} to Deepgram); the call goes into a new Google Doc with both sides ("You" as said, them softened) and AI notes`);
+
+    await main.locator('#updateBanner', { hasText: 'Smile & Wave 9.9.9 is ready' }).waitFor({ timeout: 10000 });
+    assert.equal(await main.locator('#updateBtn').isDisabled(), true, 'no restart in the middle of a call');
+    await main.locator('#docOpen').click();
+    await waitFor(async () => (await app.evaluate(() => globalThis.__sawOpened || [])).includes(`https://docs.google.com/document/d/${doc.documentId}/edit`), { what: 'the doc to open in the browser' });
+    await main.locator('#stopBtn').click();
+    await main.locator('#docText', { hasText: 'Saved in Google Docs' }).waitFor({ timeout: 20000 });
+    log('Open doc opens it in the browser; Stop writes the last lines and the doc stays one click away; the update waits for the call to end');
+
+    await main.locator('#exportTxt').click();
+    const txt2 = await waitFor(() => {
+      const f = execFileSync('ls', ['-t', saved], { encoding: 'utf8' }).split('\n').find((n) => n.endsWith('.txt'));
+      return f && readFileSync(path.join(saved, f), 'utf8').includes('Said:') ? readFileSync(path.join(saved, f), 'utf8') : null;
+    }, { what: 'a .txt export with your own lines' });
+    assert.match(txt2, /\] You\n {2}Said: {5}Are you guys completely incompetent\?/);
+    log('the transcript export has your own lines too');
+
+    await main.locator('#addChrome').click();
+    await main.locator('#chromeHelp').waitFor({ state: 'visible', timeout: 5000 });
+    const folder = await main.locator('#chromeFolder').textContent();
+    assert.equal(folder, path.join(tmp, 'userdata', 'Chrome extension'));
+    assert.match(JSON.parse(readFileSync(path.join(folder, 'manifest.json'), 'utf8')).name, /^Smile & Wave/);
+    assert.ok(existsSync(path.join(folder, 'background.js')) && existsSync(path.join(folder, 'lib', 'pipeline.js')));
+    assert.ok((await app.evaluate(() => globalThis.__sawOpened)).includes('chrome://extensions/'));
+    assert.equal(await app.evaluate(({ clipboard }) => clipboard.readText()), folder);
+    log('Chrome extension (optional): copied to a folder, its path on the clipboard, Chrome\'s extensions page opened');
+
+    await main.locator('#googleBtn', { hasText: 'Disconnect' }).click();
+    await main.locator('#googleBtn', { hasText: 'Connect' }).waitFor({ timeout: 5000 });
+    assert.deepEqual(mock.google.revoked, ['1//mock-refresh-1']);
+    await main.locator('#updateBtn:not([disabled])').click();
+    await waitFor(() => app.evaluate(() => globalThis.__sawInstalled === true), { what: 'the update to install' });
+    log('Disconnect revokes the Google sign-in; after the call, Restart to update installs the new version');
 
     assert.deepEqual(pageErrors, [], 'no page errors');
     console.log(`\nAll checks passed (${step} steps).`);

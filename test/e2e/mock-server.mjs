@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { cannedReply, messageEvents, sse, utteranceFrom } from '../mocks/anthropic-mock.mjs';
+import crypto from 'node:crypto';
 import { MockDoc } from '../mocks/gdocs-model.mjs';
 
 const require = createRequire(import.meta.url);
@@ -124,7 +125,8 @@ Frustrated; mentioned involving a lawyer.`;
 export async function startMockServer({ cert, key, fixturesDir, port = 0 }) {
   const log = { anthropic: [], notes: [], models: 0, speak: [], eleven: [], listen: [], projects: [], pages: 0, auth: [], docsCalls: [] };
   // Fake Google: one token per sign-in, mapped to whichever email the test chose next.
-  const google = { nextEmail: 'sam@example.com', tokens: new Map(), docs: new Map(), redirectUri: null };
+  // The desktop app signs in with a code (PKCE) and gets a refresh token: codes, refresh and tokenCalls.
+  const google = { nextEmail: 'sam@example.com', tokens: new Map(), docs: new Map(), redirectUri: null, codes: new Map(), refresh: new Map(), tokenCalls: [], revoked: [] };
   const bearer = (req) => (req.headers.authorization || '').replace(/^Bearer /, '');
   const googleUser = (req) => google.tokens.get(bearer(req)) || null;
   const json = (res, status, body) => {
@@ -212,6 +214,47 @@ export async function startMockServer({ cert, key, fixturesDir, port = 0 }) {
       }
     }
 
+    // --- Google sign-in for the desktop app (code + PKCE, loopback redirect) ---
+    if (host === 'accounts.google.com' && url.pathname === '/o/oauth2/v2/auth' && url.searchParams.get('response_type') === 'code') {
+      const q = url.searchParams;
+      log.auth.push(Object.fromEntries(q));
+      const redirect = q.get('redirect_uri') || '';
+      const scopes = (q.get('scope') || '').split(' ');
+      if (!q.get('client_id') || q.get('code_challenge_method') !== 'S256' || !q.get('code_challenge') || !/^http:\/\/127\.0\.0\.1:\d+\/$/.test(redirect) || !scopes.includes('https://www.googleapis.com/auth/drive.file')) {
+        res.writeHead(400, { 'content-type': 'text/plain' });
+        return res.end('bad auth request');
+      }
+      const code = `4/mock-code-${google.codes.size + 1}`;
+      google.codes.set(code, { email: google.nextEmail, challenge: q.get('code_challenge'), redirect, clientId: q.get('client_id'), scope: q.get('scope') });
+      res.writeHead(302, { location: `${redirect}?${new URLSearchParams({ code, state: q.get('state') || '', scope: q.get('scope') })}` });
+      return res.end();
+    }
+    if (host === 'oauth2.googleapis.com' && url.pathname === '/token') {
+      const p = new URLSearchParams(await readBody(req));
+      google.tokenCalls.push(Object.fromEntries(p));
+      const issue = (email, scope, extra = {}) => {
+        const token = `ya29.mock-${google.tokens.size + 1}`;
+        google.tokens.set(token, email);
+        return json(res, 200, { access_token: token, expires_in: 3599, token_type: 'Bearer', scope, ...extra });
+      };
+      if (!p.get('client_id') || !p.get('client_secret')) return json(res, 401, { error: 'invalid_client' });
+      if (p.get('grant_type') === 'authorization_code') {
+        const c = google.codes.get(p.get('code'));
+        google.codes.delete(p.get('code'));
+        const verified = c && crypto.createHash('sha256').update(p.get('code_verifier') || '').digest('base64url') === c.challenge;
+        if (!c || !verified || c.redirect !== p.get('redirect_uri') || c.clientId !== p.get('client_id')) return json(res, 400, { error: 'invalid_grant' });
+        const refresh = `1//mock-refresh-${google.refresh.size + 1}`;
+        google.refresh.set(refresh, { email: c.email, scope: c.scope });
+        const idToken = `e30.${Buffer.from(JSON.stringify({ email: c.email })).toString('base64url')}.sig`;
+        return issue(c.email, c.scope, { refresh_token: refresh, id_token: idToken });
+      }
+      if (p.get('grant_type') === 'refresh_token') {
+        const r = google.refresh.get(p.get('refresh_token'));
+        return r ? issue(r.email, r.scope) : json(res, 400, { error: 'invalid_grant' });
+      }
+      return json(res, 400, { error: 'unsupported_grant_type' });
+    }
+
     // --- Google sign-in (implicit OAuth) ------------------------------------
     if (host === 'accounts.google.com' && url.pathname === '/o/oauth2/v2/auth') {
       const q = url.searchParams;
@@ -230,7 +273,10 @@ export async function startMockServer({ cert, key, fixturesDir, port = 0 }) {
       return res.end();
     }
     if (host === 'oauth2.googleapis.com' && url.pathname === '/revoke') {
-      google.tokens.delete(new URLSearchParams(await readBody(req)).get('token'));
+      const token = url.searchParams.get('token') || new URLSearchParams(await readBody(req)).get('token');
+      google.revoked.push(token);
+      google.tokens.delete(token);
+      google.refresh.delete(token);
       return json(res, 200, {});
     }
     if (host === 'www.googleapis.com' && url.pathname === '/oauth2/v3/userinfo') {

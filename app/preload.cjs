@@ -128,6 +128,33 @@ contextBridge.exposeInMainWorld('sawApp', {
     ipcRenderer.on('app:request', (_e, req) => fn(req));
   },
   openSoundSettings: () => ipcRenderer.invoke('app:sound-settings'),
+  openUrl: (url) => ipcRenderer.invoke('tabs:create', String(url)),
+  // Google sign-in for live notes. Pages only ever get short-lived access tokens.
+  google: {
+    status: () => ipcRenderer.invoke('google:status'),
+    connect: () => ipcRenderer.invoke('google:connect'),
+    cancel: () => ipcRenderer.invoke('google:cancel'),
+    disconnect: () => ipcRenderer.invoke('google:disconnect'),
+    token: (opts) => ipcRenderer.invoke('google:token', { force: Boolean(opts?.force) }),
+    setClient: (clientId, clientSecret) => ipcRenderer.invoke('google:set-client', { clientId: String(clientId || ''), clientSecret: String(clientSecret || '') }),
+    onChange: (fn) => {
+      ipcRenderer.on('google:changed', (_e, s) => fn(s));
+    },
+  },
+  // The optional Chrome extension.
+  chrome: {
+    add: () => ipcRenderer.invoke('chrome:add'),
+    showFolder: () => ipcRenderer.invoke('chrome:show-folder'),
+  },
+  // Updates from GitHub releases (Windows).
+  updates: {
+    state: () => ipcRenderer.invoke('update:state'),
+    check: () => ipcRenderer.invoke('update:check'),
+    install: () => ipcRenderer.invoke('update:install'),
+    onChange: (fn) => {
+      ipcRenderer.on('update:state', (_e, s) => fn(s));
+    },
+  },
   // VB-CABLE on Windows (see app/cable.js).
   cable: {
     info: () => ipcRenderer.invoke('cable:info'),

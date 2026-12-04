@@ -32,6 +32,9 @@ html[data-platform="darwin"] .titlebar { padding-left: 78px; }
   gap: 16px;
   align-content: start;
 }
+/* One column as wide as the window: a long line (a doc title, your last words, a device
+   name) is cut off with an ellipsis instead of widening the window's content. */
+.appwin, .stage, .group, .rows, .conn-text { grid-template-columns: minmax(0, 1fr); }
 .appwin input, .appwin select, .appwin .last-text, .appwin code { user-select: text; }
 
 /* Setup checklist: one step open at a time */
@@ -179,3 +182,38 @@ label.row { cursor: pointer; }
 .banner p { flex: 1; min-width: 0; }
 .banner.warn { background: var(--warn-soft); border-color: transparent; color: var(--text); }
 .banner .btn { flex: none; }
+
+/* Connect: Zoom & Teams, Google Docs */
+.conn { justify-content: flex-start; gap: 10px; }
+.conn-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--line-2); }
+.conn.ok .conn-dot { background: var(--accent); }
+.conn.todo .conn-dot { background: var(--warn); }
+.conn-text { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.conn-text strong { font-weight: 550; }
+.conn-text small { font-size: 12px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conn.ok .conn-text small { color: var(--accent-text); }
+.conn .btn { flex: none; }
+.client-form { display: grid; gap: 6px; }
+.client-form input { height: 30px; min-height: 30px; padding: 4px 9px; font-size: 12px; }
+.client-form .btn { justify-self: start; }
+
+/* Your microphone */
+.row.off .row-label, .row.off .mic-ctl { opacity: 0.5; }
+.mic-ctl { display: flex; align-items: center; gap: 8px; flex: 1; justify-content: flex-end; min-width: 0; }
+.mic-ctl select { flex: 1; max-width: 170px; }
+.mic-level { width: 6px; height: 22px; flex: none; border-radius: 3px; background: var(--sunken); border: 1px solid var(--line); overflow: hidden; display: flex; align-items: flex-end; }
+.mic-level i { display: block; width: 100%; height: 0; background: var(--accent); transition: height 0.08s linear; }
+.last-mine { font-size: 12.5px; color: var(--text-2); margin-top: -4px; padding: 0 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.last-mine b { font-weight: 550; color: var(--text-3); margin-right: 4px; }
+
+/* The live Google Doc of this call */
+.doc-line { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-2); padding: 8px 10px; border-radius: var(--r); background: var(--sunken); border: 1px solid var(--line); }
+.doc-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-line .dot { flex: none; }
+
+/* Updates */
+.banner.update { background: var(--accent-soft); border-color: transparent; color: var(--text); }
+.foot .link { font-size: 12px; }
+.foot .version { font-size: 11px; color: var(--text-3); text-decoration: none; }
+.foot .version:hover { text-decoration: underline; }
+#chromeHelp ol { margin: 0; padding-left: 18px; display: grid; gap: 6px; color: var(--text-2); font-size: 12.5px; }

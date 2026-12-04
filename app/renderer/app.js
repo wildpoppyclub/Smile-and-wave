@@ -1,8 +1,14 @@
 // Main window of the desktop app: picks the audio devices, runs the same
 // Pipeline as the Chrome extension, and feeds the floating captions window.
+// It also writes down your own microphone, keeps the live Google Doc of the
+// call, and connects Zoom/Teams and Google with one button.
 
 import { speakWithChrome, stopChromeSpeech } from '/extension/lib/chrome-tts.js';
 import { MODELS, TTS_PROVIDERS, VOICE_CHARACTERS } from '/extension/lib/constants.js';
+import { docUrl, GoogleDocsClient } from '/extension/lib/gdocs.js';
+import { LiveDoc } from '/extension/lib/live-doc.js';
+import { MicScribe } from '/extension/lib/mic-scribe.js';
+import { NotesComposer } from '/extension/lib/notes-composer.js';
 import { buildOdt, odtFilename } from '/extension/lib/odt.js';
 import { Pipeline } from '/extension/lib/pipeline.js';
 import { loadSettings, missingKeys, normalizeSettings, overlayPrefs, saveSettings } from '/extension/lib/settings.js';
@@ -10,7 +16,7 @@ import { formatTranscript, transcriptFilename } from '/extension/lib/transcript.
 import { paintRanges } from '/extension/ui/controls.js';
 
 const $ = (id) => document.getElementById(id);
-const CABLE = /blackhole|cable output|vb-audio|virtual[ _-]?cable|loopback|soundflower|background music|voicemeeter|ishowu/i;
+let CABLE = /blackhole|cable output|vb-audio|virtual[ _-]?cable|loopback|soundflower|background music|voicemeeter|ishowu/i;
 const PREFS_KEY = 'appDevices';
 
 // The free virtual audio driver that carries the call app's sound to us, per OS.
@@ -37,7 +43,9 @@ const CABLE_HELP = {
 
 let settings = null;
 let info = { platform: '', shortcut: 'Alt+Shift+S', version: '' };
-let prefs = { input: '', output: '', captions: true, setupHidden: false };
+// micOn: write down your own microphone too; liveNotes: a Google Doc for each call;
+// callDone/callSeen: Zoom or Teams sends its sound to the cable (you said so / we heard it).
+let prefs = { input: '', output: '', captions: true, setupHidden: false, mic: '', micOn: true, liveNotes: true, callDone: false, callSeen: false };
 let pipeline = null;
 let session = null;
 let transcript = [];
@@ -50,6 +58,16 @@ let cableInfo = null; // what the main process knows about VB-CABLE (Windows)
 let cableUi = { stage: 'idle', message: '', pack: 0 }; // install progress shown in the cable step
 let cableUpdate = null; // { latest, installedVersion } when a newer VB-CABLE is out
 let deviceIssue = ''; // a default Windows device that points at the cable
+let mic = null; // writes down your own microphone during a call (MicScribe)
+let micSeq = 0;
+let liveDoc = null; // the call's Google Doc (LiveDoc)
+let docState = null; // { documentId, state, title, url, lines, message } for the doc line
+let google = { configured: false, connected: false, email: '', signingIn: false };
+let connecting = false; // the Connect button is working through its steps
+let showGoogleSetup = false;
+let updateState = { state: 'idle', version: '', percent: 0 };
+let updateAsked = false; // the version was clicked: say what the check found
+let loudFrames = 0; // the cable carried sound for this many frames in a row
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -186,6 +204,9 @@ async function refreshDevices() {
   fillSelect($('inputDevice'), inputs, prefs.input || cable?.deviceId || 'default');
   const headphones = outputs.find((d) => d.deviceId === 'default' && !CABLE.test(d.label)) || outputs.find((d) => !CABLE.test(d.label));
   fillSelect($('outputDevice'), outputs, prefs.output || headphones?.deviceId || 'default');
+  // Your real microphone: never the cable (the system default, unless that is the cable).
+  const mics = inputs.filter((d) => !CABLE.test(d.label));
+  fillSelect($('micDevice'), mics, prefs.mic || mics.find((d) => d.deviceId === 'default')?.deviceId || mics[0]?.deviceId || '');
   // Installing a cable can make it the system default, which silences your
   // speakers (and the built-in voice) or your microphone in the call.
   const defaultOut = outputs.find((d) => d.deviceId === 'default');
@@ -219,6 +240,35 @@ function renderRouting() {
     hint.classList.add('warn');
   }
   $('inputName').textContent = input;
+  renderMic();
+}
+
+function listeningToCable() {
+  return CABLE.test(selectedLabel($('inputDevice')));
+}
+
+function renderMic() {
+  const cable = listeningToCable();
+  const usable = cable && $('micDevice').options.length > 0;
+  $('micRow').classList.toggle('off', !usable);
+  $('micDevice').disabled = !usable || Boolean(pipeline);
+  $('micOn').disabled = !usable;
+  $('micOn').checked = usable && prefs.micOn;
+  const name = settings?.myName || 'You';
+  $('micHint').textContent = !cable
+    ? 'Your microphone is written down when you listen to Zoom or Teams through the cable.'
+    : prefs.micOn
+      ? `What you say goes into the transcript and live notes as “${name}”. It is never rewritten or played back.`
+      : 'Turn on to put what you say in the transcript and live notes too.';
+}
+
+/** Zoom or Teams is evidently playing into the cable: that side is connected. */
+function noticeCallSound(level) {
+  if (prefs.callSeen || !listeningToCable()) return;
+  loudFrames = level > 0.25 ? loudFrames + 1 : 0;
+  if (loudFrames > 30) {
+    savePrefs({ callSeen: true }).then(render);
+  }
 }
 
 function stopPreview() {
@@ -260,6 +310,7 @@ async function startPreview() {
       const db = 20 * Math.log10(Math.sqrt(sum / buf.length) + 1e-9);
       const level = Math.max(0, Math.min(1, (db + 58) / 52));
       pushLevel(level ** 1.3);
+      noticeCallSound(level);
       preview.raf = requestAnimationFrame(tick);
     };
     tick();
@@ -447,6 +498,347 @@ function renderCableBanners() {
 }
 
 // ---------------------------------------------------------------------------
+// Connect: one button for Zoom/Teams (the cable) and Google (live notes)
+
+const CABLE_BUSY = ['checking', 'downloading', 'verifying', 'installing', 'waiting'];
+
+function callReady() {
+  return Boolean(cableLabel) && (prefs.callDone || prefs.callSeen);
+}
+
+function shortCable(label) {
+  return String(label || '').replace(/\s*\(.*\)\s*$/, '') || label;
+}
+
+function showConnectError(message) {
+  $('connectError').textContent = message || '';
+  $('connectError').hidden = !message;
+}
+
+function openHelp(open) {
+  $('routingHelp').hidden = !open;
+  $('helpToggle').setAttribute('aria-expanded', String(open));
+  $('helpToggle').textContent = open ? 'Hide' : 'How';
+}
+
+function connectLabel() {
+  const call = !callReady();
+  const g = !google.connected;
+  if (call && g) return 'Connect Zoom, Teams & Google';
+  return g ? 'Connect Google' : 'Connect Zoom & Teams';
+}
+
+/** The one button: VB-CABLE if missing, then Google, then the one setting in Zoom or Teams. */
+async function connectAll() {
+  if (connecting) return;
+  connecting = true;
+  showConnectError('');
+  render();
+  try {
+    if (!cableLabel && cableInstallerOn() && !['restart', ...CABLE_BUSY].includes(cableUi.stage)) await installCable();
+    if (!google.connected) {
+      if (google.configured) await connectGoogle();
+      else showGoogleSetup = true;
+    }
+    if (!callReady()) openHelp(true);
+  } finally {
+    connecting = false;
+    render();
+  }
+}
+
+async function refreshGoogle() {
+  google = { ...google, ...(await sawApp.google.status()) };
+  render();
+}
+
+async function connectGoogle() {
+  showConnectError('');
+  google = { ...google, signingIn: true };
+  render();
+  const r = await sawApp.google.connect();
+  google = { configured: r.configured, connected: r.connected, email: r.email || '', signingIn: false };
+  if (r.ok) {
+    showGoogleSetup = false;
+    await savePrefs({ liveNotes: true });
+    showNotice(pipeline ? 'Google is connected: this call is going into a Google Doc.' : 'Google is connected: each call goes into a Google Doc.');
+    if (pipeline) startDoc();
+  } else if (r.reason === 'not_configured') {
+    showGoogleSetup = true;
+  } else if (r.reason !== 'cancelled') {
+    showConnectError(r.error);
+  }
+  render();
+}
+
+async function googleButton() {
+  if (google.signingIn) {
+    google = { ...google, ...(await sawApp.google.cancel()), signingIn: false };
+  } else if (google.connected) {
+    await stopDoc();
+    google = { ...google, ...(await sawApp.google.disconnect()) };
+  } else if (!google.configured) {
+    showGoogleSetup = !showGoogleSetup;
+  } else {
+    await connectGoogle();
+    return;
+  }
+  render();
+}
+
+async function saveGoogleClient(e) {
+  e.preventDefault();
+  const error = $('googleClientError');
+  const r = await sawApp.google.setClient($('googleClientId').value, $('googleClientSecret').value);
+  error.textContent = r.ok ? '' : r.error;
+  error.hidden = r.ok;
+  if (!r.ok) return;
+  $('googleClientId').value = '';
+  $('googleClientSecret').value = '';
+  google = { ...google, ...r };
+  showGoogleSetup = false;
+  await connectGoogle();
+}
+
+function renderConnect() {
+  const busyCable = CABLE_BUSY.includes(cableUi.stage);
+  const callOk = callReady();
+  let callText;
+  if (busyCable) callText = CABLE_STAGES[cableUi.stage];
+  else if (!cableLabel && cableUi.stage === 'restart') callText = 'Restart your PC to finish installing VB-CABLE';
+  else if (!cableLabel) callText = cableInstallerOn() ? 'Needs VB-CABLE, a free audio driver' : 'Needs a virtual audio cable';
+  else if (!callOk) callText = `Last step: in Zoom or Teams, set the speaker to ${cableHelp().speaker}`;
+  else callText = `Connected through ${shortCable(cableLabel)}`;
+  $('connCallState').textContent = callText;
+  $('connCallState').title = callText;
+  $('connCall').className = `row conn ${callOk ? 'ok' : 'todo'}`;
+
+  let text = 'Live notes of every call in a Google Doc';
+  let button = google.configured ? 'Connect' : 'Set up';
+  if (google.signingIn) {
+    text = 'Finish signing in in your browser…';
+    button = 'Cancel';
+  } else if (google.connected) {
+    text = `Connected as ${google.email || 'your Google account'}`;
+    button = 'Disconnect';
+  }
+  $('connGoogleState').textContent = text;
+  $('connGoogleState').title = text;
+  $('googleBtn').textContent = button;
+  $('connGoogle').className = `row conn ${google.connected ? 'ok' : ''}`;
+  $('notesRow').hidden = !google.connected;
+  $('liveNotes').checked = prefs.liveNotes;
+  $('googleSetup').hidden = !showGoogleSetup || google.connected;
+
+  $('connectAll').hidden = callOk && google.connected;
+  $('connectAll').disabled = connecting || busyCable || google.signingIn;
+  $('connectAll').textContent = connecting || google.signingIn ? 'Connecting…' : connectLabel();
+  $('callDone').hidden = !cableLabel || callOk;
+}
+
+// ---------------------------------------------------------------------------
+// Your own microphone, written down as "You" (never rewritten, never played)
+
+async function startMic() {
+  if (mic || !pipeline || !prefs.micOn || !listeningToCable() || !$('micDevice').value) return;
+  const m = new MicScribe({
+    settings,
+    workletUrl: new URL('/extension/lib/pcm-worklet.js', location.href).href,
+    deviceId: $('micDevice').value,
+    onLine: addMine,
+    onLevel: micMeter,
+    onError: (e) => {
+      showNotice(`Stopped writing down your microphone: ${e.message}`);
+      stopMic();
+    },
+  });
+  mic = m;
+  try {
+    await m.start();
+    if (session?.paused) m.pause(true);
+  } catch (e) {
+    if (mic === m) mic = null;
+    await m.stop().catch(() => {});
+    showNotice(`Could not open your microphone: ${e.message}`);
+  }
+  render();
+}
+
+async function stopMic() {
+  const m = mic;
+  mic = null;
+  micMeter(0);
+  if (m) await m.stop().catch(() => {});
+}
+
+function micMeter(v) {
+  $('micLevel').style.height = `${Math.round(Math.max(0, Math.min(1, v)) * 100)}%`;
+}
+
+function addMine({ at, text }) {
+  if (!session || !text?.trim()) return;
+  const entry = { at, id: `mic-${++micSeq}`, speakerLabel: settings?.myName || 'You', original: text, polite: text, heat: null, source: 'mic', self: true };
+  if (settings?.keepTranscript !== false) {
+    transcript.push(entry);
+    if (transcript.length > 2000) transcript.splice(0, transcript.length - 2000);
+  }
+  session.lastMine = text;
+  liveDoc?.addLine(docLine(entry));
+  render();
+}
+
+// ---------------------------------------------------------------------------
+// The live Google Doc of the call (the same LiveDoc as the Chrome extension)
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function docLine(e) {
+  return {
+    at: e.at,
+    speaker: e.speakerLabel,
+    text: e.polite || e.original,
+    original: !e.self && settings?.liveNotesOriginals ? e.original : undefined,
+  };
+}
+
+async function googleToken({ force = false } = {}) {
+  const r = await sawApp.google.token({ force });
+  if (!r?.ok) {
+    if (r?.reason === 'expired') refreshGoogle();
+    throw new Error(r?.error || 'Connect Google first.');
+  }
+  return r.token;
+}
+
+async function startDoc() {
+  if (liveDoc || docState?.state === 'creating' || !pipeline || !session || !google.connected || !prefs.liveNotes) return;
+  const run = session;
+  const started = new Date(run.startedAt);
+  const when = `${started.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })} ${pad2(started.getHours())}:${pad2(started.getMinutes())}`;
+  const title = `Call notes · ${when}`;
+  const subtitle = `Written live by Smile & Wave${google.email ? ` for ${google.email}` : ''}. Started ${started.toLocaleString()}.`;
+  docState = { documentId: '', state: 'creating', title, url: '', lines: 0, message: '' };
+  render();
+  try {
+    const client = new GoogleDocsClient({ getToken: googleToken });
+    const { documentId } = await client.createCallDoc({ title, subtitle });
+    const url = docUrl(documentId);
+    if (session !== run) {
+      // The call ended while the doc was being made: keep the link.
+      docState = { documentId, state: 'stopped', title, url, lines: 0, message: '' };
+      return;
+    }
+    const keepNotes = settings?.liveNotesSummary !== false;
+    const composer = keepNotes && settings?.anthropicApiKey
+      ? new NotesComposer({ apiKey: settings.anthropicApiKey, baseURL: settings.anthropicBaseUrl, model: settings.model, myName: settings.myName })
+      : null;
+    docState = { documentId, state: 'ready', title, url, lines: 0, message: '' };
+    liveDoc = new LiveDoc({ client, documentId, url, title, role: 'owner', composer, keepNotes, emit: onDocEvent });
+    liveDoc.start(transcript.map(docLine)); // everything said so far
+  } catch (e) {
+    docState = { documentId: '', state: 'error', title, url: '', lines: 0, message: `Could not start the Google Doc: ${e.message}` };
+  } finally {
+    render();
+  }
+}
+
+function onDocEvent(ev) {
+  if (!docState || (ev.documentId && ev.documentId !== docState.documentId)) return;
+  if (ev.kind === 'doc') {
+    docState = { ...docState, state: ev.state, lines: ev.lines ?? docState.lines, message: ev.message || '' };
+  } else if (ev.kind === 'notes') {
+    docState = { ...docState, notesAt: ev.at };
+  }
+  render();
+}
+
+async function stopDoc() {
+  const d = liveDoc;
+  liveDoc = null;
+  if (!d) return;
+  docState = { ...docState, state: 'finishing' };
+  render();
+  await d.finish().catch(() => {}); // the last lines and a last notes pass
+}
+
+function renderDoc() {
+  const d = docState;
+  $('docBox').hidden = !d;
+  if (!d) return;
+  const lines = `${d.lines} line${d.lines === 1 ? '' : 's'}`;
+  const text = {
+    creating: 'Starting the live Google Doc…',
+    ready: `Live notes: writing to “${d.title}”`,
+    synced: `Live notes: ${lines} in “${d.title}”${d.notesAt ? ', AI notes up to date' : ''}`,
+    finishing: 'Live notes: writing the last lines…',
+    stopped: `Saved in Google Docs: “${d.title}”`,
+  }[d.state] || d.message || `Live notes: “${d.title}”`;
+  $('docText').textContent = ['error', 'notes-error', 'notes-removed'].includes(d.state) ? d.message || text : text;
+  $('docText').title = $('docText').textContent;
+  $('docDot').className = `dot ${['error', 'notes-error', 'notes-removed'].includes(d.state) ? 'warn' : ['ready', 'synced'].includes(d.state) && pipeline ? 'live' : ''}`;
+  $('docOpen').hidden = !d.url;
+}
+
+// ---------------------------------------------------------------------------
+// Updates (Windows): downloaded in the background, installed on restart
+
+function renderUpdate() {
+  const u = updateState;
+  const show = u.state === 'downloading' || u.state === 'ready';
+  $('updateBanner').hidden = !show;
+  if (!show) return;
+  if (u.state === 'downloading') {
+    $('updateText').textContent = `Downloading Smile & Wave ${u.version}… ${u.percent || 0}%`;
+    $('updateBtn').hidden = true;
+    return;
+  }
+  $('updateText').textContent = pipeline
+    ? `Smile & Wave ${u.version} is ready. Restart after this call: your keys and settings stay.`
+    : `Smile & Wave ${u.version} is ready. Your keys and settings stay as they are.`;
+  $('updateBtn').hidden = false;
+  $('updateBtn').disabled = Boolean(pipeline);
+}
+
+function onUpdate(u) {
+  updateState = u;
+  if (updateAsked && ['none', 'error'].includes(u.state)) {
+    updateAsked = false;
+    showNotice(u.state === 'none' ? `Smile & Wave is up to date (${info.version}).` : `Couldn't check for updates: ${u.error || 'no connection'}.`, 6000);
+  }
+  render();
+}
+
+async function checkUpdates() {
+  updateAsked = true;
+  const u = await sawApp.updates.check();
+  if (u.state === 'idle') {
+    updateAsked = false;
+    showNotice('Updates install by themselves in the Windows app.', 6000);
+  } else if (u.state === 'ready' || u.state === 'downloading') {
+    updateAsked = false;
+  } else {
+    onUpdate(u);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The Chrome extension (optional, added separately)
+
+async function addChrome() {
+  const r = await sawApp.chrome.add();
+  if (!r?.ok) {
+    showNotice(`Couldn't prepare the Chrome extension: ${r?.error || 'unknown error'}`);
+    return;
+  }
+  $('chromeFolder').textContent = r.folder;
+  $('chromeOpened').textContent = r.opened ? 'opened for you' : 'type chrome://extensions in Chrome’s address bar';
+  $('chromeHelp').hidden = false;
+  $('chromeHelp').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+// ---------------------------------------------------------------------------
 // Engine
 
 function meta() {
@@ -469,6 +861,7 @@ function onEvent(ev) {
     case 'status':
       session.status = ev.status;
       session.paused = ev.status === 'paused';
+      mic?.pause(session.paused);
       publish();
       break;
     case 'mood':
@@ -479,10 +872,12 @@ function onEvent(ev) {
     case 'caption':
       if (ev.final) {
         const c = ev.caption;
+        const entry = { at: c.startedAt || Date.now(), id: c.id, speakerLabel: c.speakerLabel, original: c.original, polite: c.polite, heat: c.heat, temperature: c.temperature, source: c.source };
         if (settings?.keepTranscript !== false) {
-          transcript.push({ at: c.startedAt || Date.now(), id: c.id, speakerLabel: c.speakerLabel, original: c.original, polite: c.polite, heat: c.heat, temperature: c.temperature, source: c.source });
+          transcript.push(entry);
           if (transcript.length > 2000) transcript.splice(0, transcript.length - 2000);
         }
+        liveDoc?.addLine(docLine(entry));
         session.lastCaption = { polite: c.polite, speakerLabel: c.speakerLabel };
         publish();
       }
@@ -539,11 +934,15 @@ async function start() {
       basicMode: !settings.anthropicApiKey,
       lastCaption: null,
     };
+    docState = null;
     publish();
     clearInterval(timerId);
     timerId = setInterval(renderTimer, 1000);
     if (prefs.captions) await sawApp.showCaptions(true);
     sawApp.relay({ type: 'saw:session', session, prefs: overlayPrefs(settings), recent: [] });
+    // Both sides of the call: your microphone too (through the cable you only hear them).
+    if (fromCable) startMic();
+    if (google.connected && prefs.liveNotes) startDoc();
   } catch (e) {
     showError(e.message);
   } finally {
@@ -557,7 +956,9 @@ async function stop(reason = 'user', message = '') {
   pipeline = null;
   clearInterval(timerId);
   if (p) await p.stop().catch(() => {});
+  await stopMic(); // its last sentence still reaches the transcript and the doc
   stopChromeSpeech();
+  stopDoc().then(render);
   if (session) sawApp.relay({ type: 'saw:ended', reason, message });
   session = null;
   publish();
@@ -630,6 +1031,10 @@ function render() {
   const missing = settings ? missingKeys(settings) : [];
   renderSetup();
   renderCableBanners();
+  renderConnect();
+  renderMic();
+  renderDoc();
+  renderUpdate();
 
   const status = !running ? (busy ? 'starting' : 'idle') : session?.paused ? 'paused' : session?.status || 'listening';
   $('stage').dataset.state = running ? (status === 'paused' ? 'paused' : 'running') : 'idle';
@@ -657,6 +1062,12 @@ function render() {
   if (last?.polite) {
     $('lastWho').textContent = last.speakerLabel || 'Speaker';
     $('lastCaption').textContent = last.polite;
+  }
+  const mine = running ? session?.lastMine : '';
+  $('lastMine').hidden = !mine;
+  if (mine) {
+    $('lastMine').querySelector('b').textContent = settings?.myName || 'You';
+    $('lastMineText').textContent = mine;
   }
   $('engineLine').textContent = engineLine();
   if (settings) {
@@ -710,11 +1121,39 @@ function wire() {
     $('cableCopy').textContent = 'Copied';
     setTimeout(() => ($('cableCopy').textContent = 'Copy command'), 1500);
   });
-  $('helpToggle').addEventListener('click', () => {
-    const open = $('routingHelp').hidden;
-    $('routingHelp').hidden = !open;
-    $('helpToggle').setAttribute('aria-expanded', String(open));
+  $('helpToggle').addEventListener('click', () => openHelp($('routingHelp').hidden));
+  $('connectAll').addEventListener('click', connectAll);
+  $('googleBtn').addEventListener('click', googleButton);
+  $('googleClientForm').addEventListener('submit', saveGoogleClient);
+  $('callDone').addEventListener('click', async () => {
+    await savePrefs({ callDone: true });
+    openHelp(false);
+    render();
   });
+  $('liveNotes').addEventListener('change', async (e) => {
+    await savePrefs({ liveNotes: e.target.checked });
+    if (e.target.checked) startDoc();
+    else await stopDoc();
+    render();
+  });
+  $('micOn').addEventListener('change', async (e) => {
+    await savePrefs({ micOn: e.target.checked });
+    if (e.target.checked) startMic();
+    else await stopMic();
+    render();
+  });
+  $('micDevice').addEventListener('change', () => savePrefs({ mic: $('micDevice').value }));
+  $('docOpen').addEventListener('click', () => docState?.url && sawApp.openUrl(docState.url));
+  $('updateBtn').addEventListener('click', () => sawApp.updates.install());
+  $('version').addEventListener('click', checkUpdates);
+  $('addChrome').addEventListener('click', addChrome);
+  $('chromeShow').addEventListener('click', () => sawApp.chrome.showFolder());
+  $('chromeClose').addEventListener('click', () => ($('chromeHelp').hidden = true));
+  sawApp.google.onChange((g) => {
+    google = { ...google, ...g };
+    render();
+  });
+  sawApp.updates.onChange(onUpdate);
   $('inputDevice').addEventListener('change', async () => {
     await savePrefs({ input: $('inputDevice').value });
     renderRouting();
@@ -752,6 +1191,7 @@ function wire() {
     if (area !== 'local' || !changes.settings) return;
     settings = normalizeSettings(changes.settings.newValue);
     pipeline?.updateSettings(settings);
+    if (liveDoc) liveDoc.keepNotes = Boolean(liveDoc.composer) && settings.liveNotesSummary !== false;
     render();
   });
 
@@ -792,6 +1232,7 @@ function wire() {
 async function init() {
   wire();
   info = await sawApp.info();
+  if (info.testCable) CABLE = new RegExp(`${CABLE.source}|^${info.testCable.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
   for (const block of document.querySelectorAll('.help-os')) {
     block.hidden = ['darwin', 'win32', 'linux'].includes(info.platform) && block.dataset.os !== info.platform;
   }
@@ -801,6 +1242,8 @@ async function init() {
   prefs = { ...prefs, ...(stored[PREFS_KEY] || {}) };
   settings = await loadSettings();
   cableInfo = await sawApp.cable.info();
+  google = { ...google, ...(await sawApp.google.status()) };
+  updateState = await sawApp.updates.state();
   render();
   await unlockDeviceLabels();
   await refreshDevices();

@@ -10,7 +10,7 @@ function clock(ts) {
 }
 
 /**
- * @param {Array<{at:number, speakerLabel:string, original:string, polite:string, heat:number|null, temperature?:number}>} entries
+ * @param {Array<{at:number, speakerLabel:string, original:string, polite:string, heat:number|null, temperature?:number, self?:boolean}>} entries
  * @param {{host?:string, startedAt?:number}} meta
  */
 export function formatTranscript(entries, { host = '', startedAt = Date.now() } = {}) {
@@ -24,6 +24,11 @@ export function formatTranscript(entries, { host = '', startedAt = Date.now() } 
     '',
   ];
   for (const e of entries) {
+    if (e.self) {
+      // Your own microphone: written as said.
+      lines.push(`[${clock(e.at)}] ${e.speakerLabel}`, `  Said:     ${e.original}`, '');
+      continue;
+    }
     const heat = Number.isFinite(e.heat) ? ` · heat ${e.heat}/10` : '';
     lines.push(`[${clock(e.at)}] ${e.speakerLabel}${heat}`);
     lines.push(`  Heard:    ${e.polite || '(nothing)'}`);

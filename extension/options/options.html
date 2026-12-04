@@ -22,7 +22,7 @@
           <a href="#voice">Voice</a>
           <a href="#listening">Listening</a>
           <a href="#display">Captions</a>
-          <a href="#notes" data-ext-only>Live notes</a>
+          <a href="#notes">Live notes</a>
           <a href="#privacy">Privacy</a>
           <a href="#advanced">Advanced</a>
         </nav>
@@ -296,13 +296,14 @@
           </div>
         </section>
 
-        <section id="notes" class="card section" data-ext-only>
+        <section id="notes" class="card section">
           <div class="section-head">
             <h2>Live notes</h2>
-            <p>Write the call into a shared Google Doc as it happens. Everyone you share it with can edit it live in Google Docs, and an AI notes block at the top (summary, decisions, action items, open questions) keeps itself up to date.</p>
+            <p data-ext-only>Write the call into a shared Google Doc as it happens. Everyone you share it with can edit it live in Google Docs, and an AI notes block at the top (summary, decisions, action items, open questions) keeps itself up to date.</p>
+            <p data-app-only>Once Google is connected (main window ▸ Connect), each call is written into a new Google Doc in your Drive as it happens, with an AI notes block at the top that keeps itself up to date. These settings apply to those docs.</p>
           </div>
 
-          <div class="google-row">
+          <div class="google-row" data-ext-only>
             <div>
               <strong id="googleState">Google account not connected</strong>
               <p class="hint" id="googleHint">Add a Google OAuth client ID below, then connect.</p>
@@ -313,7 +314,7 @@
             </div>
           </div>
 
-          <details id="googleSetup" class="setup-steps">
+          <details id="googleSetup" class="setup-steps" data-ext-only>
             <summary>One-time Google setup (about 5 minutes, once per team)</summary>
             <ol>
               <li>Open the <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">Google Cloud console</a> and create a project (any name).</li>
@@ -326,7 +327,7 @@
             </ol>
           </details>
 
-          <div class="field">
+          <div class="field" data-ext-only>
             <label class="field-label" for="googleClientId">Google OAuth client ID</label>
             <input type="text" id="googleClientId" data-setting="googleClientId" placeholder="1234567890-abc123.apps.googleusercontent.com" spellcheck="false" autocomplete="off" />
           </div>
@@ -335,11 +336,12 @@
             <div>
               <label class="field-label" for="myName">Your name in the notes</label>
               <input type="text" id="myName" data-setting="myName" placeholder="e.g. Sam" maxlength="40" />
-              <p class="hint">Labels your own lines, and your side when you add to a colleague's doc.</p>
+              <p class="hint" data-ext-only>Labels your own lines, and your side when you add to a colleague's doc.</p>
+              <p class="hint" data-app-only>Labels what you say (from your microphone), instead of “You”.</p>
             </div>
           </div>
 
-          <label class="switch-row">
+          <label class="switch-row" data-ext-only>
             <span><strong>Start a live doc every time I press Start</strong><small>Otherwise start one from the popup when you need it.</small></span>
             <input type="checkbox" class="switch" data-setting="liveNotesAuto" />
           </label>
@@ -351,11 +353,11 @@
             <span><strong>Include the original wording</strong><small>Adds what was really said under each polite line, in the doc and the .odt export. Off keeps the doc safe to share with the client.</small></span>
             <input type="checkbox" class="switch" data-setting="liveNotesOriginals" />
           </label>
-          <label class="switch-row">
+          <label class="switch-row" data-ext-only>
             <span><strong>Add my own voice</strong><small>Transcribes your microphone too, so the notes have both sides. Your words are written as said, never rewritten or played back.</small></span>
             <input type="checkbox" class="switch" data-setting="liveNotesMic" />
           </label>
-          <div class="inline">
+          <div class="inline" data-ext-only>
             <button class="btn btn-secondary btn-small" id="allowMic" type="button">Allow microphone</button>
             <span class="hint" id="micState"></span>
           </div>
@@ -369,6 +371,7 @@
             <li>Call audio is streamed to Deepgram for transcription while Smile &amp; Wave is running, and each transcribed line is sent to Claude to be rewritten. Nothing goes anywhere else.</li>
             <li data-ext-only>Nothing is recorded to disk. The transcript below lives in Chrome's session memory and is wiped when the browser closes.</li>
             <li data-app-only>Nothing is recorded to disk unless you export it. The transcript lives in the app's memory and is gone when you quit. API keys are encrypted with your system keychain (on Linux, when a keyring is available).</li>
+            <li data-app-only>With Google connected, each call is written to a new Google Doc in your Google Drive; it is shared only if you share it. Smile &amp; Wave can only open the docs it created. Its Google sign-in is encrypted in the app's settings file, and Disconnect revokes it.</li>
             <li data-ext-only>With live notes on, the transcript and AI notes are written to a Google Doc in your Google Drive, shared only with the people you choose. Smile &amp; Wave's Google access token stays in memory and is never stored.</li>
             <li>Laws on transcribing calls vary. Some places need everyone on the call to agree. Check what applies to you.</li>
           </ul>

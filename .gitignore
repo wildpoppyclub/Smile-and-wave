@@ -3,3 +3,6 @@
 /screenshots-tmp/
 dist-app/
 node_modules/
+
+# Written by CI from repository secrets (see README ▸ Google sign-in)
+app/google-client.json

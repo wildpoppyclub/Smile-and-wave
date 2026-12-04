@@ -380,8 +380,12 @@ async function installCable() {
   cableUi = { stage: 'checking', message: '', pack: 0 };
   openStep = 'stepCable';
   render();
+  const updating = Boolean(cableLabel); // the old cable stays in use until the PC restarts
   const r = await sawApp.cable.install();
-  if (r?.ok) {
+  if (r?.ok && updating) {
+    cableUi = { stage: 'restart', message: '', pack: r.pack };
+    render();
+  } else if (r?.ok) {
     cableUi = { stage: 'waiting', message: '', pack: r.pack };
     render();
     const found = await waitForCable(cableInfo?.waitMs);

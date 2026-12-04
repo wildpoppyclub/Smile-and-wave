@@ -1,13 +1,14 @@
-# Builds the Windows installer (Smile-and-Wave-Setup-<version>.exe) on every push that
-# touches the app, and attaches it to the run: Actions ▸ the run ▸ Artifacts.
-# It is the same cross-build as `npm run app:dist -- --win` on a Linux machine.
+# Builds the desktop app for Windows (.exe), macOS (.dmg) and Linux (.AppImage) on every
+# push that touches the app, and attaches each to the run: Actions ▸ the run ▸ Artifacts.
 #
 # On the default branch, a version that has no release yet (the "version" in
-# package.json) is also published as a GitHub release, v<version>, with the
-# installer and latest.yml. Installed copies of Smile & Wave check those
-# releases and update themselves; keys and settings stay. Bump the version to
-# ship an update.
-name: Windows installer
+# package.json) is published as a GitHub release, v<version>, with all three builds,
+# latest.yml (which installed Windows copies update from), and fixed-name copies
+# (Smile-and-Wave-Setup.exe, Smile-and-Wave-mac.dmg, Smile-and-Wave-linux.AppImage)
+# so /releases/latest/download/<fixed name> always points at the newest build.
+# Bump the version to ship an update. If the release already exists, only the files
+# it is missing are added; files already in it are never replaced.
+name: Desktop builds
 
 on:
   push:
@@ -21,7 +22,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: windows-installer-${{ github.ref }}
+  group: desktop-builds-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -29,8 +30,32 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The Windows installer is cross-built on Linux (no Wine needed, see scripts/dist-app.mjs).
+          - name: Windows
+            os: ubuntu-latest
+            flag: --win
+            artifact: Smile-and-Wave-Setup
+            files: |
+              dist-app/Smile-and-Wave-Setup-*.exe
+              dist-app/Smile-and-Wave-Setup-*.exe.blockmap
+              dist-app/latest.yml
+          - name: macOS
+            os: macos-latest
+            flag: --mac
+            artifact: Smile-and-Wave-macOS
+            files: dist-app/*.dmg
+          - name: Linux
+            os: ubuntu-latest
+            flag: --linux
+            artifact: Smile-and-Wave-Linux
+            files: dist-app/*.AppImage
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -56,38 +81,69 @@ jobs:
 
       # Builds without publishing (scripts/dist-app.mjs); the release is made below,
       # only on the default branch.
-      - run: npm run app:dist -- --win
+      - run: npm run app:dist -- ${{ matrix.flag }}
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Smile-and-Wave-Setup
-          path: dist-app/Smile-and-Wave-Setup-*.exe
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.files }}
           if-no-files-found: error
           retention-days: 30
-          compression-level: 0 # the installer is already compressed
+          compression-level: 0 # the builds are already compressed
 
-      - name: Publish the release that installed copies update from
-        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+  release:
+    name: Publish the release
+    needs: build
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-app
+          merge-multiple: true
+      - name: Create or complete the release that installed copies update from
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           version=$(node -p 'require("./package.json").version')
           tag="v$version"
+          cd dist-app
+          exe="Smile-and-Wave-Setup-$version.exe"
+          dmg="Smile-and-Wave-$version-mac-universal.dmg"
+          appimage="Smile-and-Wave-$version-linux-x86_64.AppImage"
+          for required in "$exe" latest.yml "$dmg" "$appimage"; do
+            [ -f "$required" ] || { echo "::error::$required is missing"; ls -l; exit 1; }
+          done
+          cp "$exe" Smile-and-Wave-Setup.exe
+          cp "$dmg" Smile-and-Wave-mac.dmg
+          cp "$appimage" Smile-and-Wave-linux.AppImage
+          files=("$exe" latest.yml "$dmg" "$appimage" Smile-and-Wave-Setup.exe Smile-and-Wave-mac.dmg Smile-and-Wave-linux.AppImage)
+          [ -f "$exe.blockmap" ] && files+=("$exe.blockmap")
+
           if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --silent 2>/dev/null; then
-            echo "::notice::Release $tag already exists, so nothing was published. Bump the version in package.json to ship an update."
+            have=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+            missing=()
+            for f in "${files[@]}"; do
+              grep -qxF "$f" <<<"$have" || missing+=("$f")
+            done
+            if [ ${#missing[@]} -eq 0 ]; then
+              echo "::notice::Release $tag already has every file. Bump the version in package.json to ship an update."
+              exit 0
+            fi
+            gh release upload "$tag" "${missing[@]}" --repo "$GITHUB_REPOSITORY"
+            echo "::notice::Added to $tag: ${missing[*]}"
             exit 0
           fi
-          for required in dist-app/Smile-and-Wave-Setup-"$version".exe dist-app/latest.yml; do
-            [ -f "$required" ] || { echo "::error::$required is missing"; exit 1; }
-          done
-          files=()
-          for f in dist-app/Smile-and-Wave-Setup-"$version".exe dist-app/Smile-and-Wave-Setup-"$version".exe.blockmap dist-app/latest.yml; do
-            if [ -f "$f" ]; then files+=("$f"); fi
-          done
+
           gh release create "$tag" "${files[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Smile & Wave $version" \
-            --notes "Windows: download **Smile-and-Wave-Setup-$version.exe** below and run it. If you already have Smile & Wave 1.4.0 or later, it updates itself: a *Restart to update* bar appears in the main window. Your keys and settings stay."
+            --notes "**Windows:** download **Smile-and-Wave-Setup-$version.exe** and run it. If you already have Smile & Wave 1.4.0 or later, it updates itself: a *Restart to update* bar appears in the main window.
+          **Mac:** download **Smile-and-Wave-$version-mac-universal.dmg** (Intel and Apple Silicon) and drag the app to Applications.
+          **Linux:** download **Smile-and-Wave-$version-linux-x86_64.AppImage**, make it executable and run it.
+
+          Your keys and settings stay when you install over an older version. Free for personal, noncommercial use under the PolyForm Noncommercial License 1.0.0."
           echo "::notice::Published $tag"

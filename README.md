@@ -241,7 +241,7 @@ What people say is marked *stated*. What Claude adds to make the sketch hang tog
 
 **Each call is a discussion with a boundary; the map grows across calls.** The boundary says what the call was really about: a one-line scope, the elements inside it, what was only touched on or parked (and why), which enterprises it covered, how deep it went (capability level 1, 2 or 3), whether it was about today or the future, and the questions worth asking next. The map itself is shared by every call, so ten discovery calls add up to one picture of the enterprise, with each call's boundary drawn inside it. The map is never complete; each boundary says what that discussion covered.
 
-**The map window.** Popup ▸ **Enterprise map** (or Settings ▸ Enterprise map ▸ **Open the map**; in the desktop app, its own window). It follows the live call and updates as Claude works, and you can pick any earlier discussion or switch between *Inside the boundary* and *Whole map*. Its tabs:
+**The map window.** Popup ▸ **Enterprise map** (or Settings ▸ Enterprise map ▸ **Open the map**). In the desktop app it has its own window: **Open map** in the main window, or the tray menu. It follows the live call and updates as Claude works, and you can pick any earlier discussion or switch between *Inside the boundary* and *Whole map*. Its tabs:
 
 - **Value streams**: one band per stream, stages as chevrons in order, with their entry and exit, the value each stage adds, and the capabilities and people involved.
 - **Capabilities**: each enterprise's capabilities in strategic, core and supporting bands, level 2 inside level 1, level 3 inside level 2, coloured by concern.
@@ -255,11 +255,11 @@ Select anything to see its details and which calls mentioned it.
 
 **In the call's Google Doc.** With live notes on, the doc gets an *Enterprise map* section under the AI notes: the scope, the value streams, capabilities and units inside the boundary, and the questions to ask next. It is kept up to date during the call, and the last update is written before the doc is finished.
 
-**Turn it on or off** in Settings ▸ Enterprise map ▸ *Sketch the enterprise map while listening* (on by default; it needs a Claude key). It applies straight away, even in the middle of a call.
+**Turn it on or off** in Settings ▸ Enterprise map ▸ *Sketch the enterprise map while listening*, or in the desktop app with the *Map the business as people talk* switch in the main window (on by default; it needs a Claude key). It applies straight away, even in the middle of a call.
 
 **Cost.** While people talk, the map sends Claude one request about every 15 to 40 seconds, with the new lines and the parts of the map they may touch. It uses Claude Sonnet 5.5 by default, roughly $1 to $3 for an hour of talk; **Claude Haiku 5.5** is far cheaper and good enough for a rough sketch, and **Claude Opus 5.5** is the most thorough and the most expensive (Settings ▸ Enterprise map ▸ *Model for the map*). It doesn't change which model rewrites the call.
 
-**Privacy.** The map stays on your computer: in Chrome's extension storage, or the desktop app's own store. Only the call's lines (what was really said, both sides when your microphone is on) go to Claude, the same way as for the AI notes. Nothing goes anywhere else unless you export it or put it in a Google Doc.
+**Privacy.** The map stays on your computer: in Chrome's extension storage, or the desktop app's own store. Each update sends Claude the call's new lines (what was really said, both sides when your microphone is on) and the map so far, so it can build on what is already there. Nothing goes anywhere else unless you export it or put it in a Google Doc.
 
 ## Settings worth knowing
 
@@ -279,7 +279,7 @@ Select anything to see its details and which calls mentioned it.
 - While it is running, the call's audio (the tab, or in the desktop app the input you chose, plus your microphone when *Your microphone* is on) is streamed to **Deepgram** for transcription, and each transcribed line, with a few previous lines as context, is sent to **Anthropic (Claude)** to be rewritten. With a cloud voice, the polite text is sent to Deepgram or ElevenLabs to be spoken. Nothing is sent anywhere else, and nothing runs when you have not pressed Start.
 - API keys are stored in Chrome's local extension storage on your computer, readable only by the extension's own pages (not by websites or the in-page overlay). Messages from the in-page overlay are limited to overlay controls, so a web page can never ask the extension for a key, a Google token or a transcript. The desktop app keeps keys in its own settings file, encrypted with your system keychain (on Linux, when a keyring is available).
 - **Live notes** write the transcript and AI notes to a Google Doc in your Drive, shared only with the people you add. In the Chrome extension, the Google access token is held in memory only (never on disk, no refresh token) and expires within an hour; Smile & Wave renews it silently while you are signed in to Google in Chrome. **Disconnect** in Settings revokes it. The desktop app keeps its Google sign-in (a refresh token, so you sign in once) encrypted in its settings file, where its pages can't read it, and can only open the docs it created. **Disconnect** in its Connect section revokes it.
-- The **enterprise map** is kept on your computer (Chrome's extension storage, or the desktop app's own store) until you delete it. Building it sends the call's lines to Claude, nothing else.
+- The **enterprise map** is kept on your computer (Chrome's extension storage, or the desktop app's own store) until you delete it. Building it sends Claude the call's lines and the map so far, nothing else.
 - Nothing is written to disk. The transcript lives in Chrome's session memory and is wiped when the browser closes (in the desktop app, in memory until you quit); you can turn it off or clear it in Settings. Files are only written when you export them.
 - **Transcribing a call may need the consent of everyone on it, depending on where you and they are.** Check what applies to you and your company's policies before using it.
 

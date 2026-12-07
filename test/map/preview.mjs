@@ -3,7 +3,7 @@
 //   node test/map/preview.mjs [outDir]
 //
 // Serves extension/ over a local http server, opens map/map.html in Playwright
-// Chromium with a chrome.storage stand-in seeded from map/sample-map.json and a
+// Chromium with a chrome.storage stand-in seeded from test/map/sample-map.json and a
 // live state, screenshots every tab in light and dark (1280x860 and 760 wide),
 // then changes the stored map and checks the page follows while selection,
 // scroll and organization map positions hold. Fails on any console error.
@@ -78,7 +78,7 @@ function installChromeStub(seed) {
 
 async function main() {
   await mkdir(OUT, { recursive: true });
-  const sample = JSON.parse(await readFile(path.join(EXT, 'map', 'sample-map.json'), 'utf8'));
+  const sample = JSON.parse(await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), 'sample-map.json'), 'utf8'));
   const LIVE_ID = [...sample.discussions].sort((a, b) => b.startedAt - a.startedAt)[0].id;
   const live = (now) => ({
     discussionId: LIVE_ID, state: 'updated', message: '', at: now - 20000,

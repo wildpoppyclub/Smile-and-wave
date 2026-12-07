@@ -8,7 +8,7 @@ import {
 } from '../../extension/map/map-layout.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const sample = JSON.parse(readFileSync(path.join(ROOT, 'extension', 'map', 'sample-map.json'), 'utf8'));
+const sample = JSON.parse(readFileSync(path.join(ROOT, 'test', 'map', 'sample-map.json'), 'utf8'));
 
 const EXT = ['customer', 'partner', 'supplier', 'regulator', 'other_external'];
 

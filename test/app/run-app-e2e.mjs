@@ -463,6 +463,35 @@ async function main() {
     }
     log('Enterprise map: sketched from both sides\' own words while the call runs (value streams, capabilities, organization, the call\'s boundary), written under the AI notes, and kept with every call');
 
+    await main.locator('#mapOpen').click();
+    const mapWin = await windowByPath(app, '/extension/map/map.html');
+    await mapWin.locator('#view', { hasText: 'Bill Customer' }).waitFor({ timeout: 15000 });
+    assert.match(await mapWin.locator('#stats').textContent(), /1 value stream/);
+    assert.match(await mapWin.locator('#side').textContent(), /Fixing a disputed invoice/);
+    assert.equal(await mapWin.evaluate(() => document.documentElement.classList.contains('saw-app')), true);
+    for (const tab of ['capabilities', 'organization', 'crossmaps', 'boundary']) {
+      await mapWin.locator(`#tab-${tab}`).click();
+      await mapWin.locator(`#view.view-${tab}`).waitFor({ timeout: 5000 });
+    }
+    await mapWin.locator('#view', { hasText: 'Legal counsel' }).waitFor({ timeout: 5000 }); // outside the boundary, with its reason
+    await mapWin.locator('#tab-streams').click();
+    if (SHOTS) {
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('/extension/map/map.html')).setBounds({ x: 0, y: 0, width: 1280, height: 860 }));
+      await new Promise((r) => setTimeout(r, 600));
+      await windowShot(app, await mapWin.title(), path.join(SHOTS, 'app-map.png'));
+    }
+    await mapWin.locator('#exportMd').click();
+    const md = await waitFor(() => {
+      const f = execFileSync('ls', ['-t', saved], { encoding: 'utf8' }).split('\n').find((n) => n.endsWith('.md'));
+      return f && readFileSync(path.join(saved, f), 'utf8');
+    }, { what: 'a Markdown export of the map' });
+    assert.match(md, /Bill Customer/);
+    await main.locator('#mapOpenAll').click(); // a second click brings the same window back
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(app.windows().filter((w) => w.url().endsWith('/extension/map/map.html')).length, 1, 'one map window');
+    await mapWin.close();
+    log('Open map: its own window with the call\'s value streams, capabilities, organization, cross-maps and boundary; Markdown export saved through the app');
+
     await main.locator('#exportTxt').click();
     const txt2 = await waitFor(() => {
       const f = execFileSync('ls', ['-t', saved], { encoding: 'utf8' }).split('\n').find((n) => n.endsWith('.txt'));

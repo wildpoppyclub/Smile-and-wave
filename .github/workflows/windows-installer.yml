@@ -1,13 +1,17 @@
 # Builds the desktop app for Windows (.exe), macOS (.dmg) and Linux (.AppImage) on every
-# push that touches the app, and attaches each to the run: Actions ▸ the run ▸ Artifacts.
+# push that touches the app, and attaches each to the run for a day (Actions ▸ the run ▸
+# Artifacts), only so the release job below can collect them: the repository is public,
+# and anyone signed in to GitHub can download a public repository's artifacts.
 #
 # On the default branch, a version that has no release yet (the "version" in
-# package.json) is published as a GitHub release, v<version>, with all three builds,
-# latest.yml (which installed Windows copies update from), and fixed-name copies
-# (Smile-and-Wave-Setup.exe, Smile-and-Wave-mac.dmg, Smile-and-Wave-linux.AppImage)
-# so /releases/latest/download/<fixed name> always points at the newest build.
-# Bump the version to ship an update. If the release already exists, only the files
-# it is missing are added; files already in it are never replaced.
+# package.json) becomes a DRAFT release, v<version>, with all three builds, latest.yml
+# (which installed Windows copies update from), and fixed-name copies
+# (Smile-and-Wave-Setup.exe, Smile-and-Wave-mac.dmg, Smile-and-Wave-linux.AppImage).
+# Only people who can push to the repository see a draft and download its files.
+# Publishing it on GitHub (Releases ▸ the draft ▸ Edit ▸ Publish release) lets everyone
+# download it, and installed copies update to it. Bump the version to make a new one.
+# If the release (draft or not) already exists, only the files it is missing are
+# added; files already in it are never replaced.
 name: Desktop builds
 
 on:
@@ -26,7 +30,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: write # to publish releases; nothing else is written
+  contents: write # to make the draft releases; nothing else is written
 
 jobs:
   build:
@@ -88,7 +92,7 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.files }}
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 1 # anyone signed in to GitHub can download a public repository's artifacts
           compression-level: 0 # the builds are already compressed
 
   release:
@@ -102,7 +106,7 @@ jobs:
         with:
           path: dist-app
           merge-multiple: true
-      - name: Create or complete the release that installed copies update from
+      - name: Create or complete the draft release (only people who can push see it)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -122,8 +126,9 @@ jobs:
           files=("$exe" latest.yml "$dmg" "$appimage" Smile-and-Wave-Setup.exe Smile-and-Wave-mac.dmg Smile-and-Wave-linux.AppImage)
           [ -f "$exe.blockmap" ] && files+=("$exe.blockmap")
 
-          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --silent 2>/dev/null; then
-            have=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          # gh finds a draft by its tag name too (the releases/tags API doesn't), so a later
+          # push of the same version completes this draft instead of making another.
+          if have=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null); then
             missing=()
             for f in "${files[@]}"; do
               grep -qxF "$f" <<<"$have" || missing+=("$f")
@@ -138,6 +143,7 @@ jobs:
           fi
 
           gh release create "$tag" "${files[@]}" \
+            --draft \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Smile & Wave $version" \
@@ -146,4 +152,4 @@ jobs:
           **Linux:** download **Smile-and-Wave-$version-linux-x86_64.AppImage**, make it executable and run it.
 
           Your keys and settings stay when you install over an older version. Free for personal, noncommercial use under the PolyForm Noncommercial License 1.0.0."
-          echo "::notice::Published $tag"
+          echo "::notice::Made the draft release $tag. Only people who can push to the repository see it; publish it on GitHub to let everyone download it."

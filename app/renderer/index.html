@@ -122,6 +122,11 @@
           <span id="docText" class="doc-text"></span>
           <button id="docOpen" class="btn btn-secondary btn-small" type="button" hidden>Open doc</button>
         </div>
+        <div id="mapBox" class="doc-line" role="status" hidden>
+          <span id="mapDot" class="dot"></span>
+          <span id="mapText" class="doc-text"></span>
+          <button id="mapOpen" class="btn btn-secondary btn-small" type="button">Open map</button>
+        </div>
       </section>
 
       <div id="updateBanner" class="banner update" role="status" hidden>
@@ -184,6 +189,19 @@
             <button class="btn btn-primary btn-small" type="submit">Save and connect</button>
           </form>
           <p id="googleClientError" class="step-error" role="alert" hidden></p>
+        </div>
+      </section>
+
+      <section class="group" aria-labelledby="mapTitle">
+        <div class="group-head">
+          <h2 id="mapTitle">Enterprise map</h2>
+          <button id="mapOpenAll" class="link" type="button">Open map</button>
+        </div>
+        <div class="rows card">
+          <label class="row conn" id="mapRow">
+            <span class="conn-text"><strong>Map the business as people talk</strong><small id="mapSummary"></small></span>
+            <input type="checkbox" id="mapOn" class="switch" />
+          </label>
         </div>
       </section>
 

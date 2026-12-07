@@ -5,8 +5,11 @@
 
 import { speakWithChrome, stopChromeSpeech } from '/extension/lib/chrome-tts.js';
 import { MODELS, TTS_PROVIDERS, VOICE_CHARACTERS } from '/extension/lib/constants.js';
+import { MAP_KEY, MAP_LIVE_KEY, mapStats, normalizeMap, statsLine } from '/extension/lib/enterprise-map.js';
+import { EnterpriseMapper } from '/extension/lib/enterprise-mapper.js';
 import { docUrl, GoogleDocsClient } from '/extension/lib/gdocs.js';
 import { LiveDoc } from '/extension/lib/live-doc.js';
+import { MapSession } from '/extension/lib/map-session.js';
 import { MicScribe } from '/extension/lib/mic-scribe.js';
 import { NotesComposer } from '/extension/lib/notes-composer.js';
 import { buildOdt, odtFilename } from '/extension/lib/odt.js';
@@ -62,6 +65,10 @@ let mic = null; // writes down your own microphone during a call (MicScribe)
 let micSeq = 0;
 let liveDoc = null; // the call's Google Doc (LiveDoc)
 let docState = null; // { documentId, state, title, url, lines, message } for the doc line
+let mapSession = null; // the call's enterprise map (MapSession)
+let mapState = null; // { state, message, stats } for the map line
+let mapShown = null; // the MapSession the map line follows (the last call's while it finishes)
+let mapSummary = ''; // what the whole stored map holds, for the Enterprise map row
 let google = { configured: false, connected: false, email: '', signingIn: false };
 let connecting = false; // the Connect button is working through its steps
 let showGoogleSetup = false;
@@ -684,6 +691,7 @@ function addMine({ at, text }) {
   }
   session.lastMine = text;
   liveDoc?.addLine(docLine(entry));
+  mapSession?.addLine(mapLine(entry));
   render();
 }
 
@@ -737,6 +745,7 @@ async function startDoc() {
     docState = { documentId, state: 'ready', title, url, lines: 0, message: '' };
     liveDoc = new LiveDoc({ client, documentId, url, title, role: 'owner', composer, keepNotes, emit: onDocEvent });
     liveDoc.start(transcript.map(docLine)); // everything said so far
+    if (mapSession) liveDoc.setAppendix(mapSession.docText());
   } catch (e) {
     docState = { documentId: '', state: 'error', title, url: '', lines: 0, message: `Could not start the Google Doc: ${e.message}` };
   } finally {
@@ -754,12 +763,18 @@ function onDocEvent(ev) {
   render();
 }
 
-async function stopDoc() {
+/** @param {Promise<string>} mapDone the call's final map text, written under the AI notes before the doc closes */
+async function stopDoc(mapDone = Promise.resolve('')) {
   const d = liveDoc;
   liveDoc = null;
-  if (!d) return;
+  if (!d) {
+    await mapDone.catch(() => '');
+    return;
+  }
   docState = { ...docState, state: 'finishing' };
   render();
+  const text = await mapDone.catch(() => '');
+  if (text) d.setAppendix(text);
   await d.finish().catch(() => {}); // the last lines and a last notes pass
 }
 
@@ -779,6 +794,115 @@ function renderDoc() {
   $('docText').title = $('docText').textContent;
   $('docDot').className = `dot ${['error', 'notes-error', 'notes-removed'].includes(d.state) ? 'warn' : ['ready', 'synced'].includes(d.state) && pipeline ? 'live' : ''}`;
   $('docOpen').hidden = !d.url;
+}
+
+// ---------------------------------------------------------------------------
+// The enterprise map: value streams, capabilities and the organization map of
+// the business the call is about (MapSession, the same as the Chrome extension)
+
+function mapLine(e) {
+  // The speaker's own words: the softened version can drop facts the map needs.
+  return { at: e.at, speaker: e.speakerLabel, text: e.original || e.polite };
+}
+
+const mapStore = {
+  load: async () => (await chrome.storage.local.get(MAP_KEY))[MAP_KEY] || null,
+  save: (map) => chrome.storage.local.set({ [MAP_KEY]: map }),
+  live: (state) => {
+    chrome.storage.session.set({ [MAP_LIVE_KEY]: state }).catch(() => {});
+  },
+};
+
+function callTitle(startedAt) {
+  const d = new Date(startedAt);
+  return `Call · ${d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}, ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+async function startMap() {
+  if (mapSession || !pipeline || !session || !settings?.enterpriseMap || !settings?.anthropicApiKey) return;
+  const run = session;
+  const m = new MapSession({
+    mapper: new EnterpriseMapper({ apiKey: settings.anthropicApiKey, baseURL: settings.anthropicBaseUrl, model: settings.mapModel }),
+    store: mapStore,
+    discussion: { id: `d-${run.startedAt}`, title: callTitle(run.startedAt), host: run.host || 'desktop app' },
+    emit: (ev) => onMapEvent(m, ev),
+    timing: info.fastMap ? { minLines: 2, minIntervalMs: 1500, maxWaitMs: 3000 } : {},
+  });
+  mapSession = m;
+  mapShown = m;
+  mapState = { state: 'listening', message: '', stats: null };
+  render();
+  try {
+    await m.start();
+    if (mapSession !== m) return;
+    for (const e of transcript) m.addLine(mapLine(e)); // switched on mid-call: what was said so far
+  } catch (e) {
+    if (mapSession === m) mapSession = null;
+    mapState = { state: 'error', message: `Could not start the enterprise map: ${e.message}`, stats: null };
+    render();
+  }
+}
+
+function onMapEvent(m, ev) {
+  if (m !== mapShown) return; // an earlier call finishing after a new one started
+  mapState = { state: ev.state, message: ev.message || '', stats: ev.stats };
+  if (ev.state === 'updated' && m === mapSession) liveDoc?.setAppendix(m.docText());
+  render();
+}
+
+/** Finish the call's map (its last update); resolves to its text for the doc. */
+async function stopMap({ abandon = false } = {}) {
+  const m = mapSession;
+  mapSession = null;
+  if (!m) return '';
+  if (abandon) {
+    m.stop();
+    return '';
+  }
+  if (m === mapShown) mapState = { ...mapState, state: 'finishing' };
+  render();
+  await m.finish().catch(() => {});
+  return m.docText();
+}
+
+async function refreshMapSummary(raw) {
+  const map = normalizeMap(raw === undefined ? await mapStore.load() : raw);
+  const calls = map.discussions.length;
+  mapSummary = calls ? `${statsLine(mapStats(map, null))} · ${calls} call${calls === 1 ? '' : 's'}` : '';
+  renderMapRow();
+}
+
+function renderMapRow() {
+  const on = Boolean(settings?.enterpriseMap);
+  const keyed = Boolean(settings?.anthropicApiKey);
+  $('mapOn').checked = on;
+  $('mapOn').disabled = !keyed;
+  $('mapRow').className = `row conn ${on && keyed ? 'ok' : ''}`;
+  let text;
+  if (!keyed) text = 'Needs your Claude key (Settings)';
+  else if (mapSummary) text = mapSummary;
+  else text = 'Value streams, capabilities and who does what';
+  $('mapSummary').textContent = text;
+  $('mapSummary').title = text;
+}
+
+function renderMap() {
+  renderMapRow();
+  const m = mapState;
+  $('mapBox').hidden = !m;
+  if (!m) return;
+  const stats = m.stats ? statsLine(m.stats) : '';
+  const mapped = stats && stats !== 'Nothing mapped yet' ? stats : '';
+  const text = {
+    listening: mapped ? `Enterprise map: ${mapped}` : 'Enterprise map: listening for the business…',
+    updating: `Enterprise map: updating…${mapped ? ` ${mapped}` : ''}`,
+    updated: `Enterprise map: ${mapped || 'nothing to map yet'}`,
+    finishing: 'Enterprise map: finishing the sketch…',
+    ended: mapped ? `Enterprise map of this call: ${mapped}` : 'Enterprise map: nothing was mapped in this call',
+  }[m.state];
+  $('mapText').textContent = m.state === 'error' ? m.message || 'Enterprise map: something went wrong' : text || 'Enterprise map';
+  $('mapText').title = $('mapText').textContent;
+  $('mapDot').className = `dot ${m.state === 'error' ? 'warn' : pipeline && ['listening', 'updating', 'updated'].includes(m.state) ? 'live' : ''}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -878,6 +1002,7 @@ function onEvent(ev) {
           if (transcript.length > 2000) transcript.splice(0, transcript.length - 2000);
         }
         liveDoc?.addLine(docLine(entry));
+        mapSession?.addLine(mapLine(entry));
         session.lastCaption = { polite: c.polite, speakerLabel: c.speakerLabel };
         publish();
       }
@@ -943,6 +1068,9 @@ async function start() {
     // Both sides of the call: your microphone too (through the cable you only hear them).
     if (fromCable) startMic();
     if (google.connected && prefs.liveNotes) startDoc();
+    mapShown = null;
+    mapState = null;
+    startMap();
   } catch (e) {
     showError(e.message);
   } finally {
@@ -958,7 +1086,7 @@ async function stop(reason = 'user', message = '') {
   if (p) await p.stop().catch(() => {});
   await stopMic(); // its last sentence still reaches the transcript and the doc
   stopChromeSpeech();
-  stopDoc().then(render);
+  stopDoc(stopMap()).then(render);
   if (session) sawApp.relay({ type: 'saw:ended', reason, message });
   session = null;
   publish();
@@ -1034,6 +1162,7 @@ function render() {
   renderConnect();
   renderMic();
   renderDoc();
+  renderMap();
   renderUpdate();
 
   const status = !running ? (busy ? 'starting' : 'idle') : session?.paused ? 'paused' : session?.status || 'listening';
@@ -1180,6 +1309,8 @@ function wire() {
     $('origVolOut').textContent = volumeLabel(e.target.value);
   });
   $('origVol').addEventListener('change', (e) => update({ originalVolume: Number(e.target.value) / 100 }));
+  $('mapOn').addEventListener('change', (e) => update({ enterpriseMap: e.target.checked }));
+  for (const id of ['mapOpen', 'mapOpenAll']) $(id).addEventListener('click', () => sawApp.openMap());
   $('exportTxt').addEventListener('click', exportTxt);
   $('exportOdt').addEventListener('click', exportOdt);
   navigator.mediaDevices.addEventListener('devicechange', () => refreshDevices());
@@ -1188,10 +1319,21 @@ function wire() {
 
   // Settings changed in the settings window (or by this window).
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== 'local' || !changes.settings) return;
+    if (area !== 'local') return;
+    if (changes[MAP_KEY]) refreshMapSummary(changes[MAP_KEY].newValue ?? null);
+    if (!changes.settings) return;
     settings = normalizeSettings(changes.settings.newValue);
     pipeline?.updateSettings(settings);
     if (liveDoc) liveDoc.keepNotes = Boolean(liveDoc.composer) && settings.liveNotesSummary !== false;
+    // The map follows its switch mid-call; a new model applies from the next update.
+    if (settings.enterpriseMap && settings.anthropicApiKey) {
+      if (mapSession) mapSession.mapper.model = settings.mapModel;
+      else startMap();
+    } else if (mapSession) {
+      stopMap({ abandon: true });
+      mapShown = null;
+      mapState = null;
+    }
     render();
   });
 
@@ -1241,6 +1383,7 @@ async function init() {
   const stored = await chrome.storage.local.get(PREFS_KEY);
   prefs = { ...prefs, ...(stored[PREFS_KEY] || {}) };
   settings = await loadSettings();
+  refreshMapSummary().catch(() => {});
   cableInfo = await sawApp.cable.info();
   google = { ...google, ...(await sawApp.google.status()) };
   updateState = await sawApp.updates.state();

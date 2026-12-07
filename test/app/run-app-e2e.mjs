@@ -351,6 +351,7 @@ async function main() {
       SAW_GOOGLE_CLIENT_SECRET: 'mock-secret',
       SAW_FAKE_BROWSER: '1',
       SAW_UPDATE_FAKE: 'ready:9.9.9',
+      SAW_FAST_MAP: '1',
     }));
     const main = await windowByPath(app, '/app/renderer/index.html');
     await main.locator('#connCall .conn-text small', { hasText: /Connected through Fake Audio Input 1|Last step/ }).waitFor({ timeout: 10000 });
@@ -385,6 +386,18 @@ async function main() {
     await waitFor(() => doc.text.includes('Fix the invoice (Friday)'), { timeout: 30000, what: 'AI notes in the doc' });
     await main.locator('#docText', { hasText: /Live notes: \d+ lines/ }).waitFor({ timeout: 10000 });
     await main.locator('#lastMine', { hasText: /incompetent|okay|deck/ }).waitFor({ timeout: 10000 }); // your latest line
+    // The enterprise map: Claude sketches the business from both sides' own words, the main
+    // window says what it holds, and the doc gets it under the AI notes.
+    const mapReq = await waitFor(() => mock.log.map[0], { timeout: 30000, what: 'an enterprise map request' });
+    assert.equal(mapReq.body.model, 'claude-sonnet-5-5', 'the map uses Sonnet 5.5 by default');
+    assert.equal(mapReq.body.stream, true);
+    assert.equal(mapReq.body.output_config.format.type, 'json_schema');
+    assert.equal(mapReq.headers.authorization, `Bearer ${KEYS.anthropic}`);
+    assert.match(mapReq.body.messages[0].content, /<new_lines>\n[\s\S]*(incompetent|worst work)[\s\S]*<\/new_lines>/, 'the speakers\' own words, not the softened ones');
+    await main.locator('#mapText', { hasText: 'Enterprise map: 1 value stream · 1 capability · 2 units' }).waitFor({ timeout: 15000 });
+    await waitFor(() => doc.text.includes('Enterprise map\nBoundary\nFixing a disputed invoice'), { timeout: 30000, what: 'the enterprise map in the doc' });
+    assert.match(doc.text, /Bill Customer: Work is delivered by Customer → The customer pays a correct invoice/);
+    assert.match(doc.text, /\nAsk next\n• Who signs off a corrected invoice\?/);
     assert.equal(doc.owner, 'sam@example.com');
     if (SHOTS) {
       // The main window for the docs: name the fake devices the way Windows shows them, and
@@ -432,8 +445,23 @@ async function main() {
     await main.locator('#docOpen').click();
     await waitFor(async () => (await app.evaluate(() => globalThis.__sawOpened || [])).includes(`https://docs.google.com/document/d/${doc.documentId}/edit`), { what: 'the doc to open in the browser' });
     await main.locator('#stopBtn').click();
-    await main.locator('#docText', { hasText: 'Saved in Google Docs' }).waitFor({ timeout: 20000 });
+    await main.locator('#docText', { hasText: 'Saved in Google Docs' }).waitFor({ timeout: 40000 });
     log('Open doc opens it in the browser; Stop writes the last lines and the doc stays one click away; the update waits for the call to end');
+    await main.locator('#mapText', { hasText: 'Enterprise map of this call: 1 value stream' }).waitFor({ timeout: 20000 });
+    {
+      const stored = await main.evaluate(async () => (await chrome.storage.local.get('enterpriseMap')).enterpriseMap);
+      const call = stored.discussions.at(-1);
+      assert.match(call.title, /^Call · /);
+      assert.ok(call.endedAt >= call.startedAt && call.endedAt > 0, 'the call is marked ended');
+      assert.ok(call.lines >= 2 && call.updates >= 1);
+      assert.match(call.boundary.scope, /^Fixing a disputed invoice/);
+      assert.deepEqual(call.boundary.outside.map((o) => o.id), ['org-legal']);
+      assert.ok(stored.valueStreams.some((v) => v.id === 'vs-bill-customer' && v.stages.length === 3));
+      // The first call of this test may or may not have run long enough to be mapped too.
+      assert.match(await main.locator('#mapSummary').textContent(), /^1 value stream · 2 capabilities · 3 units · [12] calls?$/);
+      assert.equal(await main.locator('#mapOn').isChecked(), true);
+    }
+    log('Enterprise map: sketched from both sides\' own words while the call runs (value streams, capabilities, organization, the call\'s boundary), written under the AI notes, and kept with every call');
 
     await main.locator('#exportTxt').click();
     const txt2 = await waitFor(() => {

@@ -36,6 +36,7 @@ protocol.registerSchemesAsPrivileged([
 let controlWin = null;
 let captionsWin = null;
 let settingsWin = null;
+let mapWin = null;
 let tray = null;
 let quitting = false;
 let sessionState = null; // what the control window reports: running, paused, mood...
@@ -396,6 +397,44 @@ function openSettings(hash = '') {
   });
 }
 
+// The enterprise map (extension/map/map.html), its own window. It reads the
+// map from storage and follows the live call while one runs.
+function openMap() {
+  if (mapWin && !mapWin.isDestroyed()) {
+    if (mapWin.isMinimized()) mapWin.restore();
+    mapWin.show();
+    mapWin.focus();
+    return;
+  }
+  const saved = localStore.mapWindow;
+  const fits = saved && screen.getAllDisplays().some((d) => {
+    const a = d.workArea;
+    return saved.x >= a.x - 40 && saved.y >= a.y - 40 && saved.x < a.x + a.width - 120 && saved.y < a.y + a.height - 80;
+  });
+  mapWin = new BrowserWindow({
+    width: fits ? saved.width : 1280,
+    height: fits ? saved.height : 860,
+    ...(fits ? { x: saved.x, y: saved.y } : {}),
+    minWidth: 720,
+    minHeight: 520,
+    title: 'Smile & Wave enterprise map',
+    ...windowIcon,
+    backgroundColor: palette().bg,
+    ...titleBar(40),
+    webPreferences: secureWebPreferences(),
+  });
+  lockDown(mapWin);
+  mapWin.loadURL(`${ORIGIN}/extension/map/map.html`);
+  mapWin.on('close', () => {
+    if (mapWin.isMaximized() || mapWin.isMinimized() || mapWin.isFullScreen()) return;
+    const b = mapWin.getBounds();
+    storageSet('local', { mapWindow: { x: b.x, y: b.y, width: b.width, height: b.height } });
+  });
+  mapWin.on('closed', () => {
+    mapWin = null;
+  });
+}
+
 function showControl() {
   if (!controlWin || controlWin.isDestroyed()) createControlWindow();
   controlWin.show();
@@ -416,6 +455,7 @@ function updateTray() {
       ...(running ? [{ label: sessionState.paused ? 'Resume' : 'Pause', click: () => sendCommand(sessionState.paused ? 'resume' : 'pause') }] : []),
       { type: 'separator' },
       { label: 'Show Smile & Wave', click: showControl },
+      { label: 'Enterprise map', click: openMap },
       { label: 'Settings…', click: () => openSettings() },
       { type: 'separator' },
       { label: 'Quit', role: 'quit' },
@@ -479,6 +519,9 @@ async function handleRuntime(msg) {
       return { ok: true, connected: false, configured: false, email: '', redirectUrl: '' };
     case 'open-options':
       openSettings();
+      return { ok: true };
+    case 'open-map':
+      openMap();
       return { ok: true };
     default:
       return { ok: false, error: 'Not available in the desktop app.' };
@@ -701,6 +744,10 @@ function registerIpc() {
     return { ok: true };
   });
   ipcMain.handle('app:open-settings', (_e, hash) => openSettings(hash || ''));
+  ipcMain.handle('app:open-map', () => {
+    openMap();
+    return { ok: true };
+  });
   ipcMain.handle('app:relay', (_e, msg) => {
     if (captionsWin && !captionsWin.isDestroyed()) captionsWin.webContents.send('runtime:message', msg);
     if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send('runtime:message', { ...msg, target: 'ui' });
@@ -723,7 +770,8 @@ function registerIpc() {
     let target;
     if (process.env.SAW_SAVE_DIR) target = path.join(process.env.SAW_SAVE_DIR, path.basename(filename));
     else {
-      const r = await dialog.showSaveDialog(controlWin, { defaultPath: path.join(app.getPath('documents'), path.basename(filename)) });
+      const parent = BrowserWindow.fromWebContents(_e.sender) || controlWin;
+      const r = await dialog.showSaveDialog(parent, { defaultPath: path.join(app.getPath('documents'), path.basename(filename)) });
       if (r.canceled || !r.filePath) return { ok: false, canceled: true };
       target = r.filePath;
     }
@@ -765,8 +813,9 @@ function registerIpc() {
     platform: process.platform,
     shortcut: SHORTCUT,
     encrypted: canEncrypt(),
-    // Tests: treat this fake input as the virtual cable.
+    // Tests: treat this fake input as the virtual cable; update the enterprise map every couple of lines.
     testCable: process.env.SAW_TEST_CABLE_LABEL || '',
+    fastMap: process.env.SAW_FAST_MAP === '1',
   }));
 
   // Google

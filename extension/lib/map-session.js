@@ -3,7 +3,7 @@
 // reply into the stored map and reports what it is doing. Used by the desktop
 // app and by the extension's offscreen document; storage is up to the caller.
 
-import { applyUpdate, docText, endDiscussion, mapStats, normalizeMap, startDiscussion } from './enterprise-map.js';
+import { applyUpdate, docText, endDiscussion, mapStats, normalizeMap, removeDiscussion, startDiscussion } from './enterprise-map.js';
 import { buildMapUserMessage } from './enterprise-mapper.js';
 
 export const MAP_TIMING = {
@@ -156,9 +156,13 @@ export class MapSession {
       if (this.running) await this.running;
       if (this.fresh.length && !this.fatal) await this.run({ final: true });
       const current = normalizeMap(await this.store.load());
-      const ended = endDiscussion(current, this.id, this.now());
-      const d = ended.discussions.find((x) => x.id === this.id);
-      if (d) d.lines = this.lineCount;
+      let ended;
+      if (this.emptyIn(current)) ended = removeDiscussion(current, this.id); // a call with nothing mapped leaves no trace
+      else {
+        ended = endDiscussion(current, this.id, this.now());
+        const d = ended.discussions.find((x) => x.id === this.id);
+        if (d) d.lines = this.lineCount;
+      }
       this.map = ended;
       await this.store.save(ended);
     } finally {
@@ -175,6 +179,16 @@ export class MapSession {
     this.timer = null;
     this.abort?.abort();
     this.report('ended');
+    (async () => {
+      const current = normalizeMap(await this.store.load());
+      if (this.emptyIn(current)) await this.store.save(removeDiscussion(current, this.id));
+    })().catch(() => {});
+  }
+
+  /** True when the stored map has this call's record and nothing was ever mapped in it. */
+  emptyIn(map) {
+    const d = map.discussions.find((x) => x.id === this.id);
+    return Boolean(d) && d.updates === 0;
   }
 
   report(state, message = '') {

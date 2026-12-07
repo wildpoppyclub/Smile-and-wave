@@ -123,7 +123,7 @@ Frustrated; mentioned involving a lawyer.`;
 }
 
 // A canned enterprise map update (the shape of MAP_SCHEMA in extension/lib/enterprise-mapper.js).
-function mapUpdateFor(body) {
+export function mapUpdateFor(body) {
   const fresh = (body.messages?.[0]?.content || '').match(/<new_lines>\n([\s\S]*?)\n<\/new_lines>/)?.[1] || '';
   const count = fresh.split('\n').filter((l) => /^\[\d\d:\d\d\]/.test(l)).length;
   const none = { concern_level: 'none', concern_note: '' };

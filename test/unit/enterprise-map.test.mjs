@@ -452,6 +452,25 @@ test('the session retries passing errors once and stops on a bad key', async () 
   assert.equal(events.at(-1).state, 'ended');
 });
 
+test('a call with nothing mapped leaves no record', async () => {
+  const mapper = { update: async () => ({ update: null, refusal: true, error: null }) };
+  for (const how of ['finish', 'stop']) {
+    const store = memoryStore(firstCall().map);
+    const session = new MapSession({ mapper, store, discussion: { id: 'd-empty' }, timing: { minLines: 1, minIntervalMs: 10, maxWaitMs: 50 } });
+    await session.start();
+    assert.equal(store.s.map.discussions.length, 2);
+    say(session, 1);
+    await sleep(30);
+    if (how === 'finish') await session.finish();
+    else {
+      session.stop();
+      await sleep(20);
+    }
+    assert.deepEqual(store.s.map.discussions.map((d) => d.id), ['d-1'], how);
+    assert.equal(store.s.map.orgUnits.length, 4, 'other calls untouched');
+  }
+});
+
 test('a call deleted from the map window mid-call comes back with its details', async () => {
   const mapper = { update: async () => ({ update: reply({ org_units: [unit({ id: 'org-b', name: 'B' })] }), refusal: false, error: null }) };
   const store = memoryStore();

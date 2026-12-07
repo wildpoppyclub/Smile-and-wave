@@ -118,6 +118,7 @@ contextBridge.exposeInMainWorld('sawApp', {
   sessionState: (state) => ipcRenderer.invoke('app:session-state', state),
   showCaptions: (show) => ipcRenderer.invoke('app:show-captions', Boolean(show)),
   openSettings: (hash) => ipcRenderer.invoke('app:open-settings', hash),
+  openMap: () => ipcRenderer.invoke('app:open-map'),
   saveFile: (filename, data) => ipcRenderer.invoke('app:save-file', { filename, data }),
   mediaAccess: () => ipcRenderer.invoke('app:media-access'),
   reply: (id, value) => ipcRenderer.invoke('app:reply', id, value),

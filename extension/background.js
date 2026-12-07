@@ -2,12 +2,14 @@
 // popup, the offscreen document (where the audio pipeline runs) and the
 // caption overlay in the call tab.
 
+import { MAP_KEY, MAP_LIVE_KEY, normalizeMap } from './lib/enterprise-map.js';
 import { docIdFromLink, docUrl, GoogleDocsClient, ROLES } from './lib/gdocs.js';
 import { getAccessToken, googleStatus, redirectUrl, signIn, signOut } from './lib/google-auth.js';
 import { loadSettings, missingKeys, normalizeSettings, overlayPrefs, saveSettings, SETTINGS_KEY } from './lib/settings.js';
 import { formatTranscript, transcriptFilename } from './lib/transcript.js';
 
 const OFFSCREEN_PATH = 'offscreen/offscreen.html';
+const MAP_PATH = 'map/map.html';
 const MAX_TRANSCRIPT = 2000;
 
 // ---------------------------------------------------------------------------
@@ -21,6 +23,7 @@ let lastNotes = ''; // latest AI notes text, for the .odt export
 let stateReady = null;
 let persistTimer = null;
 let cachedSettings = null;
+let stopping = null; // the previous call's offscreen document finishing its last updates
 
 function loadState() {
   stateReady ??= chrome.storage.session.get(['session', 'transcript', 'lastMeta', 'lastDoc', 'lastNotes']).then((r) => {
@@ -168,12 +171,15 @@ async function startSession(tabId, streamId, pageHost = '') {
     return { ok: false, code: 'missing-keys', error: 'Add your Deepgram API key in Settings first. It powers the live transcription.' };
   }
   if (session) await stopSession('switch');
+  await stopping; // don't start in an offscreen document that is about to close
   const tab = await chrome.tabs.get(tabId).catch(() => null);
+  const startedAt = Date.now();
+  const host = hostOf(tab?.url) || pageHost;
 
   await ensureOffscreen();
   let resp;
   try {
-    resp = await toOffscreen('start', { streamId, settings: s, tabId });
+    resp = await toOffscreen('start', { streamId, settings: s, tabId, startedAt, host });
   } catch (e) {
     resp = { ok: false, error: e.message };
   }
@@ -184,16 +190,17 @@ async function startSession(tabId, streamId, pageHost = '') {
 
   session = {
     tabId,
-    startedAt: Date.now(),
+    startedAt,
     status: 'listening',
     paused: false,
     mood: 0,
     moodLabel: 'Calm',
-    host: hostOf(tab?.url) || pageHost,
+    host,
     title: tab?.title || '',
     basicMode: !s.anthropicApiKey,
     lastCaption: null,
     doc: null,
+    map: null,
   };
   transcript = [];
   lastNotes = '';
@@ -214,19 +221,29 @@ async function stopSession(reason = 'user', message = '') {
   session = null;
   await persist(true);
   try {
-    await toOffscreen('stop', {}, { retries: 0 });
-  } catch {
-    /* offscreen already gone */
-  }
-  await closeOffscreen();
-  try {
     chrome.tts.stop();
   } catch {
     /* ignore */
   }
+  // Show the call as ended straight away: the offscreen document's last steps
+  // (the enterprise map's and the AI notes' final Claude calls) can take a while.
   if (old) notifyTab(old.tabId, { type: 'saw:ended', reason, message });
   updateBadge();
   broadcast({ type: 'saw:state', session: null, endedReason: reason, message });
+  const done = (async () => {
+    try {
+      await toOffscreen('stop', {}, { retries: 0 });
+    } catch {
+      /* offscreen already gone */
+    }
+    await closeOffscreen();
+  })();
+  stopping = done;
+  try {
+    await done;
+  } finally {
+    if (stopping === done) stopping = null;
+  }
 }
 
 async function onPipelineEvent(event) {
@@ -292,6 +309,12 @@ async function onPipelineEvent(event) {
       broadcast({ type: 'saw:event', event: { ...event, doc: session.doc } });
       break;
     }
+    case 'map':
+      // What the enterprise map has sketched of this call, for the popup.
+      session.map = { state: event.state, message: event.message || '', stats: event.stats || null, discussionId: event.discussionId, at: event.at || Date.now() };
+      persist();
+      broadcast({ type: 'saw:event', event: { kind: 'map', map: session.map } });
+      return; // the call page's overlay has no use for it
     case 'notes':
       lastNotes = event.text || '';
       if (session.doc) session.doc.notesAt = event.at;
@@ -413,6 +436,41 @@ async function shareDoc({ email, role, notify }) {
     }
     throw e;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Enterprise map: the offscreen document's MapSession stores the map through
+// these messages; the map page reads the two keys itself.
+
+async function loadMap() {
+  const r = await chrome.storage.local.get(MAP_KEY);
+  return normalizeMap(r[MAP_KEY]);
+}
+
+async function saveMap(map) {
+  if (!map || typeof map !== 'object' || Array.isArray(map)) throw new Error('Not a map.');
+  await chrome.storage.local.set({ [MAP_KEY]: map });
+}
+
+async function setMapLive(state) {
+  if (!state || typeof state !== 'object') await chrome.storage.session.remove(MAP_LIVE_KEY);
+  else await chrome.storage.session.set({ [MAP_LIVE_KEY]: state });
+}
+
+// One map tab: focus it when it is already open.
+async function openMap() {
+  const base = chrome.runtime.getURL(MAP_PATH);
+  const contexts = await chrome.runtime.getContexts({ contextTypes: ['TAB'] }).catch(() => []);
+  const open = contexts.find((c) => c.tabId >= 0 && typeof c.documentUrl === 'string' && c.documentUrl.startsWith(base));
+  if (open) {
+    const tab = await chrome.tabs.update(open.tabId, { active: true }).catch(() => null);
+    if (tab) {
+      await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+      return { ok: true, tabId: tab.id, reused: true };
+    }
+  }
+  const tab = await chrome.tabs.create({ url: base });
+  return { ok: true, tabId: tab.id, reused: false };
 }
 
 // ---------------------------------------------------------------------------
@@ -571,6 +629,16 @@ async function handle(msg, sender) {
       await chrome.tabs.create({ url: doc.url });
       return { ok: true };
     }
+    case 'map-load':
+      return { ok: true, map: await loadMap() };
+    case 'map-save':
+      await saveMap(msg.map);
+      return { ok: true };
+    case 'map-live':
+      await setMapLive(msg.state);
+      return { ok: true };
+    case 'open-map':
+      return openMap();
     case 'export-data': {
       await loadState();
       const s = await settings();

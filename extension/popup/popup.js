@@ -1,4 +1,5 @@
 import { MODELS, TTS_PROVIDERS } from '../lib/constants.js';
+import { statsLine } from '../lib/enterprise-map.js';
 import { ROLES } from '../lib/gdocs.js';
 import { buildOdt, odtFilename } from '../lib/odt.js';
 import { loadSettings, missingKeys, saveSettings } from '../lib/settings.js';
@@ -105,6 +106,7 @@ function render() {
   }
 
   renderNotes(here);
+  renderMap(here);
 
   if (settings) {
     for (const b of $('tone').querySelectorAll('button')) b.setAttribute('aria-checked', String(b.dataset.value === settings.softening));
@@ -164,6 +166,37 @@ function renderNotes(here) {
       $('docMeta').textContent = 'The call has ended. The doc stays in your Google Drive.';
     }
   }
+}
+
+function renderMap(here) {
+  const line = $('mapLine');
+  const pill = $('mapState');
+  const map = here ? session.map : null;
+  pill.className = 'pill';
+  pill.textContent = '';
+  if (!settings) return;
+  if (!settings.enterpriseMap) {
+    pill.textContent = 'Off';
+    line.textContent = 'Turn it on in Settings ▸ Enterprise map.';
+  } else if (!settings.anthropicApiKey) {
+    pill.textContent = 'Off';
+    pill.classList.add('warn');
+    line.textContent = 'Needs a Claude key (Settings ▸ API keys).';
+  } else if (!here) {
+    pill.textContent = 'On';
+    line.textContent = 'Value streams, capabilities and the organization, sketched while you talk.';
+  } else if (!map) {
+    pill.textContent = 'Live';
+    pill.classList.add('live');
+    line.textContent = 'Listening for the business being discussed…';
+  } else {
+    const error = map.state === 'error';
+    pill.textContent = error ? 'Problem' : 'Live';
+    pill.classList.add(error ? 'warn' : 'live');
+    const stats = map.stats ? statsLine(map.stats) : 'Nothing mapped yet';
+    line.textContent = error && map.message ? map.message : map.state === 'updating' ? `${stats} · updating…` : stats;
+  }
+  line.title = line.textContent;
 }
 
 async function refresh() {
@@ -315,6 +348,7 @@ function wire() {
 
   // Live notes
   $('odtBtn').addEventListener('click', exportOdt);
+  $('mapOpen').addEventListener('click', () => act($('mapOpen'), () => send('open-map')));
   $('notesSetup').addEventListener('click', () => chrome.tabs.create({ url: chrome.runtime.getURL('options/options.html#notes') }));
   $('googleConnect').addEventListener('click', () => act($('googleConnect'), async () => {
     const r = await send('google-connect');
@@ -385,6 +419,8 @@ function wire() {
         $('exportBtn').hidden = false;
       } else if (ev.kind === 'notice' && ev.level === 'error') {
         showError(ev.message);
+      } else if (ev.kind === 'map') {
+        session.map = ev.map;
       } else if (ev.kind === 'doc' || ev.kind === 'notes') {
         session.doc = ev.doc ?? session.doc;
         if (ev.kind === 'doc' && ev.state === 'stopped') session.doc = null;

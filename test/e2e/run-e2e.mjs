@@ -385,8 +385,8 @@ async function main() {
     // Stop
     await popup.locator('#stopBtn').click();
     await waitFor(async () => (await overlay.count()) === 0, { what: 'overlay to close' });
-    const offscreenLeft = await sw.evaluate(async () => (await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] })).length);
-    assert.equal(offscreenLeft, 0, 'offscreen document closed');
+    // The offscreen document closes once the map's and the notes' last updates are written.
+    await waitFor(async () => (await sw.evaluate(async () => (await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] })).length)) === 0, { what: 'offscreen document to close', timeout: 30000 });
     await waitFor(() => conn.closeStream, { what: 'CloseStream to Deepgram' });
     assert.equal(await call.evaluate(() => document.documentElement.classList.contains('saw-soften')), false);
     log('stop closes the overlay, the audio engine and the Deepgram stream');
@@ -423,6 +423,11 @@ print(json.dumps({"first": first.filename, "stored": first.compress_type == 0, "
     assert.match(discussion.id, /^d-\d+$/);
     assert.match(discussion.title, /^Call · .+, \d\d:\d\d$/);
     assert.ok(discussion.endedAt > 0, 'the discussion was closed when the call stopped');
+    assert.ok(mock.log.map.length > 0, 'Claude got map requests');
+    assert.equal(mock.log.map[0].body.model, 'claude-sonnet-5-5', 'Sonnet 5.5 maps by default');
+    assert.ok(mock.log.map.some((r) => JSON.stringify(r.body.messages).includes('completely incompetent')), 'the map reads the original wording');
+    assert.ok(map.valueStreams.some((v) => v.id === 'vs-bill-customer'), 'the mapped value stream is stored');
+    assert.match(discussion.boundary.scope, /disputed invoice/);
     const stats = mapStats(map, discussion.id);
     const mapped = stats.valueStreams + stats.capabilities + stats.orgUnits;
     assert.ok(mapped > 0, `elements inside the boundary: ${JSON.stringify(stats)}`);
@@ -442,8 +447,8 @@ print(json.dumps({"first": first.filename, "stored": first.compress_type == 0, "
 
     // The popup's Enterprise map button opens the map page, which shows the call's elements.
     const [mapPage] = await Promise.all([context.waitForEvent('page'), popup.locator('#mapOpen').click()]);
+    await mapPage.waitForURL(`chrome-extension://${extId}/map/map.html`, { timeout: 10000 });
     await mapPage.waitForLoadState('domcontentloaded');
-    assert.equal(new URL(mapPage.url()).pathname, '/map/map.html');
     await mapPage.setViewportSize({ width: 1280, height: 860 });
     for (const e of named.slice(0, 3)) {
       await waitFor(async () => (await mapPage.getByText(e.name, { exact: false }).count()) > 0, { what: `"${e.name}" on the map page`, timeout: 10000 });
@@ -469,6 +474,11 @@ print(json.dumps({"first": first.filename, "stored": first.compress_type == 0, "
     await options.locator('#tryMeta .chip', { hasText: /^done \d+ ms$/ }).waitFor({ timeout: 10000 });
     assert.match(await options.locator('#tryResult').textContent(), /involve my lawyer\.$/);
     log('settings page: Deepgram key test and "Try it" rewrite work');
+    assert.equal(await options.locator('#mapModel').inputValue(), 'claude-sonnet-5-5', 'the map uses Sonnet 5.5 by default');
+    assert.equal(await options.locator('#mapModel option').count(), 3);
+    assert.equal(await options.locator('input[data-setting="enterpriseMap"]').isChecked(), true);
+    assert.equal(await options.locator('.nav a[href="#map"]').textContent(), 'Enterprise map');
+    log('settings page: Enterprise map section (on, Sonnet 5.5 by default)');
 
     // ElevenLabs: saving a key switches the voice over and picks the calmest voice.
     await options.locator('#ttsProvider').selectOption('browser');

@@ -23,6 +23,7 @@ let lastNotes = ''; // latest AI notes text, for the .odt export
 let stateReady = null;
 let persistTimer = null;
 let cachedSettings = null;
+let stopping = null; // the previous call's offscreen document finishing its last updates
 
 function loadState() {
   stateReady ??= chrome.storage.session.get(['session', 'transcript', 'lastMeta', 'lastDoc', 'lastNotes']).then((r) => {
@@ -170,6 +171,7 @@ async function startSession(tabId, streamId, pageHost = '') {
     return { ok: false, code: 'missing-keys', error: 'Add your Deepgram API key in Settings first. It powers the live transcription.' };
   }
   if (session) await stopSession('switch');
+  await stopping; // don't start in an offscreen document that is about to close
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const startedAt = Date.now();
   const host = hostOf(tab?.url) || pageHost;
@@ -219,19 +221,29 @@ async function stopSession(reason = 'user', message = '') {
   session = null;
   await persist(true);
   try {
-    await toOffscreen('stop', {}, { retries: 0 });
-  } catch {
-    /* offscreen already gone */
-  }
-  await closeOffscreen();
-  try {
     chrome.tts.stop();
   } catch {
     /* ignore */
   }
+  // Show the call as ended straight away: the offscreen document's last steps
+  // (the enterprise map's and the AI notes' final Claude calls) can take a while.
   if (old) notifyTab(old.tabId, { type: 'saw:ended', reason, message });
   updateBadge();
   broadcast({ type: 'saw:state', session: null, endedReason: reason, message });
+  const done = (async () => {
+    try {
+      await toOffscreen('stop', {}, { retries: 0 });
+    } catch {
+      /* offscreen already gone */
+    }
+    await closeOffscreen();
+  })();
+  stopping = done;
+  try {
+    await done;
+  } finally {
+    if (stopping === done) stopping = null;
+  }
 }
 
 async function onPipelineEvent(event) {

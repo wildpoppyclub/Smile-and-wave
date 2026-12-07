@@ -964,6 +964,7 @@ export class WorkspaceLink {
       this.set({ comments, notes, ...access });
       return found;
     }
+    const pending = this.local !== null || this.unsure !== null;
     if (found) this.adopt(found, doc.revisionId);
     else {
       this.base = null;
@@ -975,8 +976,10 @@ export class WorkspaceLink {
       this.notesFails = 0;
       this.retryAt = 0;
     }
+    // What was waiting to be saved is in the doc already (a save whose answer was lost): it is saved.
+    const landed = pending && settled ? { savedAt: this.now() } : {};
     this.set({ comments, notes, ...access });
-    this.setNotes({ text: this.local ?? found?.text ?? '', found: Boolean(found), editable: Boolean(found?.editable && canEdit), why, ...(settled ? { error: '' } : {}) });
+    this.setNotes({ text: this.local ?? found?.text ?? '', found: Boolean(found), editable: Boolean(found?.editable && canEdit), why, ...(settled ? { error: '', ...landed } : {}) });
     return found;
   }
 

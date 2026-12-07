@@ -8,6 +8,7 @@ import {
   backoff, commentContent, createWorkspace, decodeRegion, elementTag, encodeRegion, firstTabBody, locateWorkspace, mirrorSharing, readWorkspace,
   shareWorkspace, snapshotMap, splitTag, trackPresence, unshareWorkspace, workspaceShares,
 } from '../../extension/lib/workspace-share.js';
+import { notesStatus } from '../../extension/map/collab-view.js';
 import { FakeApiError, FakeDrive } from '../mocks/fake-docs-client.mjs';
 
 const T0 = 1765115100000;
@@ -595,6 +596,7 @@ test('a save that landed but whose answer was lost is not typed a second time', 
   const { documentId: notesId } = await host.createCallDoc({ title: 'Call notes', subtitle: '' });
   const l = link(host, notesId, { role: 'host' });
   await l.readNotes();
+  const typedAt = Date.now();
   l.editNotes('Hello');
   const real = host.batchUpdate.bind(host);
   host.batchUpdate = async (...a) => { await real(...a); throw new TypeError('Failed to fetch'); }; // it landed; the answer didn't come
@@ -605,6 +607,7 @@ test('a save that landed but whose answer was lost is not typed a second time', 
   await l.readNotes(); // the doc has it
   assert.equal(l.state.teamNotes.text, 'Hello');
   assert.equal(l.state.teamNotes.error, '', 'nothing is left to save, so the trouble is over');
+  assert.equal(notesStatus(l.state.teamNotes, { typedAt }).text, 'Saved', 'not "Saving…" until the next save');
   assert.equal(l.unsaved(), false);
   await l.flushNotes({ urgent: true });
   assert.equal(notesText(drive, notesId), 'Hello', 'not "HelloHello"');

@@ -155,8 +155,9 @@ layout makes them read-only there.
   each time, up to a minute), against the notes as they are then. If its answer
   never came, it may have landed: the next read counts it as landed when the doc
   is closer to what was sent than to what was there before (`diffSize`), so it
-  isn't typed twice. The error clears once nothing is left to save. If the
-  person lost edit access, the notes turn read-only.
+  isn't typed twice. The error clears once nothing is left to save, and the
+  notes then say *Saved*. If the person lost edit access, the notes turn
+  read-only.
 - **Closing the page.** On `pagehide` the page calls `leave()`: what was typed
   and the person's `left` mark go out as `keepalive` requests
   (`GoogleDocsClient.sendNow`, with the last access token), which the browser

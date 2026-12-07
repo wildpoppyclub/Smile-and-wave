@@ -139,6 +139,14 @@ Values:
 
 ## What a boundary covers
 
+What a call says or changes goes inside its boundary, except elements Claude
+inferred to make the sketch hang together (they show as context). Claude can
+also list elements from earlier calls as inside, and puts what the call only
+touched or parked outside with a reason. Outside entries stay until Claude
+lists them as inside again. When a call says an element is wrong, it is
+deleted only if no other call mentions it; otherwise this call drops its
+mention and lists it as outside, with the reason.
+
 `boundaryOf(map, discussionId)` returns
 `{ discussion, inside: Set, context: Set, enterprises: Set, outside: [] }`:
 

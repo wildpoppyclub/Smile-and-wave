@@ -122,8 +122,43 @@ Mood
 Frustrated; mentioned involving a lawyer.`;
 }
 
+// A canned enterprise map update (the shape of MAP_SCHEMA in extension/lib/enterprise-mapper.js).
+function mapUpdateFor(body) {
+  const fresh = (body.messages?.[0]?.content || '').match(/<new_lines>\n([\s\S]*?)\n<\/new_lines>/)?.[1] || '';
+  const count = fresh.split('\n').filter((l) => /^\[\d\d:\d\d\]/.test(l)).length;
+  const none = { concern_level: 'none', concern_note: '' };
+  return {
+    enterprises: [{ id: 'ent-client', name: 'The client', description: 'The company disputing the invoice' }],
+    org_units: [
+      { id: 'org-billing', name: 'Billing', enterprise: 'ent-client', kind: 'team', parent: '', description: 'Raises and corrects invoices', status: 'stated' },
+      { id: 'org-customer', name: 'Customer', enterprise: 'ent-client', kind: 'customer', parent: '', description: '', status: 'stated' },
+      { id: 'org-legal', name: 'Legal counsel', enterprise: 'ent-client', kind: 'other_external', parent: '', description: '', status: 'stated' },
+    ],
+    relationships: [{ from: 'org-billing', to: 'org-customer', kind: 'serves', label: 'sends invoices' }],
+    capabilities: [
+      { id: 'cap-financial-management', name: 'Financial Management', enterprise: 'ent-client', level: 1, parent: '', tier: 'supporting', description: '', org_units: [], ...none, status: 'inferred' },
+      { id: 'cap-invoicing', name: 'Invoicing', enterprise: 'ent-client', level: 2, parent: 'cap-financial-management', tier: 'supporting', description: 'Producing correct invoices', org_units: ['org-billing'], concern_level: 'high', concern_note: 'Invoice still wrong after three reminders', status: 'stated' },
+    ],
+    value_streams: [{
+      id: 'vs-bill-customer', name: 'Bill Customer', enterprise: 'ent-client', trigger: 'Work is delivered', trigger_stakeholder: 'org-customer',
+      value_proposition: 'The customer pays a correct invoice', status: 'inferred',
+      stages: [
+        { id: 'stg-raise-invoice', name: 'Raise Invoice', description: '', entrance: 'Work delivered', exit: 'Invoice sent', value_item: 'Invoice', stakeholders: ['org-billing'], capabilities: ['cap-invoicing'], concern_level: 'high', concern_note: 'Errors', status: 'stated' },
+        { id: 'stg-correct-invoice', name: 'Correct Invoice', description: '', entrance: 'Error reported', exit: 'Corrected invoice sent', value_item: 'Correct invoice', stakeholders: ['org-billing', 'org-customer'], capabilities: ['cap-invoicing'], ...none, status: 'stated' },
+        { id: 'stg-collect-payment', name: 'Collect Payment', description: '', entrance: '', exit: '', value_item: '', stakeholders: [], capabilities: [], ...none, status: 'inferred' },
+      ],
+    }],
+    remove: [],
+    boundary: {
+      scope: `Fixing a disputed invoice before Friday (${count} new lines).`, enterprises: ['ent-client'], inside: ['vs-bill-customer'],
+      outside: [{ id: 'org-legal', name: 'Legal counsel', reason: 'Only a threat so far' }], depth: 'level_2', horizon: 'current',
+    },
+    questions: ['Who signs off a corrected invoice?'],
+  };
+}
+
 export async function startMockServer({ cert, key, fixturesDir, port = 0 }) {
-  const log = { anthropic: [], notes: [], models: 0, speak: [], eleven: [], listen: [], projects: [], pages: 0, auth: [], docsCalls: [] };
+  const log = { anthropic: [], notes: [], map: [], models: 0, speak: [], eleven: [], listen: [], projects: [], pages: 0, auth: [], docsCalls: [] };
   // Fake Google: one token per sign-in, mapped to whichever email the test chose next.
   // The desktop app signs in with a code (PKCE) and gets a refresh token: codes, refresh and tokenCalls.
   const google = { nextEmail: 'sam@example.com', tokens: new Map(), docs: new Map(), redirectUri: null, codes: new Map(), refresh: new Map(), tokenCalls: [], revoked: [] };
@@ -165,6 +200,10 @@ export async function startMockServer({ cert, key, fixturesDir, port = 0 }) {
       }
       if (url.pathname === '/v1/messages' && req.method === 'POST') {
         const body = JSON.parse(await readBody(req));
+        if (/You keep a live business architecture sketch/.test(body.system?.[0]?.text || '')) {
+          log.map.push({ headers: req.headers, body });
+          return sse(res, messageEvents({ model: body.model, text: JSON.stringify(mapUpdateFor(body)), chunk: 400 }), { delayMs: 2 });
+        }
         if (/You keep the shared notes/.test(body.system?.[0]?.text || '')) {
           log.notes.push({ headers: req.headers, body });
           return json(res, 200, {

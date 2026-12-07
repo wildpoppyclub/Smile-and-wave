@@ -23,6 +23,7 @@
           <a href="#listening">Listening</a>
           <a href="#display">Captions</a>
           <a href="#notes">Live notes</a>
+          <a href="#map">Enterprise map</a>
           <a href="#privacy">Privacy</a>
           <a href="#advanced">Advanced</a>
         </nav>
@@ -360,6 +361,29 @@
           <div class="inline" data-ext-only>
             <button class="btn btn-secondary btn-small" id="allowMic" type="button">Allow microphone</button>
             <span class="hint" id="micState"></span>
+          </div>
+        </section>
+
+        <section id="map" class="card section">
+          <div class="section-head">
+            <h2>Enterprise map</h2>
+            <p>While people talk, Claude sketches the business they are discussing: its value streams, its business capabilities and how its teams and outside parties work together (the business architecture terms of the TOGAF Standard). Each call gets a boundary that says what it covered, and the map grows from call to call. It stays on this computer; only the call's lines go to Claude.</p>
+          </div>
+          <label class="switch-row">
+            <span><strong>Sketch the enterprise map while listening</strong><small>One Claude request about every 15 to 40 seconds while people talk. With live notes, the call's Google Doc gets the map too.</small></span>
+            <input type="checkbox" class="switch" data-setting="enterpriseMap" />
+          </label>
+          <p class="hint map-key-note" id="mapKeyNote" hidden>Needs a Claude key: add one under API keys above.</p>
+          <div class="field two-col">
+            <div>
+              <label class="field-label" for="mapModel">Model for the map</label>
+              <select id="mapModel" data-setting="mapModel"></select>
+              <p class="hint" id="mapModelNote"></p>
+            </div>
+          </div>
+          <div class="inline">
+            <button class="btn btn-secondary btn-small" id="openMap" type="button">Open the map</button>
+            <span class="hint">Value streams, capabilities, organization, cross-maps and each call's boundary. Exports to Markdown and JSON.</span>
           </div>
         </section>
 

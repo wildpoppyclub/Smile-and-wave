@@ -2,7 +2,8 @@
 // meeting tab and checks the whole loop: tab audio -> Deepgram (mock) ->
 // Claude (mock) -> polite captions in the overlay + Deepgram voice (mock),
 // then live notes: Google sign-in, a live Google Doc with AI notes, sharing,
-// a second Smile & Wave instance joining the same doc, and the .odt export.
+// a second Smile & Wave instance joining the same doc, the .odt export, and
+// the enterprise map (stored discussion, map page from the popup, doc section).
 //
 //   npm run test:e2e            (headless)
 //   HEADED=1 npm run test:e2e   (watch it, needs a display)
@@ -23,6 +24,7 @@ const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const { boundaryOf, mapStats, normalizeMap, MAP_KEY } = await import(path.join(root, 'extension/lib/enterprise-map.js'));
 const EXT = path.join(root, 'extension');
 const FIXTURES = path.join(root, 'test/e2e/fixtures');
 const SHOTS = process.env.SHOTS ? path.resolve(process.env.SHOTS) : null;
@@ -278,7 +280,8 @@ async function main() {
     await popup.goto(`chrome-extension://${extId}/popup/popup.html?tab=${tabId}`);
     await popup.locator('#statusText', { hasText: 'Listening on meet.google.com' }).waitFor({ timeout: 5000 });
     assert.equal(await popup.locator('#stopBtn').isVisible(), true);
-    log('popup shows the live session');
+    await popup.locator('#mapState', { hasText: 'Live' }).waitFor({ timeout: 5000 });
+    log('popup shows the live session, with the enterprise map live');
 
     // Live notes card and per-person sharing
     await popup.locator('#docState', { hasText: 'Live' }).waitFor({ timeout: 5000 });
@@ -411,6 +414,48 @@ print(json.dumps({"first": first.filename, "stored": first.compress_type == 0, "
     assert.match(odt.content, /Action items/);
     assert.match(odt.content, /Original: Are you guys completely incompetent/);
     log('LibreOffice export: a valid .odt with the AI notes and the transcript');
+
+    // Enterprise map: stopping ran the map's last update and closed the discussion.
+    const stored = await sw.evaluate(async (key) => (await chrome.storage.local.get(key))[key], MAP_KEY);
+    const map = normalizeMap(stored);
+    const discussion = map.discussions.find((d) => d.host === 'meet.google.com');
+    assert.ok(discussion, `a discussion for the call: ${JSON.stringify(map.discussions)}`);
+    assert.match(discussion.id, /^d-\d+$/);
+    assert.match(discussion.title, /^Call · .+, \d\d:\d\d$/);
+    assert.ok(discussion.endedAt > 0, 'the discussion was closed when the call stopped');
+    const stats = mapStats(map, discussion.id);
+    const mapped = stats.valueStreams + stats.capabilities + stats.orgUnits;
+    assert.ok(mapped > 0, `elements inside the boundary: ${JSON.stringify(stats)}`);
+    const inside = boundaryOf(map, discussion.id).inside;
+    const named = [...map.valueStreams, ...map.capabilities, ...map.orgUnits].filter((e) => inside.has(e.id));
+    assert.ok(named.length > 0, 'named elements inside the boundary');
+    const live = await sw.evaluate(async () => (await chrome.storage.session.get('enterpriseMapLive')).enterpriseMapLive);
+    assert.equal(live?.state, 'ended', `live state after the call: ${JSON.stringify(live)}`);
+    log(`enterprise map stored the call as ${discussion.id}: ${stats.valueStreams} value streams, ${stats.capabilities} capabilities, ${stats.orgUnits} units`);
+
+    // The map's last update reached the Google Doc before it was finished.
+    await waitFor(() => /Enterprise map/.test(doc.text), { what: 'enterprise map section in the doc', timeout: 10000 });
+    const mapPart = doc.text.slice(doc.text.indexOf('Enterprise map'));
+    assert.ok(named.some((e) => mapPart.includes(e.name)), `the doc names what was mapped:\n${mapPart.slice(0, 600)}`);
+    assert.ok(doc.text.indexOf('Enterprise map') < doc.text.indexOf('Live transcript'), 'the map section sits above the transcript');
+    log('the call\'s Google Doc has the enterprise map section');
+
+    // The popup's Enterprise map button opens the map page, which shows the call's elements.
+    const [mapPage] = await Promise.all([context.waitForEvent('page'), popup.locator('#mapOpen').click()]);
+    await mapPage.waitForLoadState('domcontentloaded');
+    assert.equal(new URL(mapPage.url()).pathname, '/map/map.html');
+    await mapPage.setViewportSize({ width: 1280, height: 860 });
+    for (const e of named.slice(0, 3)) {
+      await waitFor(async () => (await mapPage.getByText(e.name, { exact: false }).count()) > 0, { what: `"${e.name}" on the map page`, timeout: 10000 });
+    }
+    log(`popup ▸ Enterprise map opens the map page, showing ${named.slice(0, 3).map((e) => e.name).join(', ')}`);
+    await shot(mapPage, 'enterprise-map');
+    // A second click focuses the same tab instead of opening another.
+    const again = await popup.evaluate(() => chrome.runtime.sendMessage({ target: 'background', type: 'open-map' }));
+    assert.equal(again?.reused, true, `open-map reuses the open tab: ${JSON.stringify(again)}`);
+    assert.equal(context.pages().filter((p) => p.url().includes('/map/map.html')).length, 1);
+    log('opening the map again focuses the open map tab');
+    await mapPage.close();
     await popup.close();
 
     // Settings page: key test and "Try it"

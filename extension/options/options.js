@@ -106,8 +106,26 @@ function renderValues() {
   $('ttsProviderNote').textContent = TTS_PROVIDERS.find((p) => p.id === settings.ttsProvider)?.note || '';
   $('softeningNote').textContent = SOFTENING_LEVELS.find((l) => l.id === settings.softening)?.note || '';
   $('characterNote').textContent = VOICE_CHARACTERS.find((c) => c.id === settings.voiceCharacter)?.note || '';
+  $('mapModelNote').textContent = MAP_MODELS.find((m) => m.id === settings.mapModel)?.note || '';
+  $('mapKeyNote').hidden = !settings.enterpriseMap || Boolean(settings.anthropicApiKey);
   previewChain?.setCharacter(settings.voiceCharacter);
   paintRanges();
+}
+
+// The map step reads a whole stretch of the call at once, so Sonnet is the default here.
+const MAP_MODELS = [
+  { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5 (default)', note: 'A good sketch at a moderate cost.' },
+  { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', note: 'The cheapest by far. A rougher sketch.' },
+  { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', note: 'The most thorough sketch, and the most expensive.' },
+].filter((m) => MODELS.some((x) => x.id === m.id));
+
+async function openMap() {
+  if (APP) {
+    await window.sawApp?.openMap?.();
+    return;
+  }
+  const r = await chrome.runtime.sendMessage({ target: 'background', type: 'open-map' }).catch((e) => ({ ok: false, error: e.message }));
+  if (!r?.ok) toast(r?.error || 'Could not open the map');
 }
 
 // Highlight the sidebar link of the section being read.
@@ -550,6 +568,7 @@ async function init() {
   fillSelect('outputLanguage', OUTPUT_LANGUAGES);
   fillSelect('ttsProvider', APP ? TTS_PROVIDERS.map((p) => (p.id === 'browser' ? { ...p, label: 'System voices' } : p)) : TTS_PROVIDERS);
   fillSelect('sttLanguage', STT_LANGUAGES);
+  fillSelect('mapModel', MAP_MODELS);
   fillSelect('elevenlabsModel', ELEVENLABS_MODELS);
   fillSelect(
     'deepgramVoice',
@@ -585,6 +604,7 @@ async function init() {
     await loadElevenVoices();
   });
   $('tryBtn').addEventListener('click', tryRewrite);
+  $('openMap').addEventListener('click', openMap);
   $('micBtn').addEventListener('click', toggleMic);
   $('previewVoice').addEventListener('click', previewVoice);
   $('exportTranscript').addEventListener('click', exportTranscript);

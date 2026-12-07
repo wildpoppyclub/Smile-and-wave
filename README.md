@@ -13,6 +13,8 @@ There are two ways to run it, with the same engine and the same settings:
 - **[Chrome extension](#install-the-chrome-extension)** for calls in the browser: Google Meet, or Zoom, Teams and Webex on the web.
 - **[Desktop app](#desktop-app-zoom-teams-and-any-other-call-app)** for Windows (a one-click installer that keeps itself up to date), macOS and Linux: any call app on your computer, including the Zoom and Teams apps.
 
+**Contents:** [What it does](#what-it-does) · [How it works](#how-it-works) · [Install the Chrome extension](#install-the-chrome-extension) · [Set up your keys](#set-up-your-keys) · [Use it on a call](#use-it-on-a-call-chrome) · [Desktop app](#desktop-app-zoom-teams-and-any-other-call-app) · [Live notes](#live-notes-a-google-doc-written-as-you-talk) · [Enterprise map](#enterprise-map-value-streams-capabilities-and-the-organization-sketched-live) · [Settings](#settings-worth-knowing) · [Privacy](#privacy-and-consent) · [Costs](#costs) · [Limitations](#limitations) · [Troubleshooting](#troubleshooting) · [Development](#development) · [License](#license)
+
 ## What it does
 
 - **Hears the call**: the call tab's audio in Chrome (Google Meet, Zoom, Microsoft Teams and Webex in the browser, or any other web call app), or, with the desktop app, any call app on your computer through a virtual audio cable.
@@ -25,6 +27,7 @@ There are two ways to run it, with the same engine and the same settings:
 - **Optionally softens faces** (Chrome extension): blurs and desaturates the video tiles always, or only when the mood gets heated.
 - **Transcribes your side too.** The desktop app also writes down what you say, from your real microphone, as *You*: word for word, never rewritten and never played back. (In the Chrome extension: Settings ▸ Live notes ▸ *Add my own voice*.)
 - **Writes live notes into a Google Doc** as the call happens, in the desktop app and the Chrome extension: the transcript of both sides, plus an AI notes block at the top (summary, decisions, action items, open questions, mood) that keeps itself up to date. Everyone you share it with edits it live in Google Docs, and with the Chrome extension a colleague's Smile & Wave can write into the same doc.
+- **Sketches the enterprise map** while people talk: Claude draws the business being discussed as value streams, business capabilities and an organization map, marks what each call covered, and adds to the same map call after call. See [Enterprise map](#enterprise-map-value-streams-capabilities-and-the-organization-sketched-live).
 - **Exports** a plain-text transcript (what was said next to what you heard, e.g. for your manager) and an `.odt` file of the notes and transcript for LibreOffice or Word.
 
 It doesn't wait for the speaker to stop: each sentence is rewritten as soon as it is finished, by the fastest Claude model with thinking off, and the voice starts with the first sentence of the rewrite. If speech piles up faster than it can be spoken, older lines are shown but not voiced.
@@ -97,7 +100,7 @@ The Chrome extension can only hear calls inside Chrome. The desktop app hears an
 
 ### Install it
 
-**Windows:** download `Smile-and-Wave-Setup-1.4.0.exe` from the [latest release](https://github.com/wildpoppyclub/Smile-and-wave/releases/latest) and run it. (GitHub also builds the installer on every push: the repository's **Actions** tab ▸ the latest **Desktop builds** run ▸ **Artifacts** ▸ **Smile-and-Wave-Setup**, a zip with the .exe inside. While the repository is private, you need to be signed in to GitHub with access to it for either.) It installs in a few seconds for your Windows account, with no administrator prompt, adds Smile & Wave to the Start menu and the desktop, and opens it. Everything the app needs is inside the installer (the engine, its fonts and icons, the Chrome extension and the VB-CABLE virtual audio cable), so there is nothing else to download: no Node.js, no browser, no driver. From 1.4.0 on it [updates itself](#updates), and your keys and settings stay where they are, so there is nothing to enter again. (From 1.3.0 or earlier, run the 1.4.0 installer over it once; your keys stay then too.) The installer isn't signed with a paid code-signing certificate, so Windows SmartScreen may say *Windows protected your PC*: click **More info** ▸ **Run anyway**. Uninstall it from Settings ▸ Apps like any other app; your keys and settings are kept in `%APPDATA%\Smile & Wave` in case you reinstall.
+**Windows:** download `Smile-and-Wave-Setup-1.5.0.exe` from the [latest release](https://github.com/wildpoppyclub/Smile-and-wave/releases/latest) and run it. (GitHub also builds the installer on every push: the repository's **Actions** tab ▸ the latest **Desktop builds** run ▸ **Artifacts** ▸ **Smile-and-Wave-Setup**, a zip with the .exe inside. While the repository is private, you need to be signed in to GitHub with access to it for either.) It installs in a few seconds for your Windows account, with no administrator prompt, adds Smile & Wave to the Start menu and the desktop, and opens it. Everything the app needs is inside the installer (the engine, its fonts and icons, the Chrome extension and the VB-CABLE virtual audio cable), so there is nothing else to download: no Node.js, no browser, no driver. From 1.4.0 on it [updates itself](#updates), and your keys and settings stay where they are, so there is nothing to enter again. (From 1.3.0 or earlier, run the new installer over it once; your keys stay then too.) The installer isn't signed with a paid code-signing certificate, so Windows SmartScreen may say *Windows protected your PC*: click **More info** ▸ **Run anyway**. Uninstall it from Settings ▸ Apps like any other app; your keys and settings are kept in `%APPDATA%\Smile & Wave` in case you reinstall.
 
 **Build the installer yourself** on Windows, macOS or Linux, with [Node.js](https://nodejs.org/) (the LTS version):
 
@@ -105,7 +108,7 @@ The Chrome extension can only hear calls inside Chrome. The desktop app hears an
 git clone https://github.com/wildpoppyclub/Smile-and-wave.git
 cd Smile-and-wave
 npm install                  # downloads Electron (about 100 MB) the first time
-npm run app:dist -- --win    # makes dist-app/Smile-and-Wave-Setup-1.4.0.exe
+npm run app:dist -- --win    # makes dist-app/Smile-and-Wave-Setup-1.5.0.exe
 ```
 
 `npm run app:dist` on its own builds for the computer you're on: a `.dmg` on a Mac (Intel and Apple Silicon), an `.AppImage` on Linux. A Mac asks you to confirm an app from an unidentified developer once, in System Settings ▸ Privacy & Security ▸ **Open Anyway**, and to allow microphone access, because macOS counts the virtual cable as a microphone. `npm run app` runs it from source instead.
@@ -223,6 +226,41 @@ For the desktop app's **Connect Google**. Google requires every app that signs p
 
 A desktop app can't keep a client secret secret (every copy of the app carries it), and Google treats it that way: the sign-in is protected with PKCE instead, happens in your own browser, and hands its one-time code back to the app on `127.0.0.1`. The app keeps the sign-in (a refresh token) encrypted in its settings file, out of reach of its own pages.
 
+## Enterprise map: value streams, capabilities and the organization, sketched live
+
+When a call is about how a business works (a client explaining their operation, a workshop, a discovery call), Smile & Wave can sketch that business while people talk. Every so often Claude reads the new lines and adds what it heard to a map: what the business delivers, what it has to be able to do, and who does it. You don't have to say anything special. Turn it off when the call isn't about a business.
+
+It uses the business architecture terms of the TOGAF Standard, in plain words:
+
+- **Value streams**: how the business delivers something of value to someone, as a row of stages from what starts it (a shipper signs a contract) to what they get (they can book freight).
+- **Business capabilities**: what the business must be able to do, such as *Customer Onboarding*, in up to three levels of detail and three tiers: strategic, core and supporting. When people raise a problem with one (*onboarding takes six weeks*), it is marked as a concern, low to high, like a heat map.
+- **Organization map**: the business units, teams and roles, and the outside parties (customers, partners, suppliers, regulators), with who serves, supplies, oversees or hands work to whom. It is a network, not an org chart.
+- **Cross-maps**: which capabilities each value stream stage relies on, and which units carry out each capability.
+
+What people say is marked *stated*. What Claude adds to make the sketch hang together (a parent capability nobody named, say) is marked *inferred* and drawn dashed, so you can tell the two apart.
+
+**Each call is a discussion with a boundary; the map grows across calls.** The boundary says what the call was really about: a one-line scope, the elements inside it, what was only touched on or parked (and why), which enterprises it covered, how deep it went (capability level 1, 2 or 3), whether it was about today or the future, and the questions worth asking next. The map itself is shared by every call, so ten discovery calls add up to one picture of the enterprise, with each call's boundary drawn inside it. The map is never complete; each boundary says what that discussion covered.
+
+**The map window.** Popup ▸ **Enterprise map** (or Settings ▸ Enterprise map ▸ **Open the map**; in the desktop app, its own window). It follows the live call and updates as Claude works, and you can pick any earlier discussion or switch between *Inside the boundary* and *Whole map*. Its tabs:
+
+- **Value streams**: one band per stream, stages as chevrons in order, with their entry and exit, the value each stage adds, and the capabilities and people involved.
+- **Capabilities**: each enterprise's capabilities in strategic, core and supporting bands, level 2 inside level 1, level 3 inside level 2, coloured by concern.
+- **Organization**: the network of units and outside parties. Drag to pan, scroll to zoom; the call's boundary is a dashed outline.
+- **Cross-maps**: stage × capability and capability × unit grids.
+- **Boundary**: the scope, what is inside and outside, the questions to ask next, and every discussion so far (delete one there if it shouldn't be on the map).
+
+Select anything to see its details and which calls mentioned it.
+
+**Export** the map, or one discussion, as **Markdown** (to paste into a document or wiki) or **JSON** (the whole data, to keep or to load into other tools).
+
+**In the call's Google Doc.** With live notes on, the doc gets an *Enterprise map* section under the AI notes: the scope, the value streams, capabilities and units inside the boundary, and the questions to ask next. It is kept up to date during the call, and the last update is written before the doc is finished.
+
+**Turn it on or off** in Settings ▸ Enterprise map ▸ *Sketch the enterprise map while listening* (on by default; it needs a Claude key). It applies straight away, even in the middle of a call.
+
+**Cost.** While people talk, the map sends Claude one request about every 15 to 40 seconds, with the new lines and the parts of the map they may touch. It uses Claude Sonnet 5.5 by default; **Claude Haiku 5.5** is far cheaper and good enough for a rough sketch, and **Claude Opus 5.5** is the most thorough and the most expensive (Settings ▸ Enterprise map ▸ *Model for the map*). It doesn't change which model rewrites the call.
+
+**Privacy.** The map stays on your computer: in Chrome's extension storage, or the desktop app's own store. Only the call's lines (what was really said, both sides when your microphone is on) go to Claude, the same way as for the AI notes. Nothing goes anywhere else unless you export it or put it in a Google Doc.
+
 ## Settings worth knowing
 
 - **Model.** **Claude Haiku 5.5** (the default) answers fastest and costs a fraction as much, with thinking off. Claude Sonnet 5.5 is a little slower and a little sharper. Claude Opus 5.5 is the best at reading sarcasm, subtext and messy speech, but it thinks before every line, so replies take longer. Use **Try it** to compare the delay on your own connection. (Updating from 1.2 moves Opus to Haiku once; pick Opus again in Settings ▸ Rewriting ▸ Model if you want it.)
@@ -234,18 +272,20 @@ A desktop app can't keep a client secret secret (every copy of the app carries i
 - **Real call audio underneath.** Off by default: you hear only the polite voice. Turn it up to keep the real call faintly underneath, so you know who is talking.
 - **Pause before a line is sent.** Shorter feels snappier; longer cuts people off less.
 - **Your name in the notes.** Labels your own lines (microphone) and your side when you write into a colleague's doc.
+- **Enterprise map.** Sketches the business being discussed while you listen; Sonnet 5.5 by default, Haiku 5.5 for a cheaper sketch. See [Enterprise map](#enterprise-map-value-streams-capabilities-and-the-organization-sketched-live).
 
 ## Privacy and consent
 
 - While it is running, the call's audio (the tab, or in the desktop app the input you chose, plus your microphone when *Your microphone* is on) is streamed to **Deepgram** for transcription, and each transcribed line, with a few previous lines as context, is sent to **Anthropic (Claude)** to be rewritten. With a cloud voice, the polite text is sent to Deepgram or ElevenLabs to be spoken. Nothing is sent anywhere else, and nothing runs when you have not pressed Start.
 - API keys are stored in Chrome's local extension storage on your computer, readable only by the extension's own pages (not by websites or the in-page overlay). Messages from the in-page overlay are limited to overlay controls, so a web page can never ask the extension for a key, a Google token or a transcript. The desktop app keeps keys in its own settings file, encrypted with your system keychain (on Linux, when a keyring is available).
 - **Live notes** write the transcript and AI notes to a Google Doc in your Drive, shared only with the people you add. In the Chrome extension, the Google access token is held in memory only (never on disk, no refresh token) and expires within an hour; Smile & Wave renews it silently while you are signed in to Google in Chrome. **Disconnect** in Settings revokes it. The desktop app keeps its Google sign-in (a refresh token, so you sign in once) encrypted in its settings file, where its pages can't read it, and can only open the docs it created. **Disconnect** in its Connect section revokes it.
+- The **enterprise map** is kept on your computer (Chrome's extension storage, or the desktop app's own store) until you delete it. Building it sends the call's lines to Claude, nothing else.
 - Nothing is written to disk. The transcript lives in Chrome's session memory and is wiped when the browser closes (in the desktop app, in memory until you quit); you can turn it off or clear it in Settings. Files are only written when you export them.
 - **Transcribing a call may need the consent of everyone on it, depending on where you and they are.** Check what applies to you and your company's policies before using it.
 
 ## Costs
 
-You pay each provider directly, per use. As a rough guide for an hour in which the other side talks a lot (around 400 lines), at list prices in late 2026: Claude Haiku 5.5 (the default) a few cents, Sonnet 5.5 under a dollar, Opus 5.5 on the order of a dollar or two. Live AI notes add roughly the same again (one notes refresh every few lines, re-reading the call so far). Google Docs and Drive are free within their usage limits. Transcribing your own voice (*Your microphone* in the desktop app, *Add my own voice* in the extension) opens a second Deepgram stream. Deepgram streaming bills per minute of audio, and cloud voices per character spoken; see their pricing pages. Chrome's built-in voices are free.
+You pay each provider directly, per use. As a rough guide for an hour in which the other side talks a lot (around 400 lines), at list prices in late 2026: Claude Haiku 5.5 (the default) a few cents, Sonnet 5.5 under a dollar, Opus 5.5 on the order of a dollar or two. Live AI notes add roughly the same again (one notes refresh every few lines, re-reading the call so far). The enterprise map sends one request about every 15 to 40 seconds while people talk, on Claude Sonnet 5.5 by default; Claude Haiku 5.5 makes it far cheaper. Google Docs and Drive are free within their usage limits. Transcribing your own voice (*Your microphone* in the desktop app, *Add my own voice* in the extension) opens a second Deepgram stream. Deepgram streaming bills per minute of audio, and cloud voices per character spoken; see their pricing pages. Chrome's built-in voices are free.
 
 Claude Opus 5.5 and Sonnet 5.5 requests opt in to Anthropic's server-side refusal fallback (`fallbacks: "default"`), so a line that a safety classifier declines is retried on another model instead of failing. If a line is still declined, the built-in softener handles it.
 
@@ -285,6 +325,10 @@ Claude Opus 5.5 and Sonnet 5.5 requests opt in to Anthropic's server-side refusa
 | Desktop app on a Mac: "Could not open BlackHole 2ch" | Allow the microphone for Smile & Wave in System Settings ▸ Privacy & Security ▸ Microphone. |
 | "You do not have edit access to that doc" | The doc's owner must share it with your Google account as *Can edit*. |
 | "Smile & Wave can only share docs it created" | For a doc you joined, use the Share button in Google Docs itself. |
+| The enterprise map stays empty | Check Settings ▸ Enterprise map is on and you have a Claude key. Claude waits for a few lines first, and sketches only when the call is about how a business works. |
+| The popup says *Problem* next to Enterprise map | Claude couldn't update the map (the line says why, e.g. a bad key or a rate limit). It tries again with the next lines; the map so far is kept. |
+| The map has things nobody said | Those are *inferred*, drawn dashed: Claude added them so the sketch hangs together. Delete a whole discussion on the Boundary tab if it shouldn't be on the map. |
+| The map costs more than expected | Pick Claude Haiku 5.5 under Settings ▸ Enterprise map, or turn the map off for calls that aren't about a business. |
 
 ## Development
 
@@ -294,10 +338,12 @@ extension/            the unpacked extension (load this folder)
   offscreen/          offscreen document that runs the audio pipeline during a call
   content/overlay.js  caption panel injected into the call page (Shadow DOM)
   popup/, options/    toolbar popup and settings page
+  map/                the enterprise map window (a tab in Chrome, its own window in the desktop app)
   ui/                 shared design system: colour tokens and components (base.css), range fill (controls.js),
                       Geist and Geist Mono fonts (SIL Open Font License, licence included)
   lib/                pipeline, Deepgram STT, Claude rewriter, prompt, softener, TTS queue, tone analysis,
-                      live notes (google-auth, gdocs, live-doc, notes-composer, mic-scribe) and the .odt writer
+                      live notes (google-auth, gdocs, live-doc, notes-composer, mic-scribe), the .odt writer
+                      and the enterprise map (enterprise-map, enterprise-mapper, map-session)
   vendor/             bundled @anthropic-ai/sdk (built by `npm run vendor`)
 app/                  the desktop app (Electron), reusing extension/ as it is
   main.js             windows, tray, global shortcut, encrypted settings store, API bridge, updates (electron-updater)

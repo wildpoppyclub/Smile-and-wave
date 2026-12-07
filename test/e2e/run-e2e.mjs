@@ -150,6 +150,8 @@ async function main() {
 
     // Connect Google from the settings page (the mock signs in sam@example.com).
     await freshLoad(options);
+    // The page fills in the redirect address after it loads (it asks the service worker).
+    await options.locator('#redirectUrl', { hasText: 'chromiumapp.org' }).waitFor({ state: 'attached', timeout: 10000 });
     assert.equal(await options.locator('#redirectUrl').textContent(), `https://${extId}.chromiumapp.org/`);
     await options.locator('#googleConnect').click();
     await options.locator('#googleState', { hasText: 'Connected as sam@example.com' }).waitFor({ timeout: 15000 });

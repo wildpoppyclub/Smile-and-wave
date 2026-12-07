@@ -678,12 +678,12 @@ export function directed(kind) {
   return kind !== 'partners_with' && kind !== 'collaborates_with';
 }
 
-/** The map without one discussion; elements no other discussion mentions go too. */
-export function removeDiscussion(map, id) {
+// The map with only the discussions `wanted(id)` accepts; elements none of them mention go too.
+function keepDiscussions(map, wanted) {
   const m = structuredClone(normalizeMap(map));
-  m.discussions = m.discussions.filter((d) => d.id !== id);
+  m.discussions = m.discussions.filter((d) => wanted(d.id));
   const keep = (x) => {
-    x.discussions = x.discussions.filter((dId) => dId !== id);
+    x.discussions = x.discussions.filter(wanted);
     return x.discussions.length > 0;
   };
   m.enterprises = m.enterprises.filter(keep);
@@ -692,8 +692,22 @@ export function removeDiscussion(map, id) {
   m.relationships = m.relationships.filter(keep);
   m.valueStreams = m.valueStreams.filter(keep);
   for (const v of m.valueStreams) v.stages = v.stages.filter((s) => keep(s));
-  m.updatedAt = Date.now();
   return tidy(m);
+}
+
+/** The map without one discussion; elements no other discussion mentions go too. */
+export function removeDiscussion(map, id) {
+  const m = keepDiscussions(map, (dId) => dId !== id);
+  m.updatedAt = Date.now();
+  return m;
+}
+
+/**
+ * Only what one discussion mentions: the part of the map to share with the
+ * people on that call (other calls stay private).
+ */
+export function discussionOnly(map, id) {
+  return keepDiscussions(map, (dId) => dId === id);
 }
 
 // ---------------------------------------------------------------------------

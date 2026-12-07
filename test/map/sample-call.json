@@ -1,0 +1,48 @@
+{
+  "about": "The call behind the sample map's latest discussion, for the workspace preview: its notes, its transcript (t = seconds after the call started) and the call's status as background.js and the desktop app store it.",
+  "callView": {
+    "state": "live",
+    "endedAt": 0,
+    "title": "Call · 7 Dec 2026, 14:05",
+    "host": "meet.google.com",
+    "doc": {
+      "url": "https://docs.google.com/document/d/preview-call-notes/edit",
+      "title": "Call notes · 7 Dec 2026, 14:05"
+    },
+    "notes": true,
+    "transcript": true
+  },
+  "lastNotes": "Summary\nHarvest Foods reported twelve pallets damaged on the Melbourne line haul and was billed for the full load. Northline's claims desk is taking the claim to the cargo insurer; the disputed amount is $18,400. Both sides agreed to hold that part of the invoice until the claim is settled, ideally before the next invoice run on the 20th.\n\nDecisions\n• Hold the invoice for the damaged shipment until the claim is settled.\n• The claims desk is the single point of contact for this claim.\n\nAction items\n• Claims desk: send the photos and the driver's report to the insurer (today)\n• You: check with Finance whether the amount can be credited instead of held (Wednesday)\n• Harvest Foods: send the delivery receipt with the damage noted (tomorrow)\n• You: ask Dispatch about two late Sydney deliveries\n\nOpen questions\n• Who decides whether the insurer or Northline pays?\n• Can the claim be settled before the invoice run on the 20th?\n\nMood\nFrustrated at the start about the third wrong invoice this quarter; calmer once the hold was agreed.",
+  "lines": [
+    { "t": 4, "speaker": "Speaker 1", "polite": "So we have the damaged pallets from Tuesday, and now an invoice for the full load.", "original": "Right, so we've got the damaged pallets from Tuesday and now an invoice for the full load.", "heat": 2.6 },
+    { "t": 15, "speaker": "You", "self": true, "original": "Thanks for joining. I'd like to sort out the damage claim and the invoice today." },
+    { "t": 27, "speaker": "Speaker 1", "polite": "This is the third time this quarter an invoice has been wrong, and it's frustrating.", "original": "This is the third bloody time an invoice has come in wrong this quarter.", "heat": 5.6 },
+    { "t": 41, "speaker": "Speaker 2", "polite": "I'm on the claims desk. I've got the driver's report from the Melbourne line haul.", "original": "I'm on the claims desk. I've got the driver's report from the Melbourne line haul.", "heat": 0.4 },
+    { "t": 58, "speaker": "Speaker 1", "polite": "Twelve pallets arrived crushed and we were billed as if nothing happened. I need this taken seriously.", "original": "Honestly, are you people completely incompetent? Twelve pallets crushed and you bill us like nothing happened.", "heat": 8.6 },
+    { "t": 73, "speaker": "You", "self": true, "original": "That's fair. Let's hold the invoice for that shipment until the claim is decided." },
+    { "t": 84, "speaker": "Speaker 1", "polite": "Okay. That would help.", "original": "Okay. That would help.", "heat": 0.8 },
+    { "t": 97, "speaker": "Speaker 2", "polite": "The insurer needs photos and the delivery receipt with the damage noted on it.", "original": "The insurer needs photos and the delivery receipt with the damage noted on it.", "heat": 0.2 },
+    { "t": 110, "speaker": "Speaker 1", "polite": "We noted it on the receipt. I can send it tomorrow.", "original": "We noted it on the receipt. I can send it tomorrow.", "heat": 0.5 },
+    { "t": 121, "speaker": "Speaker 2", "polite": "Then I'll send the photos and the driver's report to the insurer today.", "original": "Then I'll send the photos and the driver's report to the insurer today.", "heat": 0 },
+    { "t": 135, "speaker": "You", "self": true, "original": "What's the disputed amount?" },
+    { "t": 143, "speaker": "Speaker 1", "polite": "Eighteen thousand four hundred. The full value of the twelve pallets.", "original": "Eighteen thousand four hundred. The full value of the twelve pallets.", "heat": 1.2 },
+    { "t": 160, "speaker": "Speaker 2", "polite": "Who pays, the insurer or us, depends on whether it was the loading or the road.", "original": "Who pays, the insurer or us, depends on whether it was the loading or the road.", "heat": 0.3 },
+    { "t": 176, "speaker": "Speaker 1", "polite": "I'm not concerned about who pays. I just don't want it on our invoice.", "original": "I don't care who pays, I just don't want it on my bloody invoice.", "heat": 6.1 },
+    { "t": 190, "speaker": "You", "self": true, "original": "Understood. Could we credit it instead of holding the whole invoice?" },
+    { "t": 201, "speaker": "Speaker 1", "polite": "A credit's fine if it shows up on the next run.", "original": "A credit's fine if it shows up on the next run.", "heat": 1 },
+    { "t": 214, "speaker": "You", "self": true, "original": "I'll check with Finance and confirm by Wednesday." },
+    { "t": 229, "speaker": "Speaker 2", "polite": "Is there a target for how fast claims settle? Ours is usually three weeks.", "original": "Is there a target for how fast claims settle? Ours is usually three weeks.", "heat": 0.4 },
+    { "t": 241, "speaker": "Speaker 1", "polite": "Three weeks is too long. Our next invoice run is on the twentieth.", "original": "Three weeks is way too long. Our next invoice run is the twentieth.", "heat": 3.2 },
+    { "t": 255, "speaker": "Speaker 2", "polite": "Then we aim to settle before the twentieth.", "original": "Then we aim to settle before the twentieth.", "heat": 0.2 },
+    { "t": 268, "speaker": "Speaker 1", "polite": "Good. And next time someone should call us when a load arrives damaged.", "original": "Good. And next time someone should call us when a load arrives damaged.", "heat": 1.9 },
+    { "t": 282, "speaker": "You", "self": true, "original": "Agreed. The claims desk will be your single point of contact." },
+    { "t": 293, "speaker": "Speaker 2", "polite": "I'll send you my direct line after the call.", "original": "I'll send you my direct line after the call.", "heat": 0 },
+    { "t": 305, "speaker": "Speaker 1", "polite": "Thanks. That's better than last time.", "original": "Thanks. That's better than last time.", "heat": 0.6 },
+    { "t": 331, "speaker": "Speaker 1", "polite": "Can you also check the Sydney deliveries? Two were late last week.", "original": "Can you also check the Sydney deliveries? Two were late last week.", "heat": 1.4 },
+    { "t": 344, "speaker": "You", "self": true, "original": "I'll ask Dispatch and come back to you." },
+    { "t": 358, "speaker": "Speaker 2", "polite": "One more thing, the photos need to be from the day of delivery.", "original": "One more thing, the photos need to be from the day of delivery.", "heat": 0.3 },
+    { "t": 369, "speaker": "Speaker 1", "polite": "They are. Our receiving team took them at the dock.", "original": "They are. Our receiving team took them at the dock.", "heat": 0.4 },
+    { "t": 384, "speaker": "You", "self": true, "original": "Great. So the invoice is held, the claim goes to the insurer today, and I confirm the credit by Wednesday." },
+    { "t": 396, "speaker": "Speaker 1", "polite": "Sounds right. Thanks for sorting it.", "original": "Sounds right. Thanks for sorting it.", "heat": 0.3 }
+  ]
+}

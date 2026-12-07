@@ -25,6 +25,7 @@ const { chromium } = require('playwright');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const { boundaryOf, mapStats, normalizeMap, MAP_KEY } = await import(path.join(root, 'extension/lib/enterprise-map.js'));
+const { readWorkspace } = await import(path.join(root, 'extension/lib/workspace-share.js'));
 const EXT = path.join(root, 'extension');
 const FIXTURES = path.join(root, 'test/e2e/fixtures');
 const SHOTS = process.env.SHOTS ? path.resolve(process.env.SHOTS) : null;
@@ -237,6 +238,21 @@ async function main() {
     assert.ok(writes.slice(1).every((w) => w.writeControl?.targetRevisionId), 'every write after the template merges with collaborators');
     log(`live Google Doc created and filled as people speak (${writes.length} writes, AI notes refreshed ${mock.log.notes.length}x)`);
 
+    // The shared workspace: a second doc, which the people the notes are shared with follow the call from.
+    const wsDoc = await waitFor(() => [...mock.google.docs.values()].find((d) => d.title === `${doc.title} · Smile & Wave workspace`), { what: 'workspace doc to be created' });
+    assert.equal(wsDoc.owner, 'sam@example.com');
+    assert.deepEqual(doc.namedText(`saw-workspace:${wsDoc.documentId}`), [doc.title], 'the call notes point to it');
+    const snapshotOf = () => readWorkspace(wsDoc.toJSON()).snapshot;
+    await waitFor(() => snapshotOf()?.lines?.some((l) => l.polite.includes("I've mentioned three times now")), { what: 'the call in the workspace doc', timeout: 20000 });
+    const snap = snapshotOf();
+    assert.equal(snap.call.state, 'live');
+    assert.equal(snap.doc.id, doc.documentId);
+    assert.equal(snap.host.name, 'Sam');
+    assert.match(snap.lines.find((l) => l.polite.includes("I've mentioned three times now")).original, /incompetent/, 'originals too, as the doc shows them');
+    const wsWrites = mock.log.docsCalls.filter((c) => c.op === 'batchUpdate' && c.id === wsDoc.documentId);
+    assert.ok(wsWrites.slice(1).some((w) => w.kinds.includes('replaceNamedRangeContent')), 'the snapshot is replaced in place');
+    log(`shared workspace doc made with the notes; the host publishes the live call to it (${snap.lines.length} lines so far)`);
+
     const passthrough = overlay.locator('.cap', { hasText: 'Yeah, okay.' });
     await passthrough.waitFor({ timeout: 5000 });
     assert.equal(await passthrough.locator('.who').textContent(), 'Speaker 2');
@@ -309,6 +325,11 @@ async function main() {
     await waitFor(() => !doc.permissions.some((p) => p.emailAddress === 'client@example.org'), { what: 'unshare' });
     await waitFor(async () => (await popup.locator('#shareList li', { hasText: 'client@example.org' }).count()) === 0, { what: 'share list refresh' });
     log('doc shared per person: Marco can edit, the client could view until removed');
+    assert.equal(wsDoc.roleOf('marco@example.com'), 'writer', 'the workspace doc is shared alike');
+    assert.equal(wsDoc.permissions.find((p) => p.emailAddress === 'marco@example.com').notified, false, 'without a second email');
+    assert.ok(!wsDoc.permissions.some((p) => p.emailAddress === 'client@example.org'), 'and unshared alike');
+    assert.match(perm.message, /Follow a shared call/, 'the invitation says how to follow the call');
+    log('the workspace doc is shared and unshared with the notes, quietly');
     await shot(popup, 'popup', { fullPage: true });
 
     // Overlay "Notes" button opens the doc
@@ -319,6 +340,47 @@ async function main() {
     assert.equal(docPage.url(), `https://docs.google.com/document/d/${doc.documentId}/edit`);
     await docPage.close();
     log('overlay "Notes" button opens the live doc');
+
+    // The workspace, together. Sam opens it during the call: the call shows next to the map, and
+    // comments (on the call, and on a capability) and team notes land in the call's Google Doc.
+    const yourNotes = (d) => {
+      const t = d.text;
+      const a = t.indexOf('Your notes\n');
+      const b = t.indexOf('\nLive transcript');
+      return a >= 0 && b > a ? t.slice(a, b) : '';
+    };
+    const wsPage = await context.newPage();
+    await wsPage.setViewportSize({ width: 1280, height: 860 });
+    await wsPage.goto(`chrome-extension://${extId}/map/map.html`);
+    await wsPage.locator('#calltab-transcript').click();
+    await wsPage.locator('#callTranscript', { hasText: "I've mentioned three times now" }).waitFor({ timeout: 15000 });
+    await waitFor(() => readWorkspace(wsDoc.toJSON()).presence.length >= 1, { what: "Sam's presence in the workspace doc", timeout: 15000 });
+    await wsPage.locator('#calltab-comments').click();
+    await wsPage.locator('#commentText').fill('Can we confirm Friday for the corrected invoice?');
+    await wsPage.locator('#commentSend').click();
+    await wsPage.locator('#callComments .comment-thread', { hasText: 'Can we confirm Friday' }).waitFor({ timeout: 10000 });
+    const callComment = doc.comments.find((t) => t.headPost.content === 'Can we confirm Friday for the corrected invoice?');
+    assert.ok(callComment, 'the comment is a Google Docs comment on the call notes');
+    assert.equal(callComment.headPost.by, 'sam@example.com');
+    assert.equal(callComment.plainTextQuote, doc.title, 'anchored on the title');
+    await wsPage.locator('#tab-capabilities').click();
+    const invoicing = wsPage.locator('#view [data-id="cap-invoicing"]').first();
+    await invoicing.waitFor({ timeout: 20000 });
+    await invoicing.click();
+    await wsPage.locator('#sideComments').waitFor({ state: 'visible', timeout: 5000 });
+    await wsPage.locator('#sideCommentText').fill('Who checks invoices before they go out?');
+    await wsPage.locator('#sideCommentSend').click();
+    await wsPage.locator('#sideComments .comment-thread', { hasText: 'Who checks invoices' }).waitFor({ timeout: 10000 });
+    assert.ok(doc.comments.some((t) => t.headPost.content === '[Capability: Invoicing] Who checks invoices before they go out?'), 'an element comment says what it is about, in Google Docs too');
+    await wsPage.locator('#tab-streams').click(); // the page remembers its tab: leave it as it was
+    await wsPage.locator('#calltab-notes').click();
+    await wsPage.locator('#teamNotes').fill('Agenda: the disputed invoice');
+    await waitFor(() => yourNotes(doc).includes('Agenda: the disputed invoice'), { what: 'team notes under "Your notes" in the doc', timeout: 10000 });
+    const commentKinds = new Set(['insertComment', 'addCommentReply']);
+    const edits = mock.log.docsCalls.filter((c) => c.op === 'batchUpdate' && c.id === doc.documentId).slice(1).filter((c) => !c.kinds.every((k) => commentKinds.has(k)));
+    assert.ok(edits.every((w) => w.writeControl?.targetRevisionId), 'every edit, team notes included, merges with what others type');
+    await shot(wsPage, 'workspace');
+    log('workspace: the call next to the map; comments on the call and on a capability, and team notes, land in the call\'s doc');
 
     // A second Smile & Wave instance (Marco) joins the same doc and adds his side.
     mock.google.nextEmail = 'marco@example.com';
@@ -354,11 +416,42 @@ async function main() {
       assert.ok(marcoWrites.length > 0 && marcoWrites.every((w) => w.writeControl?.targetRevisionId));
       await popupB.locator('#stopBtn').click();
       await waitFor(async () => (await callB.locator('smile-and-wave-overlay').count()) === 0, { what: "Marco's overlay to close" });
+
+      // Marco follows Sam's call in his own workspace: he sees it live with this call's part of
+      // Sam's map, sees that Sam is there, reads the comments and adds to the team notes, which
+      // Sam's workspace shows.
+      const wsB = await marco.newPage();
+      await wsB.setViewportSize({ width: 1280, height: 860 });
+      await wsB.goto(`chrome-extension://${extId}/map/map.html`);
+      await wsB.locator('#follow').click();
+      await wsB.locator('#followLink').fill(`https://docs.google.com/document/d/${doc.documentId}/edit?usp=sharing`);
+      await wsB.locator('#followGo').click();
+      await wsB.locator('#followBanner', { hasText: 'Sam' }).waitFor({ timeout: 15000 });
+      await wsB.locator('#calltab-transcript').click();
+      await wsB.locator('#callTranscript', { hasText: "I've mentioned three times now" }).waitFor({ timeout: 15000 });
+      await wsB.locator('#tab-streams').click();
+      await wsB.locator('#view', { hasText: 'Bill Customer' }).waitFor({ timeout: 15000 });
+      await waitFor(async () => (await wsB.locator('#presence .face').count()) >= 2, { what: 'Sam and Marco both shown as here', timeout: 25000 });
+      await wsB.locator('#calltab-comments').click();
+      await wsB.locator('#callComments .comment-thread', { hasText: 'Can we confirm Friday' }).waitFor({ timeout: 10000 });
+      await wsB.locator('#callComments .comment-thread', { hasText: 'Who checks invoices' }).waitFor({ timeout: 10000 });
+      await wsB.locator('#calltab-notes').click();
+      const notesB = wsB.locator('#teamNotes');
+      await waitFor(async () => (await notesB.inputValue()).includes('Agenda: the disputed invoice'), { what: "Sam's team notes in Marco's workspace", timeout: 15000 });
+      await notesB.click();
+      await wsB.keyboard.press('Control+End');
+      await wsB.keyboard.type('\nMarco: send the corrected invoice by Friday');
+      await waitFor(() => yourNotes(doc).includes('Agenda: the disputed invoice\nMarco: send the corrected invoice by Friday'), { what: "Marco's team notes in the doc", timeout: 15000 });
+      await waitFor(async () => (await wsPage.locator('#teamNotes').inputValue()).includes('Marco: send the corrected invoice by Friday'), { what: "Marco's team notes in Sam's workspace", timeout: 20000 });
+      await waitFor(async () => (await wsPage.locator('#presence .face').count()) >= 2, { what: "Marco shown in Sam's workspace", timeout: 25000 });
+      await shot(wsB, 'workspace-follow');
     } finally {
       await marco.close().catch(() => {});
       mock.google.nextEmail = 'sam@example.com';
     }
     log('a second Smile & Wave (Marco, signed in separately) joined the same doc and wrote his side');
+    log('Marco followed the call in his workspace: live lines and map, both shown as here, the comments, and team notes typed together');
+    await wsPage.close();
 
     // Pause / resume from the popup
     await popup.locator('#pauseBtn').click();
@@ -392,6 +485,8 @@ async function main() {
     await waitFor(() => conn.closeStream, { what: 'CloseStream to Deepgram' });
     assert.equal(await call.evaluate(() => document.documentElement.classList.contains('saw-soften')), false);
     log('stop closes the overlay, the audio engine and the Deepgram stream');
+    assert.equal(snapshotOf().call.state, 'ended', 'followers see the call end');
+    assert.match(snapshotOf().notes, /Action items/, 'with the final notes');
 
     // Stopping writes the last lines and refreshes the AI notes one final time.
     const notesNow = doc.namedText('saw-ai-notes')[0];
@@ -447,7 +542,8 @@ print(json.dumps({"first": first.filename, "stored": first.compress_type == 0, "
     assert.ok(doc.text.indexOf('Enterprise map') < doc.text.indexOf('Live transcript'), 'the map section sits above the transcript');
     log('the call\'s Google Doc has the enterprise map section');
 
-    // The popup's Enterprise map button opens the map page, which shows the call's elements.
+    // The popup's Workspace button opens the workspace, which shows the call's elements, its
+    // AI notes and its comments.
     const [mapPage] = await Promise.all([context.waitForEvent('page'), popup.locator('#mapOpen').click()]);
     await mapPage.waitForURL(`chrome-extension://${extId}/map/map.html`, { timeout: 10000 });
     await mapPage.waitForLoadState('domcontentloaded');
@@ -455,13 +551,18 @@ print(json.dumps({"first": first.filename, "stored": first.compress_type == 0, "
     for (const e of named.slice(0, 3)) {
       await waitFor(async () => (await mapPage.getByText(e.name, { exact: false }).count()) > 0, { what: `"${e.name}" on the map page`, timeout: 10000 });
     }
-    log(`popup ▸ Enterprise map opens the map page, showing ${named.slice(0, 3).map((e) => e.name).join(', ')}`);
+    await mapPage.locator('#calltab-notes').click();
+    await mapPage.locator('#callNotes', { hasText: 'Action items' }).waitFor({ timeout: 10000 });
+    await mapPage.locator('#teamNotes').waitFor({ timeout: 10000 });
+    assert.match(await mapPage.locator('#teamNotes').inputValue(), /Agenda: the disputed invoice\nMarco: send the corrected invoice by Friday/);
+    assert.match(await mapPage.locator('#calltab-comments').textContent(), /2/, 'the Comments tab counts the open threads');
+    log(`popup ▸ Workspace opens the workspace: ${named.slice(0, 3).map((e) => e.name).join(', ')} on the map, the AI notes, team notes and comments beside it`);
     await shot(mapPage, 'enterprise-map');
     // A second click focuses the same tab instead of opening another.
     const again = await popup.evaluate(() => chrome.runtime.sendMessage({ target: 'background', type: 'open-map' }));
     assert.equal(again?.reused, true, `open-map reuses the open tab: ${JSON.stringify(again)}`);
     assert.equal(context.pages().filter((p) => p.url().includes('/map/map.html')).length, 1);
-    log('opening the map again focuses the open map tab');
+    log('opening the workspace again focuses the open tab');
     await mapPage.close();
     await popup.close();
 

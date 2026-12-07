@@ -5,7 +5,9 @@ import {
   applyUpdate, boundaryOf, docText, emptyMap, endDiscussion, indexMap, mapStats, normalizeMap, promptView,
   removeDiscussion, startDiscussion, statsLine,
 } from '../../extension/lib/enterprise-map.js';
-import { EnterpriseMapper, MAP_REPLY_SHAPE, MAP_SYSTEM_PROMPT, buildMapRequest, buildMapUserMessage, parseMapReply } from '../../extension/lib/enterprise-mapper.js';
+import {
+  EnterpriseMapper, MAP_REPLY_SHAPE, MAP_SYSTEM_PROMPT, buildMapRequest, buildMapUserMessage, parseMapReply, partialMapReply,
+} from '../../extension/lib/enterprise-mapper.js';
 import { MapSession } from '../../extension/lib/map-session.js';
 import { LiveDoc } from '../../extension/lib/live-doc.js';
 import { replaceNotesRequests } from '../../extension/lib/gdocs.js';
@@ -297,6 +299,41 @@ test('replies are read with a code fence, a stray sentence or trailing commas ar
   for (const bad of ['', 'Nothing new.', '[1, 2]', '{"enterprises": [', 'null', '{"a": }']) assert.equal(parseMapReply(bad), null, bad);
 });
 
+test('a reply still streaming in shows only its complete elements, never half of one', () => {
+  const whole = onboarding();
+  const full = JSON.stringify(whole, null, 1);
+  let last = -1;
+  let grewInside = false;
+  for (let n = 0; n <= full.length; n += 1) {
+    const p = partialMapReply(full.slice(0, n));
+    if (!p) {
+      assert.equal(n, 0);
+      continue;
+    }
+    assert.ok(p.items >= last, `never fewer elements (at ${n})`);
+    last = p.items;
+    for (const [key, value] of Object.entries(p.update)) {
+      if (Array.isArray(value)) {
+        assert.deepEqual(value, whole[key].slice(0, value.length), `${key} at ${n}`);
+        if (value.length && value.length < whole[key].length) grewInside = true;
+      } else {
+        assert.deepEqual(value, whole[key], `${key} at ${n}`);
+      }
+    }
+    if ('questions' in p.update) assert.deepEqual(p.update.questions, whole.questions, 'questions only once the list is complete');
+  }
+  assert.deepEqual(partialMapReply(full).update, whole);
+  assert.ok(grewInside, 'lists show their complete items while the next is written');
+
+  const tricky = '{"org_units": [{"id": "org-a", "name": "A \\"quoted\\" ]} name", "description": "brace } and [ bracket"}, {"id": "org-b", "na';
+  assert.deepEqual(partialMapReply(tricky).update.org_units, [{ id: 'org-a', name: 'A "quoted" ]} name', description: 'brace } and [ bracket' }]);
+  assert.deepEqual(partialMapReply('Here you go:\n```json\n{"questions": ["Who?"], "boundary": {"scope": "x"').update, { questions: ['Who?'] });
+  assert.deepEqual(partialMapReply('{"questions": ["Who?", "Wh'), { update: {}, items: 0 });
+  assert.deepEqual(partialMapReply('{"questions": [], '), { update: { questions: [] }, items: 1 });
+  assert.deepEqual(partialMapReply('{}'), { update: {}, items: 0 });
+  assert.equal(partialMapReply('Thinking about it'), null);
+});
+
 test('a short reply changes only what it names; {} changes nothing', () => {
   const { map } = firstCall();
   // A second enterprise with a unit of its own, so a reply that leaves the enterprise out can't move it.
@@ -410,6 +447,11 @@ test('the mapper streams the reply and reads the JSON', async () => {
   assert.deepEqual(seen[0].body.output_config, { effort: 'low' });
   assert.deepEqual(seen[0].body.thinking, { type: 'between_tools' });
   assert.match(seen[0].headers['anthropic-beta'], /server-side-fallback-2026-07-01/);
+  const parts = [];
+  const streamed = await mapper.update({ userContent: 'x', onPartial: (u) => parts.push(structuredClone(u)) });
+  assert.ok(parts.length >= 4, `parts as the reply streamed in (${parts.length})`);
+  assert.ok(parts[0].enterprises && !parts[0].value_streams, 'the first part comes before the reply is done');
+  assert.deepEqual(parts.at(-1), streamed.update, 'the last part is the whole reply');
   mode = 'fenced';
   assert.deepEqual((await mapper.update({ userContent: 'x' })).update, { questions: ['Who signs off?'] });
   mode = 'grammar';
@@ -561,6 +603,118 @@ test('a call deleted from the map window mid-call comes back with its details', 
   assert.equal(d.title, 'Call 3');
   assert.ok(indexMap(store.s.map).get('org-b'));
   session.stop();
+});
+
+// The map without timestamps, to compare maps merged at different moments.
+const shape = (map) => JSON.parse(JSON.stringify(map, (k, v) => (/(At|Seen)$/.test(k) ? undefined : v)));
+// A reply arriving in parts, as EnterpriseMapper reports them: one list item at a time.
+function inParts(whole) {
+  const parts = [];
+  const so = {};
+  for (const [key, value] of Object.entries(whole)) {
+    if (Array.isArray(value) && key !== 'questions') {
+      for (let i = 1; i <= value.length; i += 1) parts.push({ ...so, [key]: value.slice(0, i) });
+    } else {
+      parts.push({ ...so, [key]: value });
+    }
+    so[key] = value;
+  }
+  return parts;
+}
+
+test('the map fills in while a reply streams in, and the whole reply lands as one update', async () => {
+  const whole = onboarding();
+  const seenWhileStreaming = [];
+  let session;
+  const store = memoryStore();
+  const mapper = {
+    update: async ({ onPartial }) => {
+      for (const part of inParts(whole)) {
+        onPartial(part);
+        await sleep(3);
+      }
+      await sleep(30);
+      seenWhileStreaming.push({ map: structuredClone(store.s.map), doc: session.docText(), saves: store.s.saves });
+      return { update: whole, refusal: false, error: null };
+    },
+  };
+  const events = [];
+  session = new MapSession({
+    mapper, store, discussion: { id: 'd-7', title: 'Call 7' }, emit: (e) => events.push(e),
+    timing: { minLines: 2, minIntervalMs: 10, maxWaitMs: 50, partialGapMs: 10 },
+  });
+  await session.start();
+  const before = structuredClone(store.s.map);
+  const savesAtStart = store.s.saves;
+  say(session, 2);
+  await sleep(5);
+  await session.running;
+  const [during] = seenWhileStreaming;
+  assert.ok(during.saves - savesAtStart >= 3, `the map was saved as the reply came in (${during.saves - savesAtStart} saves)`);
+  assert.ok(during.saves - savesAtStart < inParts(whole).length, 'parts that arrive together are saved once');
+  assert.ok(indexMap(during.map).get('vs-onboard-shipper'), 'streamed elements are on the stored map before the reply ends');
+  assert.equal(during.doc, '', 'the Google Doc waits for the whole reply');
+  const streamingStates = store.s.live.filter((l) => l.state === 'updating' && l.lastChanges.added.length);
+  assert.ok(streamingStates.some((l) => l.lastChanges.added.includes('org-sales') && !l.lastChanges.added.includes('vs-onboard-shipper')));
+  assert.equal(events.at(-1).state, 'updated');
+  assert.match(session.docText(), /Onboard Shipper/);
+  // The same as merging the whole reply at once.
+  const expected = applyUpdate(before, whole, { discussionId: 'd-7', at: T0 }).map;
+  expected.discussions.find((d) => d.id === 'd-7').lines = 2;
+  assert.deepEqual(shape(store.s.map), shape(expected));
+  assert.equal(store.s.map.discussions.find((d) => d.id === 'd-7').updates, 1);
+  assert.ok(store.s.live.at(-1).lastChanges.added.includes('org-sales'), 'the update reports what the reply added');
+  session.stop();
+});
+
+test('a map changed in the map window while a reply streams in keeps that change', async () => {
+  const x = unit({ id: 'org-x', name: 'X' });
+  const y = unit({ id: 'org-y', name: 'Y' });
+  const z = unit({ id: 'org-z', name: 'Z' });
+  const store = memoryStore(firstCall().map);
+  const mapper = {
+    update: async ({ onPartial }) => {
+      onPartial(reply({ org_units: [x] }));
+      await sleep(30);
+      store.s.map = { ...removeDiscussion(store.s.map, 'd-1'), updatedAt: store.s.map.updatedAt + 7 }; // deleted in the map window
+      onPartial(reply({ org_units: [x, y] }));
+      await sleep(30);
+      return { update: reply({ org_units: [x, y, z] }), refusal: false, error: null };
+    },
+  };
+  const session = new MapSession({ mapper, store, discussion: { id: 'd-8' }, timing: { minLines: 1, minIntervalMs: 10, maxWaitMs: 50, partialGapMs: 0 } });
+  await session.start();
+  say(session, 1);
+  await sleep(5);
+  await session.running;
+  assert.deepEqual(store.s.map.discussions.map((d) => d.id), ['d-8'], 'the deleted call stays deleted');
+  const idx = indexMap(store.s.map);
+  for (const id of ['org-x', 'org-y', 'org-z']) assert.ok(idx.get(id), id);
+  assert.ok(!idx.get('org-sales'), 'what only the deleted call mentioned is gone');
+  assert.equal(store.s.map.discussions[0].updates, 1, 'one reply, one update');
+  session.stop();
+});
+
+test('what streamed in before a reply broke off stays on the map', async () => {
+  const store = memoryStore();
+  const mapper = {
+    update: async ({ onPartial }) => {
+      onPartial(reply({ org_units: [unit({ id: 'org-kept', name: 'Kept' })] }));
+      await sleep(20);
+      return { update: null, refusal: false, error: { kind: 'too-long', fatal: false, message: 'The map update was too long and was cut off.' } };
+    },
+  };
+  const events = [];
+  const session = new MapSession({ mapper, store, discussion: { id: 'd-6' }, emit: (e) => events.push(e), timing: { minLines: 1, minIntervalMs: 10, maxWaitMs: 50, partialGapMs: 0 } });
+  await session.start();
+  say(session, 1);
+  await sleep(5);
+  await session.running;
+  assert.ok(indexMap(store.s.map).get('org-kept'));
+  assert.equal(events.at(-1).state, 'error');
+  assert.match(buildMapUserMessage({ map: session.map, discussionId: 'd-6', earlier: [], lines: [{ at: T0, speaker: 'Me', text: 'next' }] }), /Kept/, 'the next request knows it');
+  await session.finish();
+  assert.ok(store.s.map.discussions.find((d) => d.id === 'd-6'), 'a call with streamed elements keeps its record');
 });
 
 // ---------------------------------------------------------------------------

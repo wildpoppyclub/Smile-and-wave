@@ -210,6 +210,18 @@ export class GoogleDocsClient {
     return this.request('POST', `${this.docUrl(documentId)}:batchUpdate`, body);
   }
 
+  /** documents.get with query parameters (a fields mask, tabs, comments modes). */
+  async getDoc(documentId, params = {}) {
+    const q = new URLSearchParams(params).toString();
+    return this.request('GET', `${this.docUrl(documentId)}${q ? `?${q}` : ''}`);
+  }
+
+  /** An empty doc. Returns { documentId, title }. */
+  async createDoc(title) {
+    const doc = await this.request('POST', `${this.docsBase}/v1/documents`, { title });
+    return { documentId: doc.documentId, title: doc.title || title };
+  }
+
   /** Create the call doc from the template. Returns { documentId, title }. */
   async createCallDoc({ title, subtitle }) {
     const doc = await this.request('POST', `${this.docsBase}/v1/documents`, { title });
@@ -255,12 +267,27 @@ export class GoogleDocsClient {
   }
 
   async listShares(documentId) {
-    const q = new URLSearchParams({ fields: 'permissions(id,emailAddress,role,type,displayName)' });
+    const q = new URLSearchParams({ fields: 'permissions(id,emailAddress,domain,role,type,displayName)' });
     const r = await this.request('GET', `${this.permissionsUrl(documentId)}?${q}`);
     return r?.permissions || [];
   }
 
   async unshare(documentId, permissionId) {
     await this.request('DELETE', `${this.permissionsUrl(documentId)}/${encodeURIComponent(permissionId)}`);
+  }
+
+  /** Give a file the same kind of access another file has (no email is sent). */
+  async addPermission(documentId, { type, role, emailAddress, domain }) {
+    const q = new URLSearchParams({ fields: 'id,emailAddress,domain,role,type' });
+    if (type === 'user' || type === 'group') q.set('sendNotificationEmail', 'false');
+    const body = { type, role };
+    if (emailAddress) body.emailAddress = emailAddress;
+    if (domain) body.domain = domain;
+    return this.request('POST', `${this.permissionsUrl(documentId)}?${q}`, body);
+  }
+
+  async updatePermission(documentId, permissionId, role) {
+    const q = new URLSearchParams({ fields: 'id,role' });
+    return this.request('PATCH', `${this.permissionsUrl(documentId)}/${encodeURIComponent(permissionId)}?${q}`, { role });
   }
 }

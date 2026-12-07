@@ -1,8 +1,8 @@
 // Offscreen document: the only extension context that can hold the captured
 // tab stream and run Web Audio during a call. It hosts the Pipeline, the live
-// Google Doc sync, the optional microphone scribe and the enterprise map
-// session, and talks to the service worker by message (offscreen documents
-// only get chrome.runtime).
+// Google Doc sync, the optional microphone scribe, the enterprise map session
+// and the shared workspace that people the doc is shared with follow, and talks
+// to the service worker by message (offscreen documents only get chrome.runtime).
 
 import { EnterpriseMapper } from '../lib/enterprise-mapper.js';
 import { GoogleDocsClient } from '../lib/gdocs.js';
@@ -11,6 +11,7 @@ import { MapSession } from '../lib/map-session.js';
 import { MicScribe } from '../lib/mic-scribe.js';
 import { NotesComposer } from '../lib/notes-composer.js';
 import { Pipeline } from '../lib/pipeline.js';
+import { WorkspacePublisher, buildSnapshot } from '../lib/workspace-share.js';
 
 let pipeline = null;
 let settings = null;
@@ -21,6 +22,9 @@ let mapStarting = null; // a MapSession still loading the map
 let mapper = null;
 let call = null; // { startedAt, host } of the call being listened to
 let finals = []; // every finished caption of this session, to backfill a doc started mid-call
+let publisher = null; // the owner's shared workspace (WorkspacePublisher)
+// What followers of the call see, kept up to date as the call goes on.
+let shared = null; // { state, endedAt, map, live, discussionId, notes, lines }
 let ttsSeq = 0;
 const pendingTts = new Map();
 
@@ -48,8 +52,16 @@ function emit(event) {
     if (finals.length > 2000) finals.splice(0, finals.length - 2000);
     liveDoc?.addLine(captionToLine(event.caption));
     mapSession?.addLine(captionToMapLine(event.caption));
+    const c = event.caption;
+    shareLine({ at: c.startedAt || Date.now(), id: c.id, speakerLabel: c.speakerLabel, original: c.original, polite: c.polite, heat: c.heat });
   }
   emitRaw(event);
+}
+
+function shareLine(line) {
+  if (!shared) return;
+  shared.lines.push(line);
+  if (shared.lines.length > 600) shared.lines.splice(0, shared.lines.length - 600);
 }
 
 function speakBrowser(text, voice = {}) {
@@ -127,6 +139,11 @@ async function startMap() {
     emit: (event) => {
       emitRaw(event);
       if (mapSession === s) liveDoc?.setAppendix(s.docText());
+      if (shared && (mapSession === s || mapStarting === s || event.state === 'ended')) {
+        shared.map = s.map;
+        shared.discussionId = s.id;
+        shared.live = { state: event.state, message: event.message || '', at: event.at, lastChanges: s.lastChanges };
+      }
     },
   });
   mapStarting = s;
@@ -184,6 +201,7 @@ async function startMic() {
       const mine = { ...line, speaker: settings.myName || 'Me' };
       liveDoc?.addLine(mine);
       mapSession?.addLine({ at: mine.at, speaker: mine.speaker, text: mine.text });
+      shareLine({ at: mine.at, speakerLabel: mine.speaker, original: mine.text, polite: mine.text, self: true });
     },
     onError: (e) => emitRaw({ kind: 'notice', level: 'warn', message: `Microphone notes stopped: ${e.message}` }),
   });
@@ -211,35 +229,81 @@ async function stopMic() {
   if (m) await m.stop().catch(() => {});
 }
 
-function startLiveDoc({ documentId, url, title, role, keepNotes }) {
+function startLiveDoc({ documentId, url, title, role, keepNotes, workspaceId, hostName }) {
   stopLiveDoc({ finish: false });
   const composer = keepNotes && settings?.anthropicApiKey
     ? new NotesComposer({ apiKey: settings.anthropicApiKey, baseURL: settings.anthropicBaseUrl, model: settings.model, myName: settings.myName })
     : null;
+  const client = new GoogleDocsClient({ getToken: googleToken });
   liveDoc = new LiveDoc({
-    client: new GoogleDocsClient({ getToken: googleToken }),
+    client,
     documentId,
     url,
     title,
     role,
     composer,
     keepNotes,
-    emit: emitRaw,
+    emit: (event) => {
+      if (event.kind === 'notes' && shared) shared.notes = event.text || '';
+      emitRaw(event);
+    },
   });
   // The owner's doc gets the whole call so far; a contributor only adds from now on.
   liveDoc.start(role === 'owner' ? finals.map(captionToLine).filter((l) => l.text) : []);
   const mapText = mapSession?.docText();
   if (mapText) liveDoc.setAppendix(mapText);
+  if (role === 'owner' && workspaceId) startPublisher({ client, documentId, url, title, workspaceId, hostName, notes: Boolean(composer && keepNotes) });
   startMic();
+}
+
+// The owner shares the call as it goes: people the doc is shared with follow it in Smile & Wave.
+function startPublisher({ client, documentId, url, title, workspaceId, hostName, notes }) {
+  publisher?.stop();
+  const call0 = call;
+  const p = new WorkspacePublisher({
+    client,
+    notesId: documentId,
+    workspaceId,
+    emit: emitRaw,
+    snapshot: () => shared && buildSnapshot({
+      doc: { id: documentId, url, title },
+      host: { name: hostName || settings?.myName || '' },
+      call: {
+        state: shared.state,
+        startedAt: call0?.startedAt,
+        endedAt: shared.endedAt,
+        title: discussionTitle(call0?.startedAt || Date.now()),
+        host: call0?.host || '',
+        discussionId: shared.discussionId,
+        notes,
+        transcript: true,
+      },
+      notes: shared.notes,
+      lines: shared.lines,
+      map: shared.map,
+      live: shared.live,
+      includeOriginals: Boolean(settings?.liveNotesOriginals),
+    }),
+  });
+  publisher = p;
+  p.start();
 }
 
 async function stopLiveDoc({ finish = true } = {}) {
   const d = liveDoc;
+  const p = publisher;
   liveDoc = null;
+  publisher = null;
   await stopMic();
-  if (!d) return;
-  if (finish) await d.finish();
-  else d.stop();
+  if (d) {
+    if (finish) await d.finish();
+    else d.stop();
+  }
+  // Last, so followers get the final notes and map too.
+  if (p) {
+    if (finish) await p.finish().catch(() => {});
+    else p.stop();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -250,6 +314,7 @@ async function start(msg) {
   settings = msg.settings;
   finals = [];
   call = { startedAt: Number(msg.startedAt) || Date.now(), host: typeof msg.host === 'string' ? msg.host : '' };
+  shared = { state: 'live', endedAt: 0, map: null, live: null, discussionId: '', notes: '', lines: [] };
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { mandatory: { chromeMediaSource: 'tab', chromeMediaSourceId: msg.streamId } },
     video: false,
@@ -270,12 +335,14 @@ async function start(msg) {
 async function stop() {
   const p = pipeline;
   pipeline = null;
+  if (shared) Object.assign(shared, { state: 'ended', endedAt: Date.now() });
   if (p) await p.stop();
   await stopMic(); // its last lines reach the map before the map's last update
   // The map's last update goes into the doc before the doc finishes.
   await stopMap({ finish: true });
   await stopLiveDoc({ finish: true });
   call = null;
+  shared = null;
 }
 
 function applySettings(next) {
@@ -315,10 +382,14 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     case 'pause':
       pipeline?.pause();
       mic?.pause(true);
+      if (shared) shared.state = 'paused';
+      publisher?.tick();
       return done();
     case 'resume':
       pipeline?.resume();
       mic?.pause(false);
+      if (shared) shared.state = 'live';
+      publisher?.tick();
       return done();
     case 'settings':
       applySettings(msg.settings);

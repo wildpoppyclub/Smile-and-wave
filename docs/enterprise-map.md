@@ -179,8 +179,9 @@ mention and lists it as outside, with the reason.
 | `docText(map, discussionId)` | plain text of the discussion's map for the call's Google Doc |
 
 `extension/lib/enterprise-mapper.js`: `new EnterpriseMapper({ apiKey, baseURL, model })`,
-`await mapper.update({ userContent, signal })` → `{ update, refusal, error }`; and
-`buildMapUserMessage(...)`, `MAP_SYSTEM_PROMPT`, `MAP_REPLY_SHAPE`, `parseMapReply(text)`.
+`await mapper.update({ userContent, signal, onPartial })` → `{ update, refusal, error }`; and
+`buildMapUserMessage(...)`, `MAP_SYSTEM_PROMPT`, `MAP_REPLY_SHAPE`, `parseMapReply(text)`,
+`partialMapReply(text)`.
 
 A reply is one JSON object in the shape above (the keys of `MAP_REPLY_SHAPE`),
 described in the prompt rather than enforced as a strict schema: a schema for
@@ -191,6 +192,12 @@ short and quick; `applyUpdate` keeps whatever a reply leaves out. `{}` means
 nothing new. `parseMapReply` tolerates a code fence or stray text around the
 object. Thinking is off where the model allows it (`MODEL_PROFILES`), as for
 the rewriter.
+
+Replies stream. `partialMapReply(text)` reads a reply that is still coming in
+and returns `{ update, items }`: every top-level value that is complete and the
+complete items of the list being written (an element shows once all of it has
+arrived; `questions` only once the whole list has). `onPartial(update)` is
+called each time `items` grows.
 
 `extension/lib/map-session.js`, used by the desktop app and the extension's offscreen document:
 
@@ -214,6 +221,16 @@ session.stop();                          // abandon without a last update
 
 It sends Claude the new lines once three have come in (at most about every
 8 s, and a line waits at most 15 s while people talk), one request at a time.
+
+While a reply streams in, the session saves the map with what has arrived so
+far, at most every 300 ms (`partialGapMs`), and reports `updating` with the
+elements added so far in `lastChanges`, so the map window fills in element by
+element. Each part is merged from the map as it was before the reply, so the
+whole reply lands exactly as one update; if the map window changes the map
+meanwhile (deleting a call), the session stops showing parts and merges the
+whole reply into the changed map. `docText()` and the Google Doc only change
+with whole replies. Elements that streamed in before a reply broke off (cut
+off, network) stay on the map.
 
 `LiveDoc` (`extension/lib/live-doc.js`) gets `liveDoc.setAppendix(text)`: the
 text is written under the AI notes in the call's Google Doc and kept up to date.

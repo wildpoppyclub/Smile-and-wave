@@ -177,14 +177,14 @@ function renderMap(here) {
   if (!settings) return;
   if (!settings.enterpriseMap) {
     pill.textContent = 'Off';
-    line.textContent = 'Turn it on in Settings ▸ Enterprise map.';
+    line.textContent = 'Notes and transcript. The enterprise map is off (Settings ▸ Enterprise map).';
   } else if (!settings.anthropicApiKey) {
     pill.textContent = 'Off';
     pill.classList.add('warn');
-    line.textContent = 'Needs a Claude key (Settings ▸ API keys).';
+    line.textContent = 'Notes and transcript. The map needs a Claude key (Settings ▸ API keys).';
   } else if (!here) {
     pill.textContent = 'On';
-    line.textContent = 'Value streams, capabilities and the organization, sketched while you talk.';
+    line.textContent = 'Notes, transcript and the enterprise map in one window.';
   } else if (!map) {
     pill.textContent = 'Live';
     pill.classList.add('live');

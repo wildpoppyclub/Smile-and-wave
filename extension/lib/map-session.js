@@ -13,6 +13,7 @@ export const MAP_TIMING = {
   retryMs: 20000, // after a passing error
   maxBatch: 80, // lines per request
   earlier: 12, // lines already mapped, sent again for context
+  partialGapMs: 300, // while a reply streams in, the map is saved at most this often
 };
 
 export class MapSession {
@@ -31,7 +32,8 @@ export class MapSession {
     this.emitFn = emit;
     this.t = { ...MAP_TIMING, ...timing };
     this.now = now;
-    this.map = normalizeMap(null);
+    this.map = normalizeMap(null); // the stored map as we last wrote it, part replies included
+    this.docMap = this.map; // the same after the last whole reply: the doc never shows half a reply
     this.seen = []; // every line, in order
     this.fresh = []; // lines not mapped yet
     this.lineCount = 0;
@@ -50,6 +52,7 @@ export class MapSession {
   async start() {
     this.discussion.startedAt = this.now();
     this.map = startDiscussion(normalizeMap(await this.store.load()), this.discussion);
+    this.docMap = this.map;
     await this.store.save(this.map);
     this.report('listening');
   }
@@ -68,7 +71,7 @@ export class MapSession {
 
   /** The call's map as plain text for the Google Doc ('' until there is something). */
   docText() {
-    return docText(this.map, this.id);
+    return docText(this.docMap, this.id);
   }
 
   stats() {
@@ -109,9 +112,14 @@ export class MapSession {
     this.report('updating');
     this.abort = new AbortController();
     const userContent = buildMapUserMessage({ map: this.map, discussionId: this.id, earlier, lines: batch, final });
-    const { update, refusal, error } = await this.mapper.update({ userContent, signal: this.abort.signal, effort: final ? 'medium' : 'low' });
+    const streaming = this.streamIn();
+    const { update, refusal, error } = await this.mapper.update({
+      userContent, signal: this.abort.signal, effort: final ? 'medium' : 'low', onPartial: streaming.take,
+    });
     this.abort = null;
+    const part = await streaming.close();
     if (this.stopped) return;
+    // What streamed in before an error or a refusal stays: each element in it was complete.
     if (error) {
       if (error.kind === 'aborted') return;
       if (error.fatal) {
@@ -132,19 +140,93 @@ export class MapSession {
       return;
     }
     // Merge into the stored map, not our copy: the map window may have changed it.
-    let current = normalizeMap(await this.store.load());
-    if (!current.discussions.some((d) => d.id === this.id)) {
-      current = startDiscussion(current, this.discussion);
-    }
+    const current = this.withCall(normalizeMap(await this.store.load()));
     const at = this.now();
-    const { map, changes } = applyUpdate(current, update, { discussionId: this.id, at });
+    // Merged from the map as it was before the reply, the whole reply lands exactly
+    // as if nothing had streamed in, unless something else wrote the map meanwhile.
+    const untouched = part.base && part.savedAt && current.updatedAt === part.savedAt;
+    const fromBase = part.base ? applyUpdate(part.base, update, { discussionId: this.id, at }) : null;
+    const merged = untouched ? fromBase : applyUpdate(current, update, { discussionId: this.id, at });
+    const { map } = merged;
+    const { changes } = fromBase || merged; // what the reply added, even when parts of it were shown already
     const d = map.discussions.find((x) => x.id === this.id);
-    if (d) d.lines = this.lineCount;
+    if (d) {
+      d.lines = this.lineCount;
+      if (part.savedAt && !untouched) d.updates = Math.min(d.updates, part.baseUpdates + 1); // one reply, one update
+    }
     this.map = map;
+    this.docMap = map;
     await this.store.save(map);
     if (this.stopped) return;
     this.lastChanges = { ...changes, at };
     this.report('updated');
+  }
+
+  /** The stored map with this call's record in it (the map window may have deleted it). */
+  withCall(map) {
+    return map.discussions.some((d) => d.id === this.id) ? map : startDiscussion(map, this.discussion);
+  }
+
+  /**
+   * Shows a reply on the map while it streams in. Each part is merged from the
+   * map as it was before the reply (`base`), so the last part shown is the whole
+   * reply so far and nothing is merged twice. Saves are spaced out; parts that
+   * arrive meanwhile are skipped for the newest. Stops as soon as something else
+   * writes the map. `close()` resolves once the last save is done.
+   */
+  streamIn() {
+    const s = { base: null, baseUpdates: 0, savedAt: 0, next: null, chain: null, closed: false, lastSave: 0, foreign: false };
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const show = async () => {
+      try {
+        while (s.next && !s.closed && !this.stopped) {
+          const wait = s.lastSave + this.t.partialGapMs - this.now();
+          if (wait > 0) {
+            await sleep(wait);
+            continue;
+          }
+          const update = s.next;
+          s.next = null;
+          const current = normalizeMap(await this.store.load());
+          if (!s.base) {
+            s.base = this.withCall(current);
+            s.baseUpdates = s.base.discussions.find((d) => d.id === this.id)?.updates || 0;
+          } else if (current.updatedAt !== s.savedAt) {
+            s.foreign = true; // the map window changed the map: the whole reply merges into that
+            return;
+          }
+          if (s.closed || this.stopped) return;
+          const at = this.now();
+          const { map, changes } = applyUpdate(s.base, update, { discussionId: this.id, at });
+          const d = map.discussions.find((x) => x.id === this.id);
+          if (d) d.lines = this.lineCount;
+          await this.store.save(map);
+          s.savedAt = map.updatedAt;
+          s.lastSave = this.now();
+          this.map = map;
+          if (this.stopped) return;
+          this.lastChanges = { ...changes, at };
+          this.report('updating');
+        }
+      } catch {
+        /* showing part of a reply is best effort: the whole reply still lands */
+      } finally {
+        s.chain = null;
+      }
+    };
+    return {
+      take: (update) => {
+        if (s.closed || s.foreign || this.stopped) return;
+        s.next = update;
+        if (!s.chain) s.chain = show();
+      },
+      close: async () => {
+        s.closed = true;
+        s.next = null;
+        if (s.chain) await s.chain;
+        return s;
+      },
+    };
   }
 
   /** The last update, then mark the call ended. */
@@ -164,6 +246,7 @@ export class MapSession {
         if (d) d.lines = this.lineCount;
       }
       this.map = ended;
+      this.docMap = ended;
       await this.store.save(ended);
     } finally {
       this.stopped = true;

@@ -351,21 +351,34 @@ export async function startMockServer({ cert, key, fixturesDir, port = 0 }) {
       }
       const m = url.pathname.match(/^\/v1\/documents\/([^/:]+)(:batchUpdate)?$/);
       const doc = m && google.docs.get(decodeURIComponent(m[1]));
-      if (!doc) return json(res, 404, { error: { code: 404, message: 'Requested entity was not found.' } });
-      const allowed = doc.permissions.some((p) => p.emailAddress === email && ['owner', 'writer'].includes(p.role));
-      if (!allowed) return json(res, 403, { error: { code: 403, message: 'The caller does not have permission' } });
+      const role = doc?.roleOf(email) || '';
+      if (!doc || !role) return json(res, 404, { error: { code: 404, message: 'Requested entity was not found.' } });
       if (m[2] && req.method === 'POST') {
         const body = JSON.parse(await readBody(req));
-        log.docsCalls.push({ op: 'batchUpdate', email, id: doc.documentId, n: body.requests.length, writeControl: body.writeControl || null });
+        // Editors write; people who may comment can add comments and replies only.
+        const commentsOnly = body.requests.length > 0 && body.requests.every((r) => r.insertComment || r.addCommentReply);
+        if (!(role === 'owner' || role === 'writer' || (commentsOnly && role === 'commenter'))) {
+          return json(res, 403, { error: { code: 403, message: 'The caller does not have permission' } });
+        }
+        log.docsCalls.push({ op: 'batchUpdate', email, id: doc.documentId, n: body.requests.length, writeControl: body.writeControl || null, kinds: body.requests.map((r) => Object.keys(r)[0]) });
+        let replies;
         try {
-          doc.apply(body.requests);
+          replies = doc.apply(body.requests, { author: email, targetRevisionId: body.writeControl?.targetRevisionId || '', requiredRevisionId: body.writeControl?.requiredRevisionId || '' });
         } catch (e) {
           return json(res, 400, { error: { code: 400, message: String(e.message) } });
         }
-        return json(res, 200, { documentId: doc.documentId, replies: [], writeControl: { requiredRevisionId: `rev${doc.revision}` } });
+        return json(res, 200, { documentId: doc.documentId, replies, writeControl: { requiredRevisionId: `rev${doc.revision}` } });
       }
-      log.docsCalls.push({ op: 'get', email, id: doc.documentId, fields: url.searchParams.get('fields') });
-      return json(res, 200, doc.toJSON());
+      const q = url.searchParams;
+      const mode = q.get('commentsViewMode');
+      if (mode && !['COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS', 'COMMENTS_VIEW_MODE_INCLUDED'].includes(mode)) {
+        return json(res, 400, { error: { code: 400, message: `Invalid value at 'comments_view_mode' (${mode})` } });
+      }
+      if (mode === 'COMMENTS_VIEW_MODE_INCLUDED' && q.get('suggestionsViewMode') !== 'SUGGESTIONS_INLINE') {
+        return json(res, 400, { error: { code: 400, message: 'Comments can only be included with suggestionsViewMode SUGGESTIONS_INLINE.' } });
+      }
+      log.docsCalls.push({ op: 'get', email, id: doc.documentId, fields: q.get('fields') });
+      return json(res, 200, doc.toJSON({ viewer: email, tabs: q.get('includeTabsContent') === 'true', comments: Boolean(mode) }));
     }
 
     // --- Google Drive sharing -----------------------------------------------
@@ -374,18 +387,36 @@ export async function startMockServer({ cert, key, fixturesDir, port = 0 }) {
       if (!email) return json(res, 401, { error: { code: 401, message: 'Invalid Credentials' } });
       const m = url.pathname.match(/^\/drive\/v3\/files\/([^/]+)\/permissions(?:\/([^/]+))?$/);
       const doc = m && google.docs.get(decodeURIComponent(m[1]));
-      if (!doc || doc.owner !== email) return json(res, 404, { error: { code: 404, message: 'File not found.' } });
+      const role = doc?.roleOf(email) || '';
+      if (!doc || !role) return json(res, 404, { error: { code: 404, message: 'File not found.' } });
+      const may = req.method === 'GET' ? ['owner', 'writer'].includes(role) : role === 'owner';
+      if (!may) return json(res, 403, { error: { code: 403, message: 'The user does not have sufficient permissions for this file.' } });
       if (req.method === 'POST') {
         const body = JSON.parse(await readBody(req));
-        const p = { id: `perm-${doc.permissions.length + 1}`, type: body.type, role: body.role, emailAddress: body.emailAddress, notified: url.searchParams.get('sendNotificationEmail') === 'true', message: url.searchParams.get('emailMessage') || '' };
+        google.permSeq = (google.permSeq || 0) + 1;
+        const p = {
+          id: `perm-${google.permSeq}`, type: body.type, role: body.role,
+          ...(body.emailAddress ? { emailAddress: body.emailAddress } : {}), ...(body.domain ? { domain: body.domain } : {}),
+          notified: url.searchParams.get('sendNotificationEmail') === 'true', message: url.searchParams.get('emailMessage') || '',
+        };
         doc.permissions.push(p);
+        log.docsCalls.push({ op: 'share', email, id: doc.documentId, to: p.emailAddress || p.domain || p.type, role: p.role, notified: p.notified });
         return json(res, 200, p);
       }
-      if (req.method === 'DELETE' && m[2]) {
-        doc.permissions = doc.permissions.filter((p) => p.id !== decodeURIComponent(m[2]));
+      const perm = m[2] && doc.permissions.find((p) => p.id === decodeURIComponent(m[2]));
+      if (req.method === 'PATCH' && perm) {
+        const body = JSON.parse(await readBody(req));
+        if (perm.role === 'owner') return json(res, 403, { error: { code: 403, message: 'The owner keeps the owner role.' } });
+        perm.role = body.role;
+        return json(res, 200, { id: perm.id, role: perm.role });
+      }
+      if (req.method === 'DELETE' && perm) {
+        if (perm.role === 'owner') return json(res, 403, { error: { code: 403, message: 'The owner of a file cannot be removed.' } });
+        doc.permissions = doc.permissions.filter((p) => p !== perm);
         res.writeHead(204);
         return res.end();
       }
+      if (req.method !== 'GET') return json(res, 404, { error: { code: 404, message: 'Permission not found.' } });
       return json(res, 200, { permissions: doc.permissions });
     }
     if (host === 'docs.google.com') {

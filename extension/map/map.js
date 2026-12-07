@@ -1,20 +1,31 @@
-// The enterprise map window: one page for the desktop app and the Chrome
-// extension. It reads the map and the live state from chrome.storage and
-// re-renders when either changes, keeping scroll, selection and the
-// organization map's positions and zoom.
+// The workspace window: one page for the desktop app and the Chrome extension.
+// The call's AI notes and live transcript sit beside the enterprise map, so
+// nobody has to switch between the Google Doc and the map during a call.
+// It shows what its source sends (callSource() in workspace-source.js: this
+// device's chrome.storage, or the host's snapshot of a call being followed):
+// the map, the live state and the call, and re-renders the part that changed,
+// keeping scroll, selection and the organization map's positions and zoom.
+// The call column is call-column.js; who else is here, sharing, comments,
+// team notes and following someone else's call are collab.js.
 //
 // Everything in the map was written by a model reading other people's words,
 // so the DOM is built with createElement/textContent only, never innerHTML.
 
 import {
-  MAP_KEY, MAP_LIVE_KEY, LABELS, EXTERNAL_KINDS,
+  LABELS, EXTERNAL_KINDS,
   normalizeMap, indexMap, boundaryOf, mapStats, statsLine, removeDiscussion,
 } from '../lib/enterprise-map.js';
 import { layoutOrg, outlineAround, edgeAnchor, nodeLabel, boundsOf } from './map-layout.js';
 import { mapToMarkdown, mapToJson, exportFilename, formatDate } from './map-export.js';
+import { h, s, SVG_NS } from './dom.js';
+import { createCallColumn } from './call-column.js';
+import { createCollab } from './collab.js';
+import { commentTarget } from './collab-view.js';
 
 const FRESH_MS = 6000;
-const SVG_NS = 'http://www.w3.org/2000/svg';
+// While Claude's reply streams in, the map is saved several times a second;
+// storage-driven re-renders wait at least this long after the last one.
+const MIN_RENDER_GAP_MS = 250;
 const TIERS = ['strategic', 'core', 'supporting'];
 const TYPE_LABEL = { enterprise: 'Enterprise', orgUnit: 'Organization unit', capability: 'Capability', valueStream: 'Value stream', stage: 'Value stream stage', relationship: 'Relationship' };
 const DIRECTED = new Set(['serves', 'supplies', 'regulates', 'oversees', 'reports_to', 'hands_off_to']);
@@ -39,36 +50,47 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 
-// ---------- DOM helpers ----------
+// Working together on the call (Google Docs carries it): comments, team
+// notes, who is here, sharing, and following someone else's call.
+const collab = createCollab({
+  onSource: (next) => connect(next),
+  findElement,
+  selectElement: (id) => { select(id); revealSelected(); },
+  refreshCall: (tabs) => call.refresh(tabs),
+  toast,
+});
 
-function h(tag, attrs = {}, ...children) {
-  const el = document.createElement(tag);
-  setAttrs(el, attrs);
-  append(el, children);
-  return el;
+// The call's notes, transcript and comments, beside the map.
+const call = createCallColumn({
+  shownDiscussionId: () => (state.loaded ? currentDiscussionId() : null),
+  discussionIds: () => state.map.discussions.map((d) => d.id),
+  onLiveChange: () => renderLive(),
+  extraTabs: [collab.commentsTab],
+  notesExtra: () => collab.teamNotesNode(),
+  noCall: () => collab.noCall(),
+  noCallKey: () => collab.noCallKey(),
+});
+
+/** A map element's id from its kind and name (how comments name them), or null. */
+function findElement(type, name) {
+  const n = String(name || '').trim().toLowerCase();
+  if (!n) return null;
+  const m = state.map;
+  const lists = { enterprise: m.enterprises, orgUnit: m.orgUnits, capability: m.capabilities, valueStream: m.valueStreams, stage: m.valueStreams.flatMap((v) => v.stages) };
+  return arr(lists[type]).find((x) => String(x.name || '').trim().toLowerCase() === n)?.id || null;
 }
 
-function s(tag, attrs = {}, ...children) {
-  const el = document.createElementNS(SVG_NS, tag);
-  setAttrs(el, attrs);
-  append(el, children);
-  return el;
+// The selected element as something to comment on.
+function selectedTarget(ctx) {
+  const id = state.selected;
+  const item = id && ctx.idx.get(id);
+  return item ? commentTarget(ctx.idx.type(id), item.name) : null;
 }
 
-function setAttrs(el, attrs) {
-  for (const [k, v] of Object.entries(attrs || {})) {
-    if (v === false || v === null || v === undefined) continue;
-    if (k === 'class') el.setAttribute('class', Array.isArray(v) ? v.filter(Boolean).join(' ') : v);
-    else if (k === 'text') el.textContent = v;
-    else el.setAttribute(k, v === true ? '' : String(v));
-  }
-}
-
-function append(el, children) {
-  for (const c of children.flat(Infinity)) {
-    if (c === null || c === undefined || c === false) continue;
-    el.append(typeof c === 'string' || typeof c === 'number' ? document.createTextNode(String(c)) : c);
-  }
+// After a comment's element link selects it: bring it into view.
+function revealSelected() {
+  if (!state.selected || state.tab === 'organization') return;
+  document.querySelector(`#view [data-id="${CSS.escape(state.selected)}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
 // ---------- context for one render ----------
@@ -183,10 +205,16 @@ function ago(ms) {
 
 function renderLive() {
   const live = state.live;
+  const callState = call.view?.state;
   const el = $('live');
   const dot = el.querySelector('.dot');
   let text = 'Not listening'; let cls = '';
-  if (live && live.state) {
+  // The call's own state wins when it is paused, or when the map is off for it.
+  if (callState === 'paused') {
+    text = 'Paused'; cls = 'paused';
+  } else if ((!live || !live.state || live.state === 'ended') && callState === 'live') {
+    text = 'Listening'; cls = 'live';
+  } else if (live && live.state) {
     const at = live.lastChanges?.at || live.at;
     switch (live.state) {
       case 'listening': text = 'Listening'; cls = 'live'; break;
@@ -196,6 +224,8 @@ function renderLive() {
       case 'ended': text = 'Call ended'; break;
       default: text = String(live.state);
     }
+  } else if (callState === 'ended') {
+    text = 'Call ended';
   }
   dot.className = `dot ${cls}`;
   $('liveText').textContent = text;
@@ -639,6 +669,7 @@ function discussionsList(ctx) {
       h('div', { class: 'disc-actions' },
         isCur ? null : h('button', { type: 'button', class: 'btn btn-secondary btn-small', 'data-pick': d.id }, 'Show'),
         isLive ? h('span', { class: 'muted small' }, 'In progress')
+          : !source?.saveMap ? null
           : confirming
             ? [h('button', { type: 'button', class: 'btn btn-danger btn-small', 'data-delete-confirm': d.id }, 'Delete for good'),
               h('button', { type: 'button', class: 'btn btn-ghost btn-small', 'data-delete-cancel': '' }, 'Cancel')]
@@ -776,19 +807,40 @@ function render() {
     if (!state.view || state.viewKey !== key) { state.viewKey = key; fitOrg(built); }
     else applyView(built.querySelector('.org-svg'));
   }
-  $('side').replaceChildren(...renderSide(ctx));
+  // The side panel is redrawn, except its comments (collab.js), which are kept
+  // as they are so nobody loses what they were typing.
+  const side = $('side');
+  const keep = collab.sideNode;
+  for (const el of [...side.children]) if (el !== keep) el.remove();
+  if (keep.parentNode !== side) side.append(keep);
+  const parts = document.createDocumentFragment();
+  parts.append(...renderSide(ctx));
+  side.insertBefore(parts, keep);
+  collab.showTarget(selectedTarget(ctx));
   restoreScroll();
 
   if (focusId && focusIn) {
     const again = $(focusIn).querySelector(`[data-id="${CSS.escape(focusId)}"]`);
     if (again) again.focus({ preventScroll: true });
   }
+  call.renderNote();
+  lastRenderAt = performance.now();
 }
 
+// Storage-driven renders: at most one per frame, and spaced out while the
+// map streams in, so a burst of saves costs a few renders, not dozens.
 let raf = 0;
+let renderTimer = 0;
+let lastRenderAt = 0;
 function scheduleRender() {
-  if (raf) return;
-  raf = requestAnimationFrame(() => { raf = 0; render(); });
+  if (raf || renderTimer) return;
+  const go = () => {
+    renderTimer = 0;
+    raf = requestAnimationFrame(() => { raf = 0; render(); });
+  };
+  const wait = MIN_RENDER_GAP_MS - (performance.now() - lastRenderAt);
+  if (wait > 0) renderTimer = setTimeout(go, wait);
+  else go();
 }
 
 // ---------- actions ----------
@@ -837,7 +889,8 @@ async function deleteDiscussion(id) {
   state.confirmDelete = null;
   if (state.pinned === id) state.pinned = null;
   try {
-    await globalThis.chrome?.storage?.local?.set({ [MAP_KEY]: next });
+    if (!source?.saveMap) throw new Error('this map is read-only');
+    await source.saveMap(next);
     state.map = normalizeMap(next);
     toast('Discussion deleted');
   } catch (err) {
@@ -850,6 +903,7 @@ function installEvents() {
   document.addEventListener('click', (e) => {
     const t = e.target;
     if (!(t instanceof Element)) return;
+    if (t.closest('.side-comments, dialog')) return; // collab.js handles its own
     const zoom = t.closest('[data-zoom]');
     if (zoom) {
       if (zoom.dataset.zoom === 'fit') fitOrg(document.querySelector('.org'));
@@ -871,7 +925,8 @@ function installEvents() {
   });
   document.addEventListener('keydown', (e) => {
     const t = e.target;
-    if (e.key === 'Escape' && state.selected) { state.selected = null; render(); return; }
+    const typing = t instanceof Element && t.closest('dialog, textarea, input, select');
+    if (e.key === 'Escape' && state.selected && !typing) { state.selected = null; render(); return; }
     if ((e.key === 'Enter' || e.key === ' ') && t instanceof Element && t.dataset?.id && t.tagName !== 'BUTTON') {
       e.preventDefault();
       select(t.dataset.id);
@@ -931,6 +986,8 @@ function installEvents() {
     saveText(exportFilename(state.map, null, 'json'), mapToJson(state.map), 'application/json');
   });
   installOrgPointer($('view'));
+  call.install();
+  collab.install();
   window.addEventListener('resize', () => {
     if (state.tab === 'organization' && state.view) applyView(document.querySelector('.org-svg') || document.createElementNS(SVG_NS, 'svg'));
   });
@@ -945,7 +1002,40 @@ function setTab(tab) {
   render();
 }
 
-// ---------- storage ----------
+// ---------- source ----------
+
+let source = null;
+
+// Shows a source's map, live state and call; the first snapshot draws at once.
+function applySnapshot(u, { initial = false } = {}) {
+  let dirty = false;
+  if ('map' in u) { state.map = normalizeMap(u.map); dirty = true; }
+  if ('live' in u) { state.live = u.live || null; dirty = true; }
+  if (initial) {
+    state.loaded = true;
+    call.load(u);
+    render();
+  } else {
+    // The call column redraws itself; the map does not re-render for it.
+    call.update(u);
+    if (dirty) scheduleRender();
+  }
+  // This device's own call decides which Google Doc comments and team notes come from.
+  if ('callView' in u && source?.kind === 'local') collab.setCallView(call.view);
+  if ('map' in u) collab.mapChanged();
+}
+
+/** Switch what the workspace shows (collab.js picks it with callSource()). */
+async function connect(next) {
+  source?.stop();
+  source = next;
+  state.loaded = false;
+  state.pinned = null;
+  state.confirmDelete = null;
+  await next.start((u, info) => {
+    if (source === next) applySnapshot(u, info);
+  });
+}
 
 async function load() {
   try {
@@ -955,25 +1045,7 @@ async function load() {
     if (sc === 'whole' || sc === 'inside') state.scope = sc;
   } catch { /* private mode */ }
   installEvents();
-  const api = globalThis.chrome?.storage;
-  if (!api?.local) {
-    render();
-    return;
-  }
-  const [local, session] = await Promise.all([
-    api.local.get(MAP_KEY).catch(() => ({})),
-    api.session?.get ? api.session.get(MAP_LIVE_KEY).catch(() => ({})) : Promise.resolve({}),
-  ]);
-  state.map = normalizeMap(local?.[MAP_KEY]);
-  state.live = session?.[MAP_LIVE_KEY] || null;
-  state.loaded = true;
-  render();
-  api.onChanged.addListener((changes, area) => {
-    let dirty = false;
-    if (area === 'local' && changes[MAP_KEY]) { state.map = normalizeMap(changes[MAP_KEY].newValue); dirty = true; }
-    if (area === 'session' && changes[MAP_LIVE_KEY]) { state.live = changes[MAP_LIVE_KEY].newValue || null; dirty = true; }
-    if (dirty) scheduleRender();
-  });
+  await collab.start();
 }
 
 load();

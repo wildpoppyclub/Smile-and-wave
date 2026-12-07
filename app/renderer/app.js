@@ -13,6 +13,7 @@ import { MapSession } from '/extension/lib/map-session.js';
 import { MicScribe } from '/extension/lib/mic-scribe.js';
 import { NotesComposer } from '/extension/lib/notes-composer.js';
 import { buildOdt, odtFilename } from '/extension/lib/odt.js';
+import { WorkspacePublisher, buildSnapshot, createWorkspace } from '/extension/lib/workspace-share.js';
 import { Pipeline } from '/extension/lib/pipeline.js';
 import { loadSettings, missingKeys, normalizeSettings, overlayPrefs, saveSettings } from '/extension/lib/settings.js';
 import { formatTranscript, transcriptFilename } from '/extension/lib/transcript.js';
@@ -66,6 +67,10 @@ let micSeq = 0;
 let liveDoc = null; // the call's Google Doc (LiveDoc)
 let docState = null; // { documentId, state, title, url, lines, message } for the doc line
 let mapSession = null; // the call's enterprise map (MapSession)
+let lastNotes = ''; // the call's latest AI notes (from its Google Doc)
+let lastCall = null; // { startedAt, endedAt, host, discussionId } of the call that ended
+let callLines = []; // the call's final lines, both sides, for the shared workspace (whatever keepTranscript says)
+let publisher = null; // the shared workspace that people the doc is shared with follow (WorkspacePublisher)
 let mapState = null; // { state, message, stats } for the map line
 let mapShown = null; // the MapSession the map line follows (the last call's while it finishes)
 let mapSummary = ''; // what the whole stored map holds, for the Enterprise map row
@@ -685,6 +690,7 @@ function micMeter(v) {
 function addMine({ at, text }) {
   if (!session || !text?.trim()) return;
   const entry = { at, id: `mic-${++micSeq}`, speakerLabel: settings?.myName || 'You', original: text, polite: text, heat: null, source: 'mic', self: true };
+  shareLine(entry);
   if (settings?.keepTranscript !== false) {
     transcript.push(entry);
     if (transcript.length > 2000) transcript.splice(0, transcript.length - 2000);
@@ -742,10 +748,24 @@ async function startDoc() {
     const composer = keepNotes && settings?.anthropicApiKey
       ? new NotesComposer({ apiKey: settings.anthropicApiKey, baseURL: settings.anthropicBaseUrl, model: settings.model, myName: settings.myName })
       : null;
-    docState = { documentId, state: 'ready', title, url, lines: 0, message: '' };
+    // The doc the people it is shared with follow the call from (see workspace-share.js).
+    let workspaceId = '';
+    if (settings?.liveNotesWorkspace !== false) {
+      workspaceId = await createWorkspace(client, { notesId: documentId, notesTitle: title }).catch((e) => {
+        showNotice(`The shared workspace could not be made, so people can't follow the call in Smile & Wave (${e.message}). The doc works as usual.`);
+        return '';
+      });
+    }
+    if (session !== run) {
+      docState = { documentId, state: 'stopped', title, url, lines: 0, message: '' };
+      return;
+    }
+    const notes = Boolean(composer && keepNotes);
+    docState = { documentId, state: 'ready', title, url, lines: 0, message: '', workspaceId, notes };
     liveDoc = new LiveDoc({ client, documentId, url, title, role: 'owner', composer, keepNotes, emit: onDocEvent });
     liveDoc.start(transcript.map(docLine)); // everything said so far
     if (mapSession) liveDoc.setAppendix(mapSession.docText());
+    if (workspaceId) startPublisher({ client, run, documentId, url, title, workspaceId, notes });
   } catch (e) {
     docState = { documentId: '', state: 'error', title, url: '', lines: 0, message: `Could not start the Google Doc: ${e.message}` };
   } finally {
@@ -759,16 +779,66 @@ function onDocEvent(ev) {
     docState = { ...docState, state: ev.state, lines: ev.lines ?? docState.lines, message: ev.message || '' };
   } else if (ev.kind === 'notes') {
     docState = { ...docState, notesAt: ev.at };
+    lastNotes = ev.text || '';
   }
   render();
+}
+
+function shareLine(entry) {
+  callLines.push(entry);
+  if (callLines.length > 600) callLines.splice(0, callLines.length - 600);
+}
+
+// The owner shares the call as it goes: people the doc is shared with follow it in Smile & Wave.
+function startPublisher({ client, run, documentId, url, title, workspaceId, notes }) {
+  publisher?.stop();
+  let warned = false;
+  publisher = new WorkspacePublisher({
+    client,
+    notesId: documentId,
+    workspaceId,
+    emit: (ev) => {
+      if (ev.state === 'error' && !warned) {
+        warned = true; // once: it keeps trying
+        showNotice(ev.message);
+      }
+    },
+    snapshot: () => {
+      const live = session === run;
+      const m = mapShown;
+      return buildSnapshot({
+        doc: { id: documentId, url, title },
+        host: { name: settings?.myName || google.email.split('@')[0] },
+        call: {
+          state: live ? (run.paused ? 'paused' : 'live') : 'ended',
+          startedAt: run.startedAt,
+          endedAt: live ? 0 : lastCall?.endedAt || Date.now(),
+          title: callTitle(run.startedAt),
+          host: run.host || 'desktop app',
+          discussionId: m?.id || '',
+          notes,
+          transcript: true,
+        },
+        notes: lastNotes,
+        lines: callLines,
+        map: m?.map || null,
+        live: m && mapState ? { state: mapState.state, message: mapState.message, at: mapState.at, lastChanges: m.lastChanges } : null,
+        includeOriginals: Boolean(settings?.liveNotesOriginals),
+      });
+    },
+  });
+  publisher.start();
 }
 
 /** @param {Promise<string>} mapDone the call's final map text, written under the AI notes before the doc closes */
 async function stopDoc(mapDone = Promise.resolve('')) {
   const d = liveDoc;
+  const p = publisher;
   liveDoc = null;
+  publisher = null;
   if (!d) {
     await mapDone.catch(() => '');
+    await p?.finish().catch(() => {});
     return;
   }
   docState = { ...docState, state: 'finishing' };
@@ -776,6 +846,7 @@ async function stopDoc(mapDone = Promise.resolve('')) {
   const text = await mapDone.catch(() => '');
   if (text) d.setAppendix(text);
   await d.finish().catch(() => {}); // the last lines and a last notes pass
+  await p?.finish().catch(() => {}); // followers get the final notes and map too
 }
 
 function renderDoc() {
@@ -845,7 +916,7 @@ async function startMap() {
 
 function onMapEvent(m, ev) {
   if (m !== mapShown) return; // an earlier call finishing after a new one started
-  mapState = { state: ev.state, message: ev.message || '', stats: ev.stats };
+  mapState = { state: ev.state, message: ev.message || '', stats: ev.stats, at: ev.at };
   if (ev.state === 'updated' && m === mapSession) liveDoc?.setAppendix(m.docText());
   render();
 }
@@ -997,6 +1068,7 @@ function onEvent(ev) {
       if (ev.final) {
         const c = ev.caption;
         const entry = { at: c.startedAt || Date.now(), id: c.id, speakerLabel: c.speakerLabel, original: c.original, polite: c.polite, heat: c.heat, temperature: c.temperature, source: c.source };
+        shareLine(entry);
         if (settings?.keepTranscript !== false) {
           transcript.push(entry);
           if (transcript.length > 2000) transcript.splice(0, transcript.length - 2000);
@@ -1049,6 +1121,9 @@ async function start() {
     await p.start();
     pipeline = p;
     transcript = [];
+    callLines = [];
+    lastNotes = '';
+    lastCall = null;
     session = {
       startedAt: Date.now(),
       status: 'listening',
@@ -1086,6 +1161,7 @@ async function stop(reason = 'user', message = '') {
   if (p) await p.stop().catch(() => {});
   await stopMic(); // its last sentence still reaches the transcript and the doc
   stopChromeSpeech();
+  if (session) lastCall = { startedAt: session.startedAt, endedAt: Date.now(), host: session.host || '', discussionId: mapShown?.id || '' };
   stopDoc(stopMap()).then(render);
   if (session) sawApp.relay({ type: 'saw:ended', reason, message });
   session = null;
@@ -1117,7 +1193,7 @@ async function exportOdt() {
   const bytes = buildOdt({
     title: 'Call notes · Smile & Wave',
     subtitle: `${m.host} · ${new Date(m.startedAt).toLocaleString()}`,
-    notes: '',
+    notes: lastNotes,
     entries: transcript,
     includeOriginals: settings?.liveNotesOriginals,
   });
@@ -1154,7 +1230,46 @@ function shortcutKeys() {
   });
 }
 
+// ---------------------------------------------------------------------------
+// The workspace window reads the call from chrome.storage.session, as in the
+// Chrome extension: the transcript, the AI notes and the call's status.
+
+function callView() {
+  const c = session || lastCall;
+  if (!c?.startedAt) return null;
+  const d = docState?.url ? docState : null;
+  return {
+    state: session ? (session.paused ? 'paused' : 'live') : 'ended',
+    startedAt: c.startedAt,
+    endedAt: session ? 0 : lastCall?.endedAt || 0,
+    title: callTitle(c.startedAt),
+    host: c.host || 'desktop app',
+    discussionId: mapShown?.id || lastCall?.discussionId || '',
+    doc: d ? { url: d.url, title: d.title, documentId: d.documentId, workspaceId: d.workspaceId || '', role: 'owner' } : null,
+    notes: Boolean(d?.notes),
+    transcript: settings?.keepTranscript !== false,
+  };
+}
+
+let mirrorTimer = null;
+const mirrored = {}; // key → JSON last written
+function mirrorCall() {
+  if (mirrorTimer) return;
+  mirrorTimer = setTimeout(() => {
+    mirrorTimer = null;
+    const changed = {};
+    for (const [key, value] of Object.entries({ transcript, lastNotes, callView: callView() })) {
+      const json = JSON.stringify(value);
+      if (json === mirrored[key]) continue;
+      mirrored[key] = json;
+      changed[key] = value;
+    }
+    if (Object.keys(changed).length) chrome.storage.session.set(changed).catch(() => {});
+  }, 300);
+}
+
 function render() {
+  mirrorCall();
   const running = Boolean(pipeline);
   const missing = settings ? missingKeys(settings) : [];
   renderSetup();
@@ -1354,7 +1469,7 @@ function wire() {
         value = { ok: true, count: transcript.length, text: formatTranscript(transcript, m), filename: transcriptFilename(m.host, m.startedAt) };
         break;
       case 'export-data':
-        value = { ok: true, entries: transcript, notes: '', meta: m, includeOriginals: settings?.liveNotesOriginals };
+        value = { ok: true, entries: transcript, notes: lastNotes, meta: m, includeOriginals: settings?.liveNotesOriginals };
         break;
       case 'clear-transcript':
         transcript = [];

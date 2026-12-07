@@ -354,6 +354,10 @@
             <span><strong>Include the original wording</strong><small>Adds what was really said under each polite line, in the doc and the .odt export. Off keeps the doc safe to share with the client.</small></span>
             <input type="checkbox" class="switch" data-setting="liveNotesOriginals" />
           </label>
+          <label class="switch-row">
+            <span><strong>Let the people I share the notes with follow the call</strong><small>Adds a second doc, “… · Smile &amp; Wave workspace”, shared with the same people, so they can follow the AI notes, the transcript and the map live in Smile &amp; Wave and see who else is there. Comments and “Your notes” work either way.</small></span>
+            <input type="checkbox" class="switch" data-setting="liveNotesWorkspace" />
+          </label>
           <label class="switch-row" data-ext-only>
             <span><strong>Add my own voice</strong><small>Transcribes your microphone too, so the notes have both sides. Your words are written as said, never rewritten or played back.</small></span>
             <input type="checkbox" class="switch" data-setting="liveNotesMic" />
@@ -382,7 +386,7 @@
             </div>
           </div>
           <div class="inline">
-            <button class="btn btn-secondary btn-small" id="openMap" type="button">Open the map</button>
+            <button class="btn btn-secondary btn-small" id="openMap" type="button">Open the workspace</button>
             <span class="hint">Value streams, capabilities, organization, cross-maps and each call's boundary. Exports to Markdown and JSON.</span>
           </div>
         </section>

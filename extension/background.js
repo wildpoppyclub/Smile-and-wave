@@ -4,6 +4,7 @@
 
 import { MAP_KEY, MAP_LIVE_KEY, normalizeMap } from './lib/enterprise-map.js';
 import { docIdFromLink, docUrl, GoogleDocsClient, ROLES } from './lib/gdocs.js';
+import { createWorkspace, mirrorSharing } from './lib/workspace-share.js';
 import { getAccessToken, googleStatus, redirectUrl, signIn, signOut } from './lib/google-auth.js';
 import { loadSettings, missingKeys, normalizeSettings, overlayPrefs, saveSettings, SETTINGS_KEY } from './lib/settings.js';
 import { formatTranscript, transcriptFilename } from './lib/transcript.js';
@@ -36,9 +37,31 @@ function loadState() {
   return stateReady;
 }
 
+function callTitle(startedAt) {
+  const d = new Date(startedAt);
+  return `Call · ${d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}, ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+// The call as the workspace window shows it ('callView' in chrome.storage.session).
+function callView() {
+  if (!lastMeta?.startedAt) return null;
+  const doc = session?.doc || lastDoc;
+  return {
+    state: session ? (session.paused ? 'paused' : 'live') : 'ended',
+    startedAt: lastMeta.startedAt,
+    endedAt: session ? 0 : Number(lastMeta.endedAt) || 0,
+    title: callTitle(lastMeta.startedAt),
+    host: lastMeta.host || '',
+    discussionId: session?.map?.discussionId || lastMeta.discussionId || '',
+    doc: doc ? { url: doc.url, title: doc.title, documentId: doc.documentId, workspaceId: doc.workspaceId || '', role: doc.role } : null,
+    notes: Boolean(doc?.notes),
+    transcript: cachedSettings ? Boolean(cachedSettings.keepTranscript) : true,
+  };
+}
+
 function persist(immediate = false) {
   clearTimeout(persistTimer);
-  const write = () => chrome.storage.session.set({ session, transcript, lastMeta, lastDoc, lastNotes });
+  const write = () => chrome.storage.session.set({ session, transcript, lastMeta, lastDoc, lastNotes, callView: callView() });
   if (immediate) return write();
   persistTimer = setTimeout(write, 400);
   return Promise.resolve();
@@ -219,6 +242,7 @@ async function stopSession(reason = 'user', message = '') {
   await loadState();
   const old = session;
   session = null;
+  if (old && lastMeta) lastMeta = { ...lastMeta, endedAt: Date.now() };
   await persist(true);
   try {
     chrome.tts.stop();
@@ -312,9 +336,16 @@ async function onPipelineEvent(event) {
     case 'map':
       // What the enterprise map has sketched of this call, for the popup.
       session.map = { state: event.state, message: event.message || '', stats: event.stats || null, discussionId: event.discussionId, at: event.at || Date.now() };
+      if (lastMeta && event.discussionId && lastMeta.discussionId !== event.discussionId) lastMeta = { ...lastMeta, discussionId: event.discussionId };
       persist();
       broadcast({ type: 'saw:event', event: { kind: 'map', map: session.map } });
       return; // the call page's overlay has no use for it
+    case 'workspace':
+      // The shared workspace doc (followers' copy of the call): for the popup, not the call page.
+      if (session.doc) session.doc.workspace = { state: event.state, message: event.message || '', at: event.at || Date.now() };
+      persist();
+      broadcast({ type: 'saw:event', event: { kind: 'workspace', state: event.state, message: event.message || '', doc: session.doc } });
+      return;
     case 'notes':
       lastNotes = event.text || '';
       if (session.doc) session.doc.notesAt = event.at;
@@ -355,7 +386,7 @@ async function attachDoc(doc, { keepNotes }) {
   const resp = await toOffscreen('live-doc-start', { ...doc, keepNotes }, { retries: 2 });
   if (!resp?.ok) throw new Error(resp?.error || 'Could not start the live doc.');
   session.doc = { ...doc, state: 'ready', lines: 0, notes: keepNotes, message: '', lastSyncAt: null, notesAt: null };
-  lastDoc = { documentId: doc.documentId, url: doc.url, title: doc.title, role: doc.role };
+  lastDoc = { documentId: doc.documentId, url: doc.url, title: doc.title, role: doc.role, workspaceId: doc.workspaceId || '', notes: Boolean(keepNotes) };
   await persist(true);
   const event = { kind: 'doc', state: 'ready', ...session.doc };
   broadcast({ type: 'saw:event', event: { ...event, doc: session.doc } });
@@ -374,8 +405,19 @@ async function startDoc() {
   const title = `Call notes · ${session.host || 'call'} · ${when}`;
   const { email } = await googleStatus();
   const subtitle = `Written live by Smile & Wave${email ? ` for ${email}` : ''}. Started ${started.toLocaleString()}.`;
-  const { documentId } = await docsClient(s).createCallDoc({ title, subtitle });
-  return attachDoc({ documentId, url: docUrl(documentId), title, role: 'owner' }, { keepNotes: s.liveNotesSummary });
+  const client = docsClient(s);
+  const { documentId } = await client.createCallDoc({ title, subtitle });
+  // The doc the people it is shared with follow the call from (see workspace-share.js).
+  let workspaceId = '';
+  if (s.liveNotesWorkspace) {
+    try {
+      workspaceId = await createWorkspace(client, { notesId: documentId, notesTitle: title });
+    } catch (e) {
+      reportDocError(new Error(`the shared workspace could not be made, so people can't follow the call in Smile & Wave (${e?.message || e}). The doc works as usual.`));
+    }
+  }
+  const hostName = s.myName || String(email || '').split('@')[0];
+  return attachDoc({ documentId, url: docUrl(documentId), title, role: 'owner', workspaceId, hostName }, { keepNotes: s.liveNotesSummary });
 }
 
 async function joinDoc(link, keepNotes) {
@@ -423,12 +465,16 @@ async function shareDoc({ email, role, notify }) {
   const s = await settings();
   const who = s.myName || (await googleStatus()).email || 'A colleague';
   try {
-    const permission = await docsClient(s).share(doc.documentId, {
+    const client = docsClient(s);
+    const permission = await client.share(doc.documentId, {
       email: address,
       role: ROLES[role] ? role : 'writer',
       notify: notify !== false,
-      message: `${who} shared the live notes for this call with you (Smile & Wave).`,
+      message: doc.workspaceId
+        ? `${who} shared the live notes for this call with you. To follow the call live in Smile & Wave, open its workspace, choose “Follow a shared call” and paste this doc's link.`
+        : `${who} shared the live notes for this call with you (Smile & Wave).`,
     });
+    if (doc.workspaceId) await mirrorSharing(client, doc.documentId, doc.workspaceId).catch(() => {}); // the host's next check does it otherwise
     return { ok: true, permission };
   } catch (e) {
     if (e?.status === 403 || e?.status === 404) {
@@ -620,7 +666,9 @@ async function handle(msg, sender) {
     case 'doc-unshare': {
       const doc = currentDoc();
       if (!doc) return { ok: false, error: 'No doc.' };
-      await docsClient(await settings()).unshare(doc.documentId, String(msg.permissionId));
+      const client = docsClient(await settings());
+      await client.unshare(doc.documentId, String(msg.permissionId));
+      if (doc.workspaceId) await mirrorSharing(client, doc.documentId, doc.workspaceId).catch(() => {});
       return { ok: true };
     }
     case 'open-doc': {

@@ -17,6 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeSpeechWav } from '../e2e/helpers.mjs';
 import { KEYS, startMockServer, U1 } from '../e2e/mock-server.mjs';
+import { readWorkspace } from '../../extension/lib/workspace-share.js';
 
 const require = createRequire(import.meta.url);
 const { _electron } = require('playwright');
@@ -266,6 +267,7 @@ async function main() {
     assert.equal(await settings.locator('#googleConnect').isVisible(), false, "the extension's Google sign-in is hidden (the app connects from its main window)");
     assert.equal(await settings.locator('#googleClientId').isVisible(), false);
     assert.equal(await settings.locator('[data-setting="liveNotesOriginals"]').isVisible(), true);
+    assert.equal(await settings.locator('[data-setting="liveNotesWorkspace"]').isChecked(), true, 'sharing a call shares its workspace too, by default');
     assert.equal(await settings.locator('.page-head p[data-app-only]').isVisible(), true, 'app-only text is shown in the app');
     assert.equal(await settings.locator('.page-head p[data-ext-only]').isVisible(), false, 'extension-only text is hidden in the app');
     await settings.locator('.segmented[data-setting="voiceCharacter"] button[data-value="natural"]').click();
@@ -400,6 +402,24 @@ async function main() {
     assert.match(doc.text, /Bill Customer: Work is delivered by Customer → The customer pays a correct invoice/);
     assert.match(doc.text, /\nAsk next\n• Who signs off a corrected invoice\?/);
     assert.equal(doc.owner, 'sam@example.com');
+    // The shared workspace: a second doc, made with the notes, that carries the call (both
+    // sides, the AI notes and this call's part of the map) to the people it is shared with.
+    const wsDoc = await waitFor(() => [...mock.google.docs.values()].find((d) => d.title === `${doc.title} · Smile & Wave workspace`), { what: 'the shared workspace doc' });
+    assert.equal(wsDoc.owner, 'sam@example.com');
+    assert.deepEqual(doc.namedText(`saw-workspace:${wsDoc.documentId}`), [doc.title], 'the call notes point to it');
+    const snapshotOf = () => readWorkspace(wsDoc.toJSON()).snapshot;
+    await waitFor(() => {
+      const snap = snapshotOf();
+      return snap?.lines?.some((l) => l.self) && snap.lines.some((l) => l.polite.includes(FIRST_POLITE)) && /Fix the invoice \(Friday\)/.test(snap.notes) && snap.map?.valueStreams?.length;
+    }, { timeout: 30000, what: 'the call, its notes and its map in the workspace doc' });
+    {
+      const snap = snapshotOf();
+      assert.equal(snap.call.state, 'live');
+      assert.equal(snap.doc.id, doc.documentId);
+      assert.equal(snap.host.name, 'sam', 'named after the account when no name is set');
+      assert.equal(snap.map.discussions.length, 1, "only this call's part of the map");
+      assert.ok(!snap.lines.some((l) => 'original' in l), 'no original wording unless the notes keep it');
+    }
     if (SHOTS) {
       // The main window for the docs: name the fake devices the way Windows shows them, and
       // leave out the (fake) update banner.
@@ -439,7 +459,7 @@ async function main() {
       });
       assert.ok(overflow <= 0, `main window content fits its width (${overflow}px too wide)`);
     }
-    log(`Start: your microphone is a second stream (${streams.length} to Deepgram); the call goes into a new Google Doc with both sides ("You" as said, them softened) and AI notes`);
+    log(`Start: your microphone is a second stream (${streams.length} to Deepgram); the call goes into a new Google Doc with both sides ("You" as said, them softened) and AI notes, and into the shared workspace doc`);
 
     await main.locator('#updateBanner', { hasText: 'Smile & Wave 9.9.9 is ready' }).waitFor({ timeout: 10000 });
     assert.equal(await main.locator('#updateBtn').isDisabled(), true, 'no restart in the middle of a call');
@@ -447,6 +467,7 @@ async function main() {
     await waitFor(async () => (await app.evaluate(() => globalThis.__sawOpened || [])).includes(`https://docs.google.com/document/d/${doc.documentId}/edit`), { what: 'the doc to open in the browser' });
     await main.locator('#stopBtn').click();
     await main.locator('#docText', { hasText: 'Saved in Google Docs' }).waitFor({ timeout: 40000 });
+    await waitFor(() => snapshotOf()?.call?.state === 'ended', { timeout: 15000, what: 'the end of the call in the workspace doc' });
     log('Open doc opens it in the browser; Stop writes the last lines and the doc stays one click away; the update waits for the call to end');
     await main.locator('#mapText', { hasText: 'Enterprise map of this call: 1 value stream' }).waitFor({ timeout: 20000 });
     {
@@ -467,6 +488,20 @@ async function main() {
     await main.locator('#mapOpen').click();
     const mapWin = await windowByPath(app, '/extension/map/map.html');
     await mapWin.locator('#view', { hasText: 'Bill Customer' }).waitFor({ timeout: 15000 });
+    // The workspace: the call's AI notes and transcript beside the map, and Share for its doc,
+    // which shares the workspace doc alike.
+    await mapWin.locator('#calltab-notes').click();
+    await mapWin.locator('#callNotes', { hasText: 'Fix the invoice (Friday)' }).waitFor({ timeout: 15000 });
+    await mapWin.locator('#calltab-transcript').click();
+    await mapWin.locator('#callTranscript', { hasText: FIRST_POLITE }).waitFor({ timeout: 15000 });
+    await mapWin.locator('#share').click();
+    await mapWin.locator('#shareList', { hasText: 'sam@example.com' }).waitFor({ timeout: 15000 });
+    await mapWin.locator('#shareEmail').fill('marco@example.com');
+    await mapWin.locator('#shareRole').selectOption('writer');
+    await mapWin.locator('#shareSend').click();
+    await waitFor(() => doc.roleOf('marco@example.com') === 'writer' && wsDoc.roleOf('marco@example.com') === 'writer', { what: 'the call and its workspace shared from the desktop app', timeout: 15000 });
+    await mapWin.locator('#shareList', { hasText: 'marco@example.com' }).waitFor({ timeout: 15000 });
+    await mapWin.keyboard.press('Escape');
     assert.match(await mapWin.locator('#stats').textContent(), /1 value stream/);
     assert.match(await mapWin.locator('#side').textContent(), /Fixing a disputed invoice/);
     assert.equal(await mapWin.evaluate(() => document.documentElement.classList.contains('saw-app')), true);
@@ -491,7 +526,7 @@ async function main() {
     await new Promise((r) => setTimeout(r, 300));
     assert.equal(app.windows().filter((w) => w.url().endsWith('/extension/map/map.html')).length, 1, 'one map window');
     await mapWin.close();
-    log('Open map: its own window with the call\'s value streams, capabilities, organization, cross-maps and boundary; Markdown export saved through the app');
+    log('Open workspace: its own window with the call\'s AI notes and transcript beside its value streams, capabilities, organization, cross-maps and boundary; Share shares the doc and its workspace; Markdown export saved through the app');
 
     await main.locator('#exportTxt').click();
     const txt2 = await waitFor(() => {

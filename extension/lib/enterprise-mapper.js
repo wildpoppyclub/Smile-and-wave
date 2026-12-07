@@ -177,6 +177,115 @@ export function parseMapReply(text) {
   return null;
 }
 
+/** Index just after the JSON value that starts at `i`, or -1 while it is still incomplete. */
+function valueEnd(t, i) {
+  const c = t[i];
+  if (c === '"') {
+    for (let j = i + 1; j < t.length; j += 1) {
+      if (t[j] === '\\') j += 1;
+      else if (t[j] === '"') return j + 1;
+    }
+    return -1;
+  }
+  if (c === '{' || c === '[') {
+    let depth = 0;
+    for (let j = i; j < t.length; j += 1) {
+      const d = t[j];
+      if (d === '"') {
+        j += 1;
+        while (j < t.length && t[j] !== '"') j += t[j] === '\\' ? 2 : 1;
+        if (j >= t.length) return -1;
+      } else if (d === '{' || d === '[') depth += 1;
+      else if (d === '}' || d === ']') {
+        depth -= 1;
+        if (depth === 0) return j + 1;
+      }
+    }
+    return -1;
+  }
+  // A number, true, false or null: complete once something follows it.
+  let j = i;
+  while (j < t.length && !/[\s,}\]]/.test(t[j])) j += 1;
+  return j < t.length && j > i ? j : -1;
+}
+
+// Lists that replace what is stored as a whole: wait until they are complete.
+const WHOLE_LISTS = new Set(['questions']);
+
+/**
+ * What a reply that is still streaming in already says for sure: each top-level
+ * value that is complete, and the complete items of the list being written.
+ * `items` counts them, so a caller can tell when there is more. null until the
+ * reply's object starts.
+ */
+export function partialMapReply(text) {
+  const t = String(text || '');
+  let i = t.indexOf('{');
+  if (i < 0) return null;
+  const update = {};
+  let items = 0;
+  const skip = () => {
+    while (i < t.length && /[\s,]/.test(t[i])) i += 1;
+  };
+  const parse = (from, to) => {
+    try {
+      return { ok: true, v: JSON.parse(t.slice(from, to)) };
+    } catch {
+      return { ok: false };
+    }
+  };
+  i += 1;
+  for (;;) {
+    skip();
+    if (i >= t.length || t[i] === '}') break;
+    const keyEnd = t[i] === '"' ? valueEnd(t, i) : -1;
+    if (keyEnd < 0) break;
+    const key = parse(i, keyEnd);
+    i = keyEnd;
+    while (i < t.length && /\s/.test(t[i])) i += 1;
+    if (t[i] !== ':') break;
+    i += 1;
+    while (i < t.length && /\s/.test(t[i])) i += 1;
+    if (i >= t.length) break;
+    if (t[i] === '[') {
+      // A list: its complete items count even while the rest is being written.
+      const list = [];
+      let j = i + 1;
+      let closed = false;
+      for (;;) {
+        while (j < t.length && /[\s,]/.test(t[j])) j += 1;
+        if (j >= t.length) break;
+        if (t[j] === ']') {
+          closed = true;
+          j += 1;
+          break;
+        }
+        const end = valueEnd(t, j);
+        if (end < 0) break;
+        const item = parse(j, end);
+        if (item.ok) list.push(item.v);
+        j = end;
+      }
+      if (key.ok && (closed || !WHOLE_LISTS.has(key.v))) {
+        update[key.v] = list;
+        items += list.length + (WHOLE_LISTS.has(key.v) ? 1 : 0);
+      }
+      if (!closed) break;
+      i = j;
+    } else {
+      const end = valueEnd(t, i);
+      if (end < 0) break;
+      const value = parse(i, end);
+      if (key.ok && value.ok) {
+        update[key.v] = value.v;
+        items += 1;
+      }
+      i = end;
+    }
+  }
+  return { update, items };
+}
+
 /** The API's own words for an error, without the status code and JSON around them. */
 export function apiDetail(err) {
   const msg = err?.error?.error?.message || err?.error?.message;
@@ -201,15 +310,30 @@ export class EnterpriseMapper {
   }
 
   /**
-   * One update. Never throws.
+   * One update. Never throws. `onPartial(update)` is called while the reply
+   * streams in, each time it holds more complete elements (see partialMapReply).
    * @returns {Promise<{update: object|null, refusal: boolean, error: null|{kind:string, fatal:boolean, message:string}, usage?: object}>}
    */
-  async update({ userContent, signal, effort = 'low' }) {
+  async update({ userContent, signal, effort = 'low', onPartial = null }) {
     try {
       const { params, useBeta } = buildMapRequest({ model: this.model, userContent, effort });
       const stream = useBeta
         ? this.client.beta.messages.stream(params, { signal })
         : this.client.messages.stream(params, { signal });
+      if (onPartial) {
+        let shown = 0;
+        stream.on('text', (delta, snapshot) => {
+          if (!/[}\]]/.test(delta)) return; // nothing can be complete before a bracket closes
+          const partial = partialMapReply(snapshot);
+          if (!partial || partial.items <= shown) return;
+          shown = partial.items;
+          try {
+            onPartial(partial.update);
+          } catch {
+            /* the caller's trouble; the whole reply still comes back */
+          }
+        });
+      }
       const res = await stream.finalMessage();
       if (res.stop_reason === 'refusal') return { update: null, refusal: true, error: null };
       if (res.stop_reason === 'max_tokens') {

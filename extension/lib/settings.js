@@ -66,6 +66,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   liveNotesSummary: true, // keep the AI notes block up to date (doc owner only)
   liveNotesOriginals: false, // also write the original wording under each line
   liveNotesMic: false, // add your own voice from the microphone
+  liveNotesWorkspace: true, // a second doc lets the people the notes are shared with follow the call in Smile & Wave
   myName: '', // how your own lines are labelled, e.g. "Sam"
 
   // Enterprise map: sketch value streams, capabilities and the organization map while listening
@@ -171,6 +172,6 @@ export const LIVE_KEYS = new Set([
   'speak', 'ttsProvider', 'browserVoice', 'deepgramVoice', 'elevenlabsVoiceId', 'elevenlabsModel', 'voiceCharacter',
   'voicePerSpeaker', 'speechRate', 'maxBacklogSec', 'originalVolume',
   'showCaptions', 'captionSize', 'captionCount', 'showMood', 'allowReveal', 'softenVideo', 'keepTranscript',
-  'googleClientId', 'liveNotesAuto', 'liveNotesSummary', 'liveNotesOriginals', 'myName',
+  'googleClientId', 'liveNotesAuto', 'liveNotesSummary', 'liveNotesOriginals', 'liveNotesWorkspace', 'myName',
   'enterpriseMap', 'mapModel',
 ]);

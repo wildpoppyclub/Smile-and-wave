@@ -957,15 +957,88 @@ async function main() {
       await context.close();
     }
     {
-      const MISSING = 'This call isn’t shared live: its doc has no workspace yet. Ask the host to share it again from Smile & Wave.';
+      const MISSING = "This call can't be followed: the host turned following off for it, or started it before Smile & Wave 1.6. Its comments and team notes still work here.";
       const { context, page } = await openCollab({ scheme: 'dark', local: followLocal(), seed: { states: { [FOLLOW_ID]: followState(Date.now(), { status: 'missing', snapshot: null, workspace: null, people: [], error: MISSING }) } } });
       await waitText(page, '#followState', MISSING);
       check((await page.$eval('#followState', (e) => e.dataset.kind)) === 'error', 'missing: the banner says why there is nothing to follow');
-      check((await text(page, '#callNotes .call-empty h3')) === 'Can’t follow this call', 'missing: so does the call column');
+      check((await text(page, '#callNotes .call-empty h3')) === 'This call can’t be followed live', 'missing: so does the call column');
       await page.click('#calltab-comments');
       await commentsReady(page, 2);
       check(!(await page.$eval('#commentText', (t) => t.disabled)), 'missing: comments on its doc still work');
       await page.screenshot({ path: path.join(OUT, 'together-missing-dark-1280.png') });
+      await context.close();
+    }
+
+    // 6d2. What the audit of 1.6.0 found. The host hears when followers stop getting updates.
+    {
+      const TROUBLE = "People following the call aren't getting updates: Google Docs asked Smile & Wave to slow down. Trying again shortly.";
+      const s = ownSession();
+      const session = { ...s, callView: { ...s.callView, doc: { ...s.callView.doc, trouble: TROUBLE } } };
+      const { context, page } = await openCollab({ session, seed: { states: { [NOTES_ID]: ownState(Date.now()) }, shares: SHARES } });
+      await page.waitForSelector('#share.has-trouble');
+      check((await page.$eval('#share', (b) => b.title)) === TROUBLE, 'host trouble: the Share button says followers aren’t getting updates');
+      check(await settles(waitText(page, '#toast', TROUBLE)), 'host trouble: a toast says so');
+      await page.click('#share');
+      await page.waitForSelector('#shareDialog[open] #shareTrouble:not([hidden])');
+      check((await text(page, '#shareTrouble')) === TROUBLE, 'host trouble: so does Share');
+      await page.screenshot({ path: path.join(OUT, 'together-host-trouble-light-1280.png') });
+      await page.evaluate(async () => {
+        const { data, session } = window.__store;
+        await session.set({ callView: { ...data.session.callView, doc: { ...data.session.callView.doc, trouble: '' } } });
+      });
+      await page.waitForFunction(() => !document.getElementById('share').classList.contains('has-trouble'));
+      check(await hidden(page, '#shareTrouble'), 'host trouble: gone once followers get updates again');
+      await context.close();
+    }
+    // A call nobody can follow live: Share promises only the doc.
+    {
+      const s = ownSession();
+      const session = { ...s, callView: { ...s.callView, doc: { ...s.callView.doc, workspaceId: '' } } };
+      const { context, page } = await openCollab({ session, seed: { states: { [NOTES_ID]: { ...ownState(Date.now()), workspace: null } }, shares: SHARES } });
+      await commentsReady(page, 3);
+      await page.click('#share');
+      await page.waitForFunction(() => document.querySelectorAll('#shareList .share-row').length === 3);
+      const lede = await text(page, '#shareLede');
+      check(/can’t be followed live/.test(lede) && !/can follow/.test(lede) && !/Follow a shared call/.test(await text(page, '#shareHint')), `no workspace: Share promises no following (${lede})`);
+      await page.fill('#shareEmail', 'jordan.wu@example.com');
+      await page.click('#shareSend');
+      await page.waitForFunction(() => document.querySelectorAll('#shareList .share-row').length === 4);
+      const shared = (await collabCalls(page)).find((c) => c[0] === 'share');
+      check(shared?.[2]?.message === shareMessage('Sam Lee', { follow: false }), `no workspace: nor does its email (${shared?.[2]?.message})`);
+      check(!(await collabCalls(page)).some((c) => c[0] === 'addPermission'), 'no workspace: only the notes doc is shared');
+      check(await page.evaluate(() => document.activeElement?.id === 'shareEmail'), 'Share: ready for the next person');
+      await page.screenshot({ path: path.join(OUT, 'together-share-no-follow-light-1280.png') });
+      await context.close();
+    }
+    // A host gone quiet mid-call, then access taken away.
+    {
+      const { context, page } = await openCollab({ local: followLocal(), seed: { states: { [FOLLOW_ID]: followState(Date.now(), { seenAt: Date.now() - 5 * 60000 }) } } });
+      await followReady(page);
+      await page.waitForFunction(() => /^Nothing new from Priya Shah’s Smile & Wave for 5 minutes/.test(document.getElementById('followState').textContent));
+      check((await page.$eval('#followState', (e) => e.dataset.kind)) === 'warn', 'quiet host: followers are told the call may have stopped updating');
+      await page.screenshot({ path: path.join(OUT, 'together-host-quiet-light-1280.png') });
+      await page.click('#calltab-comments');
+      await commentsReady(page, 2);
+      await page.fill('#commentText', 'Is anyone still there?');
+      await page.focus('#commentText');
+      await page.keyboard.press('Control+Enter');
+      await page.waitForFunction(() => document.getElementById('commentText').value === '' && !document.getElementById('commentText').disabled);
+      check(await page.evaluate(() => document.activeElement?.id === 'commentText'), 'after sending a comment the focus stays in the box');
+      const GONE = 'You no longer have access to this call: the host stopped sharing it with you, or deleted it.';
+      await page.evaluate((error) => window.__collab.last.remote({ status: 'lost', snapshot: null, comments: [], commentsOn: false, canComment: false, error }), GONE);
+      await waitText(page, '#followState', GONE);
+      check((await page.$eval('#followState', (e) => e.dataset.kind)) === 'error', 'access gone: the banner says so');
+      check((await text(page, '#commentWhy')) === GONE && (await page.$eval('#commentText', (t) => t.disabled)), 'access gone: so does Comments, and nothing can be sent');
+      await context.close();
+    }
+    // Someone who may only view the doc: told why there are no comments.
+    {
+      const VIEW_ONLY = "You can only view this call's doc, so Google doesn't show you its comments. Ask the host for comment access.";
+      const { context, page } = await openCollab({ local: followLocal(), seed: { states: { [FOLLOW_ID]: followState(Date.now(), { comments: [], commentsOn: false, commentsWhy: VIEW_ONLY, canComment: false }) } } });
+      await followReady(page);
+      await page.click('#calltab-comments');
+      await waitText(page, '#commentWhy', VIEW_ONLY);
+      check(await page.$eval('#commentText', (t) => t.disabled), 'view only: Comments says why, and can’t be sent');
       await context.close();
     }
 
@@ -986,6 +1059,7 @@ async function main() {
       await page.waitForFunction(() => !document.getElementById('followDialog').open);
       await followReady(page);
       check((await page.evaluate(() => window.__store.data.local.workspaceFollow?.link)) === docUrl(FOLLOW_ID), 'Follow: the link is saved');
+      check(await page.evaluate(() => document.activeElement?.id === 'followBanner'), 'Follow: the focus goes to the banner, not the page');
       check(!(await hidden(page, '#followBanner')) && (await page.$$eval('#discussion option', (o) => o.length)) === 1, 'Follow: the call shows, with its banner and its map');
       await context.close();
     }

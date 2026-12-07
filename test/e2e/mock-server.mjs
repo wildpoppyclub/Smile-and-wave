@@ -377,6 +377,10 @@ export async function startMockServer({ cert, key, fixturesDir, port = 0 }) {
       if (mode === 'COMMENTS_VIEW_MODE_INCLUDED' && q.get('suggestionsViewMode') !== 'SUGGESTIONS_INLINE') {
         return json(res, 400, { error: { code: 400, message: 'Comments can only be included with suggestionsViewMode SUGGESTIONS_INLINE.' } });
       }
+      // As documented: refused to people who may not see comments or suggestions.
+      if (doc.roleOf(email) === 'reader' && (mode === 'COMMENTS_VIEW_MODE_INCLUDED' || q.get('suggestionsViewMode') === 'SUGGESTIONS_INLINE')) {
+        return json(res, 403, { error: { code: 403, message: 'The caller does not have permission to view comments.' } });
+      }
       log.docsCalls.push({ op: 'get', email, id: doc.documentId, fields: q.get('fields') });
       return json(res, 200, doc.toJSON({ viewer: email, tabs: q.get('includeTabsContent') === 'true', comments: Boolean(mode) }));
     }

@@ -732,7 +732,8 @@ test('LiveDoc writes the map under the AI notes, one write at a time, owner only
     },
   };
   const composer = { compose: async () => ({ text: 'Summary\nThe notes.', refusal: false }) };
-  const doc = new LiveDoc({ client, documentId: 'd', role: 'owner', composer, emit: () => {} });
+  const NOW = { appendMs: 0, blockMs: 0 }; // its share of Google writes is tested in live-notes.test.mjs
+  const doc = new LiveDoc({ client, documentId: 'd', role: 'owner', composer, emit: () => {}, gaps: NOW });
   doc.setAppendix('Enterprise map\nv1');
   doc.setAppendix('Enterprise map\nv2'); // during the first write
   doc.setAppendix('Enterprise map\nv2'); // no change
@@ -748,14 +749,14 @@ test('LiveDoc writes the map under the AI notes, one write at a time, owner only
   assert.equal(writes.at(-1), 'Summary\nThe notes.\n\nEnterprise map\nv2');
 
   const notesOff = [];
-  const plain = new LiveDoc({ client: { appendLines: async () => {}, replaceNotes: async (_id, t) => (notesOff.push(t), true) }, documentId: 'd', role: 'owner', composer: null, emit: () => {} });
+  const plain = new LiveDoc({ client: { appendLines: async () => {}, replaceNotes: async (_id, t) => (notesOff.push(t), true) }, documentId: 'd', role: 'owner', composer: null, emit: () => {}, gaps: NOW });
   plain.setAppendix('Enterprise map\nonly');
   await sleep(5);
   assert.deepEqual(notesOff, ['Enterprise map\nonly'], 'without AI notes the block holds just the map');
   plain.stop();
 
   const other = [];
-  const contributor = new LiveDoc({ client: { appendLines: async () => {}, replaceNotes: async (_id, t) => (other.push(t), true) }, documentId: 'd', role: 'contributor', composer: null, emit: () => {} });
+  const contributor = new LiveDoc({ client: { appendLines: async () => {}, replaceNotes: async (_id, t) => (other.push(t), true) }, documentId: 'd', role: 'contributor', composer: null, emit: () => {}, gaps: NOW });
   contributor.setAppendix('Enterprise map\nx');
   await sleep(5);
   assert.deepEqual(other, []);

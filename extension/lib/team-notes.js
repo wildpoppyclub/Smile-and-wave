@@ -75,30 +75,158 @@ export function diffText(a, b) {
   return { at: p, remove: a.length - p - s, insert: b.slice(p, b.length - s) };
 }
 
-/** Requests that turn the doc's notes from `base` (read at `start`) into `next`. */
+// The code points of `s`, and where each starts in UTF-16 units (with the end last).
+function codePoints(s) {
+  const cps = [];
+  const at = [];
+  for (let i = 0; i < s.length; ) {
+    const c = s.codePointAt(i);
+    cps.push(c);
+    at.push(i);
+    i += c > 0xffff ? 2 : 1;
+  }
+  at.push(s.length);
+  return { cps, at };
+}
+
+const MAX_EDITS = 1000; // past this many, one region (diffText) is close enough
+
+// Myers' diff of two arrays: the runs that changed as [aStart, aEnd, bStart, bEnd],
+// in order; null when they differ by more than `limit` insertions and deletions.
+function changedRuns(A, B, limit = MAX_EDITS) {
+  const n = A.length;
+  const m = B.length;
+  if (!n || !m) return n || m ? [[0, n, 0, m]] : [];
+  const max = Math.min(n + m, limit);
+  const off = max + 1;
+  const v = new Int32Array(2 * max + 3);
+  const trace = [];
+  let found = -1;
+  search: for (let d = 0; d <= max; d += 1) {
+    trace.push(v.slice(off - d - 1, off + d + 2)); // k from -d-1 to d+1, as round d starts
+    for (let k = -d; k <= d; k += 2) {
+      let x = k === -d || (k !== d && v[off + k - 1] < v[off + k + 1]) ? v[off + k + 1] : v[off + k - 1] + 1;
+      let y = x - k;
+      while (x < n && y < m && A[x] === B[y]) {
+        x += 1;
+        y += 1;
+      }
+      v[off + k] = x;
+      if (x >= n && y >= m) {
+        found = d;
+        break search;
+      }
+    }
+  }
+  if (found < 0) return null;
+  // Walk back from the end: each step is one insertion or deletion, after some equal items.
+  const edits = [];
+  let x = n;
+  let y = m;
+  for (let d = found; d > 0; d -= 1) {
+    const t = trace[d];
+    const at = (k) => t[k + d + 1];
+    const k = x - y;
+    const prevK = k === -d || (k !== d && at(k - 1) < at(k + 1)) ? k + 1 : k - 1;
+    const px = at(prevK);
+    const py = px - prevK;
+    while (x > px && y > py) {
+      x -= 1;
+      y -= 1;
+    }
+    edits.push([px, py, x === px]); // [where, where, inserted (else deleted)]
+    x = px;
+    y = py;
+  }
+  const runs = [];
+  for (let i = edits.length - 1; i >= 0; i -= 1) {
+    const [ex, ey, inserted] = edits[i];
+    let run = runs[runs.length - 1];
+    if (!run || run[1] !== ex || run[3] !== ey) {
+      run = [ex, ex, ey, ey];
+      runs.push(run);
+    }
+    if (inserted) run[3] += 1;
+    else run[1] += 1;
+  }
+  return runs;
+}
+
+/**
+ * Every region where two texts differ, in order: [{ at, remove, insert }], with
+ * `at` and `remove` in UTF-16 units of `a`. Characters are never split in two.
+ */
+export function diffRegions(a, b) {
+  if (a === b) return [];
+  const A = codePoints(a);
+  const B = codePoints(b);
+  const n = A.cps.length;
+  const m = B.cps.length;
+  let p = 0;
+  while (p < n && p < m && A.cps[p] === B.cps[p]) p += 1;
+  let s = 0;
+  while (s < n - p && s < m - p && A.cps[n - 1 - s] === B.cps[m - 1 - s]) s += 1;
+  const runs = changedRuns(A.cps.slice(p, n - s), B.cps.slice(p, m - s));
+  if (!runs) return [diffText(a, b)];
+  return runs.map(([a0, a1, b0, b1]) => ({
+    at: A.at[p + a0],
+    remove: A.at[p + a1] - A.at[p + a0],
+    insert: b.slice(B.at[p + b0], B.at[p + b1]),
+  }));
+}
+
+/** How much changed between two texts (characters removed plus inserted). */
+export function diffSize(a, b) {
+  return diffRegions(a, b).reduce((n, r) => n + r.remove + r.insert.length, 0);
+}
+
+/** Requests that turn the doc's notes from `base` (read at `start`) into `next`, one change per region. */
 export function teamNotesRequests(start, base, next) {
-  const d = diffText(base, String(next).replace(/\r\n?/g, '\n'));
-  const insert = d.insert.replace(/[￼\r]/g, '');
-  const at = start + d.at;
+  const regions = diffRegions(base, String(next).replace(/\r\n?/g, '\n'));
   const requests = [];
-  if (d.remove) requests.push({ deleteContentRange: { range: { startIndex: at, endIndex: at + d.remove } } });
-  if (insert) requests.push({ insertText: { location: { index: at }, text: insert } });
+  for (let i = regions.length - 1; i >= 0; i -= 1) { // last first: earlier indexes stay put
+    const d = regions[i];
+    const insert = d.insert.replace(/[￼\r]/g, '');
+    const at = start + d.at;
+    if (d.remove) requests.push({ deleteContentRange: { range: { startIndex: at, endIndex: at + d.remove } } });
+    if (insert) requests.push({ insertText: { location: { index: at }, text: insert } });
+  }
   return requests;
 }
 
-/** Where position `pos` of text `a` is in `b` (b is a with one region changed). */
+// Where a position moves to, given the regions that changed.
+function through(pos, regions) {
+  let shift = 0;
+  for (const r of regions) {
+    if (pos <= r.at) break;
+    if (pos >= r.at + r.remove) shift += r.insert.length - r.remove;
+    else return r.at + shift + r.insert.length; // inside text that was replaced: after the new text
+  }
+  return pos + shift;
+}
+
+/** A function that says where a position of text `a` is in `b`. */
+export function posMap(a, b) {
+  const regions = diffRegions(a, b);
+  return (pos) => through(pos, regions);
+}
+
+/** Where position `pos` of text `a` is in `b`. */
 export function movePos(pos, a, b) {
-  const d = diffText(a, b);
-  if (pos <= d.at) return pos;
-  if (pos >= d.at + d.remove) return pos + d.insert.length - d.remove;
-  return d.at + d.insert.length;
+  return posMap(a, b)(pos);
 }
 
 /** The edits that turned `sent` into `local`, made again on `merged` (what the doc holds now). */
 export function rebase(sent, local, merged) {
-  const d = diffText(sent, local);
-  if (!d.remove && !d.insert) return merged;
-  const from = movePos(d.at, sent, merged);
-  const to = Math.max(from, movePos(d.at + d.remove, sent, merged));
-  return merged.slice(0, from) + d.insert + merged.slice(to);
+  const mine = diffRegions(sent, local);
+  if (!mine.length) return merged;
+  const theirs = diffRegions(sent, merged);
+  let out = merged;
+  for (let i = mine.length - 1; i >= 0; i -= 1) { // last first: earlier positions stay put
+    const r = mine[i];
+    const from = through(r.at, theirs);
+    const to = Math.max(from, through(r.at + r.remove, theirs));
+    out = out.slice(0, from) + r.insert + out.slice(to);
+  }
+  return out;
 }

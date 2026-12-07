@@ -178,14 +178,18 @@ export class GoogleDocsClient {
     this.driveBase = driveBase.replace(/\/+$/, '');
   }
 
-  async request(method, url, body, { retried = false } = {}) {
+  async request(method, url, body, { retried = false, keepalive = false } = {}) {
     const token = await this.getToken({ force: retried });
+    this.lastToken = token; // for sendNow
+    const json = body ? JSON.stringify(body) : undefined;
     const res = await fetch(url, {
       method,
       headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
+      body: json,
+      // The browser finishes a keepalive request even if the page closes; it takes up to 64 KB.
+      ...(keepalive && (json?.length || 0) < 60000 ? { keepalive: true } : {}),
     });
-    if (res.status === 401 && !retried) return this.request(method, url, body, { retried: true });
+    if (res.status === 401 && !retried) return this.request(method, url, body, { retried: true, keepalive });
     const raw = await res.text();
     let data = null;
     try {
@@ -204,10 +208,34 @@ export class GoogleDocsClient {
     return `${this.docsBase}/v1/documents/${encodeURIComponent(id)}`;
   }
 
-  async batchUpdate(documentId, requests, revisionId) {
+  async batchUpdate(documentId, requests, revisionId, { keepalive = false } = {}) {
     const body = { requests };
     if (revisionId) body.writeControl = { targetRevisionId: revisionId };
-    return this.request('POST', `${this.docUrl(documentId)}:batchUpdate`, body);
+    return this.request('POST', `${this.docUrl(documentId)}:batchUpdate`, body, { keepalive });
+  }
+
+  /**
+   * A last batchUpdate while the page closes: sent at once, with the token the
+   * client last used, as a keepalive request the browser finishes after the
+   * page is gone. Nobody hears how it went. Returns whether it was sent.
+   */
+  sendNow(documentId, requests, revisionId) {
+    if (!this.lastToken || !requests?.length) return false;
+    const body = { requests };
+    if (revisionId) body.writeControl = { targetRevisionId: revisionId };
+    const json = JSON.stringify(body);
+    if (json.length >= 60000) return false;
+    try {
+      fetch(`${this.docUrl(documentId)}:batchUpdate`, {
+        method: 'POST',
+        keepalive: true,
+        headers: { Authorization: `Bearer ${this.lastToken}`, 'Content-Type': 'application/json' },
+        body: json,
+      }).catch(() => {});
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** documents.get with query parameters (a fields mask, tabs, comments modes). */

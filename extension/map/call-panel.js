@@ -12,7 +12,8 @@ const BULLET = /^(?:[•·▪◦‣]\s*|[-*–]\s+|\d{1,2}[.)]\s+)/;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const HEAT_LABEL = { tense: 'A bit tense', heated: 'Heated', hot: 'Very heated' };
 
-const clean = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
+// Bidi controls (right-to-left overrides) could make someone's text read as something else.
+const clean = (v) => String(v ?? '').replace(/[\u202A-\u202E\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim();
 const pad = (n) => String(n).padStart(2, '0');
 
 /** One of the five note headings, as written in NOTE_HEADINGS, or ''. */

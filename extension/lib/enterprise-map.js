@@ -46,9 +46,10 @@ const COLLECTION = { enterprise: 'enterprises', orgUnit: 'orgUnits', capability:
 // ---------------------------------------------------------------------------
 // Small helpers
 
-/** One line of plain text: no control characters or angle brackets, trimmed and capped. */
+/** One line of plain text: no control characters (bidi ones included) or angle brackets, trimmed and capped. */
 export function clean(v, max = 300) {
   return String(v ?? '')
+    .replace(/[\u202A-\u202E\u2066-\u2069]/g, '')
     .replace(/[\u0000-\u001f\u007f<>]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
@@ -108,6 +109,27 @@ function concernOf(c) {
 
 const strings = (v) => arr(v, 300).filter((x) => typeof x === 'string' && x);
 
+// What an element shows when the call it is shared from did not say it: other
+// calls' descriptions, concerns and links stay private (see discussionShare).
+const PRIVATE_FIELDS = {
+  enterprise: { description: '' },
+  orgUnit: { description: '', kind: 'business_unit', parent: '' },
+  capability: { description: '', concern: { level: 'none', note: '' }, level: 1, tier: 'core', parent: '', orgUnits: [] },
+  valueStream: { trigger: '', valueProposition: '', triggerStakeholder: '' },
+  stage: { description: '', entrance: '', exit: '', valueItem: '', concern: { level: 'none', note: '' }, stakeholders: [], capabilities: [] },
+  relationship: { label: '' },
+};
+const BY_KEYS = new Set(Object.values(PRIVATE_FIELDS).flatMap((f) => Object.keys(f)));
+
+// Which discussion last set each of those fields.
+function byOf(v) {
+  const out = {};
+  if (v && typeof v === 'object') {
+    for (const [k, x] of Object.entries(v)) if (BY_KEYS.has(k) && typeof x === 'string' && x) out[k] = x.slice(0, 200);
+  }
+  return out;
+}
+
 /** A stored value made safe to use: an empty map if it is missing or broken. */
 export function normalizeMap(raw) {
   if (!raw || typeof raw !== 'object' || raw.version !== MAP_VERSION) return emptyMap();
@@ -118,6 +140,7 @@ export function normalizeMap(raw) {
     discussions: strings(x.discussions),
     firstSeen: Number(x.firstSeen) || 0,
     lastSeen: Number(x.lastSeen) || 0,
+    by: byOf(x.by),
   });
   m.enterprises = arr(raw.enterprises, MAX.enterprises).filter(ok).map((e) => ({ id: e.id, name: clean(e.name, 90) || e.id, description: clean(e.description), ...base(e) }));
   m.orgUnits = arr(raw.orgUnits, MAX.orgUnits).filter(ok).map((o) => ({
@@ -396,9 +419,22 @@ export function applyUpdate(map, update, { discussionId, at = Date.now() } = {})
     if (v !== 'stated' && v !== 'inferred') return prev || 'stated';
     return prev === 'stated' ? 'stated' : v;
   };
+  // Provenance: this discussion set `key` on `item` (see discussionShare).
+  const mark = (item, key) => {
+    if (!item.by || typeof item.by !== 'object') item.by = {};
+    item.by[key] = d.id;
+  };
   const setText = (item, key, v, max = 300) => {
     const t = clean(v, max);
-    if (t) item[key] = t;
+    if (t) {
+      item[key] = t;
+      mark(item, key);
+    }
+  };
+  const setConcern = (item, raw) => {
+    const next = concernFrom(raw, item.concern);
+    if (next !== item.concern) mark(item, 'concern');
+    item.concern = next;
   };
 
   // Enterprises first: everything else belongs to one.
@@ -454,7 +490,10 @@ export function applyUpdate(map, update, { discussionId, at = Date.now() } = {})
     }
     o.name = name;
     o.enterprise = enterprise;
-    o.kind = oneOf(ORG_KINDS, raw.kind, o.kind);
+    if (ORG_KINDS.includes(raw.kind)) {
+      o.kind = raw.kind;
+      mark(o, 'kind');
+    }
     setText(o, 'description', raw.description);
     o.status = statusOf(raw.status, existing?.status);
     remember(raw.id, id);
@@ -478,10 +517,16 @@ export function applyUpdate(map, update, { discussionId, at = Date.now() } = {})
     }
     c.name = name;
     c.enterprise = enterprise;
-    if ([1, 2, 3].includes(Number(raw.level))) c.level = Number(raw.level);
-    c.tier = oneOf(TIERS, raw.tier, c.tier);
+    if ([1, 2, 3].includes(Number(raw.level))) {
+      c.level = Number(raw.level);
+      mark(c, 'level');
+    }
+    if (TIERS.includes(raw.tier)) {
+      c.tier = raw.tier;
+      mark(c, 'tier');
+    }
     setText(c, 'description', raw.description);
-    c.concern = concernFrom(raw, c.concern);
+    setConcern(c, raw);
     c.status = statusOf(raw.status, existing?.status);
     remember(raw.id, id);
     touched.add(id);
@@ -533,7 +578,7 @@ export function applyUpdate(map, update, { discussionId, at = Date.now() } = {})
       setText(s, 'entrance', rs.entrance, 200);
       setText(s, 'exit', rs.exit, 200);
       setText(s, 'valueItem', rs.value_item, 200);
-      s.concern = concernFrom(rs, s.concern);
+      setConcern(s, rs);
       s.status = statusOf(rs.status, added.has(sid) ? undefined : s.status);
       remember(rs.id, sid);
       touched.add(sid);
@@ -560,19 +605,19 @@ export function applyUpdate(map, update, { discussionId, at = Date.now() } = {})
       const type = kind === 'orgParent' ? 'orgUnit' : 'capability';
       const byId = type === 'orgUnit' ? units : caps;
       const p = refOf(type, raw);
-      if (p && p !== item.id && byId.get(p)?.enterprise === item.enterprise && !wouldCycle(byId, item.id, p)) item.parent = p;
-    } else if (kind === 'capUnits') {
-      const list = refList('orgUnit', raw);
-      if (list.length) item.orgUnits = list;
-    } else if (kind === 'trigger') {
-      const r = refOf('orgUnit', raw);
-      if (r) item.triggerStakeholder = r;
-    } else if (kind === 'stageWho') {
-      const list = refList('orgUnit', raw);
-      if (list.length) item.stakeholders = list;
-    } else if (kind === 'stageCaps') {
-      const list = refList('capability', raw);
-      if (list.length) item.capabilities = list;
+      if (p && p !== item.id && byId.get(p)?.enterprise === item.enterprise && !wouldCycle(byId, item.id, p)) {
+        item.parent = p;
+        mark(item, 'parent');
+      }
+    } else {
+      const [key, value] = kind === 'capUnits' ? ['orgUnits', refList('orgUnit', raw)]
+        : kind === 'trigger' ? ['triggerStakeholder', refOf('orgUnit', raw)]
+          : kind === 'stageWho' ? ['stakeholders', refList('orgUnit', raw)]
+            : ['capabilities', refList('capability', raw)];
+      if (value.length) {
+        item[key] = value;
+        mark(item, key);
+      }
     }
   }
 
@@ -625,7 +670,7 @@ export function applyUpdate(map, update, { discussionId, at = Date.now() } = {})
   // The boundary of this discussion. Inside only grows, except for what the
   // conversation puts outside; outside entries stay until moved back inside.
   const b = u.boundary && typeof u.boundary === 'object' ? u.boundary : {};
-  setText(d.boundary, 'scope', b.scope);
+  d.boundary.scope = clean(b.scope) || d.boundary.scope;
   d.boundary.depth = oneOf(DEPTHS, b.depth, d.boundary.depth);
   if (b.horizon !== 'unclear' || d.boundary.horizon === 'unclear') d.boundary.horizon = oneOf(HORIZONS, b.horizon, d.boundary.horizon);
   const askedIn = new Set(arr(b.inside, 400).map(refAny).filter(Boolean));
@@ -702,12 +747,42 @@ export function removeDiscussion(map, id) {
   return m;
 }
 
-/**
- * Only what one discussion mentions: the part of the map to share with the
- * people on that call (other calls stay private).
- */
+/** Only what one discussion mentions (with everything the map knows about it). */
 export function discussionOnly(map, id) {
   return keepDiscussions(map, (dId) => dId === id);
+}
+
+/**
+ * The part of the map to share with the people on one call: the elements it
+ * mentions, with only what this call said about them. A description, concern,
+ * link or level another call gave stays private, and so do when other calls
+ * first and last mentioned an element.
+ */
+export function discussionShare(map, id) {
+  const m = keepDiscussions(map, (dId) => dId === id);
+  const d = m.discussions[0];
+  const start = d?.startedAt || 0;
+  const end = Math.max(start, d?.updatedAt || 0, d?.endedAt || 0);
+  const within = (t, lo) => Math.min(end, Math.max(lo, Number(t) || 0));
+  const scrub = (type, x) => {
+    for (const [key, empty] of Object.entries(PRIVATE_FIELDS[type])) {
+      if (x.by?.[key] !== id) x[key] = structuredClone(empty);
+    }
+    x.by = {};
+    x.firstSeen = within(x.firstSeen, start);
+    x.lastSeen = within(x.lastSeen, x.firstSeen);
+  };
+  for (const x of m.enterprises) scrub('enterprise', x);
+  for (const x of m.orgUnits) scrub('orgUnit', x);
+  for (const x of m.capabilities) scrub('capability', x);
+  for (const x of m.relationships) scrub('relationship', x);
+  for (const v of m.valueStreams) {
+    scrub('valueStream', v);
+    for (const s of v.stages) scrub('stage', s);
+  }
+  m.createdAt = start || m.createdAt;
+  m.updatedAt = d?.updatedAt || m.updatedAt;
+  return tidy(m);
 }
 
 // ---------------------------------------------------------------------------

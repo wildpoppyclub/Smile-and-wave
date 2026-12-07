@@ -17,7 +17,7 @@ import {
 } from '../lib/enterprise-map.js';
 import { layoutOrg, outlineAround, edgeAnchor, nodeLabel, boundsOf } from './map-layout.js';
 import { mapToMarkdown, mapToJson, exportFilename, formatDate } from './map-export.js';
-import { h, s, SVG_NS } from './dom.js';
+import { h, s, SVG_NS, plain } from './dom.js';
 import { createCallColumn } from './call-column.js';
 import { createCollab } from './collab.js';
 import { commentTarget } from './collab-view.js';
@@ -229,7 +229,7 @@ function renderLive() {
   }
   dot.className = `dot ${cls}`;
   $('liveText').textContent = text;
-  const reason = live?.state === 'error' && live.message ? String(live.message) : '';
+  const reason = live?.state === 'error' && live.message ? plain(live.message) : '';
   el.title = reason;
   el.dataset.state = live?.state || 'none';
   const msg = $('liveMsg');

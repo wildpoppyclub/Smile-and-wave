@@ -42,6 +42,11 @@ function callTitle(startedAt) {
   return `Call · ${d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}, ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
+// Why the people following the call aren't getting updates, or '' (the publisher's last word).
+function workspaceTrouble(doc) {
+  return doc?.workspace?.state === 'error' ? String(doc.workspace.message || '') : '';
+}
+
 // The call as the workspace window shows it ('callView' in chrome.storage.session).
 function callView() {
   if (!lastMeta?.startedAt) return null;
@@ -53,7 +58,7 @@ function callView() {
     title: callTitle(lastMeta.startedAt),
     host: lastMeta.host || '',
     discussionId: session?.map?.discussionId || lastMeta.discussionId || '',
-    doc: doc ? { url: doc.url, title: doc.title, documentId: doc.documentId, workspaceId: doc.workspaceId || '', role: doc.role } : null,
+    doc: doc ? { url: doc.url, title: doc.title, documentId: doc.documentId, workspaceId: doc.workspaceId || '', role: doc.role, trouble: workspaceTrouble(doc) } : null,
     notes: Boolean(doc?.notes),
     transcript: cachedSettings ? Boolean(cachedSettings.keepTranscript) : true,
   };
@@ -340,12 +345,18 @@ async function onPipelineEvent(event) {
       persist();
       broadcast({ type: 'saw:event', event: { kind: 'map', map: session.map } });
       return; // the call page's overlay has no use for it
-    case 'workspace':
-      // The shared workspace doc (followers' copy of the call): for the popup, not the call page.
+    case 'workspace': {
+      // The shared workspace doc (followers' copy of the call). The workspace
+      // page shows its trouble (callView.doc.trouble); the call page hears of it once.
+      const was = session.doc?.workspace?.state;
       if (session.doc) session.doc.workspace = { state: event.state, message: event.message || '', at: event.at || Date.now() };
+      if (event.state === 'error' && was !== 'error' && event.message) {
+        notifyTab(session.tabId, { type: 'saw:event', event: { kind: 'notice', level: 'error', message: event.message } });
+      }
       persist();
       broadcast({ type: 'saw:event', event: { kind: 'workspace', state: event.state, message: event.message || '', doc: session.doc } });
       return;
+    }
     case 'notes':
       lastNotes = event.text || '';
       if (session.doc) session.doc.notesAt = event.at;

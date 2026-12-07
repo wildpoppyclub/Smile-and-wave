@@ -2,16 +2,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { applyUpdate, emptyMap, startDiscussion } from '../../extension/lib/enterprise-map.js';
 import { docUrl } from '../../extension/lib/gdocs.js';
-import { diffText, findTeamNotes, movePos, rebase, teamNotesRequests } from '../../extension/lib/team-notes.js';
+import { diffRegions, diffText, findTeamNotes, movePos, rebase, teamNotesRequests } from '../../extension/lib/team-notes.js';
 import {
   HOST_RANGE, MAX_SNAPSHOT, WORKSPACE_KIND, WORKSPACE_LINK, WorkspaceLink, WorkspacePublisher, buildSnapshot, commentsAbout,
-  createWorkspace, decodeRegion, elementTag, encodeRegion, firstTabBody, fitBytes, locateWorkspace, mirrorSharing, readWorkspace,
+  backoff, commentContent, createWorkspace, decodeRegion, elementTag, encodeRegion, firstTabBody, locateWorkspace, mirrorSharing, readWorkspace,
   shareWorkspace, snapshotMap, splitTag, trackPresence, unshareWorkspace, workspaceShares,
 } from '../../extension/lib/workspace-share.js';
 import { FakeApiError, FakeDrive } from '../mocks/fake-docs-client.mjs';
 
 const T0 = 1765115100000;
-const SLOW = { notesIdleMs: 60000 }; // tests save team notes themselves
+const SLOW = { notesIdleMs: 60000, notesWriteMs: 0 }; // tests save team notes themselves
 
 // ---------------------------------------------------------------------------
 // Two calls on one map: the second must never reach the first call's followers.
@@ -150,7 +150,7 @@ test('the host writes its part again when someone deletes it, and stops once the
   clock.t += 6000;
   await pub.tick({ force: true });
   assert.equal(pub.lost, true);
-  assert.match(clock.events.at(-1).message, /Lost access/);
+  assert.match(clock.events.at(-1).message, /workspace doc was deleted/);
   const before = drive.calls.length;
   await pub.tick({ force: true });
   assert.equal(drive.calls.length, before, 'no more tries');
@@ -178,6 +178,60 @@ test("followers get this call's part of the map and what the doc shows of the ca
   assert.equal(noCall.map, null);
   assert.equal(noCall.live, null);
   assert.equal(noCall.call.discussionId, '');
+});
+
+test("what other calls said about an element this call mentions stays private too", () => {
+  // A private call describes Invoicing, links it under Finance and flags it.
+  let map = startDiscussion(emptyMap(T0), { id: 'd-old', title: 'Private', host: 'meet', startedAt: T0 });
+  map = applyUpdate(map, {
+    ...EMPTY,
+    enterprises: [{ id: 'ent-acme', name: 'Acme', description: 'Being sold to Globex' }],
+    org_units: [{ id: 'org-finance', name: 'Finance', enterprise: 'ent-acme', kind: 'department', parent: '', description: 'Layoffs planned', status: 'stated' }],
+    capabilities: [
+      { ...cap('cap-finance', 'Finance Ops', 'ent-acme'), tier: 'strategic' },
+      { ...cap('cap-invoicing', 'Invoicing', 'ent-acme'), parent: 'cap-finance', description: 'Being outsourced quietly', org_units: ['org-finance'], concern_level: 'high', concern_note: 'Fraud suspected' },
+    ],
+    value_streams: [{ id: 'vs-o2c', name: 'Order to Cash', enterprise: 'ent-acme', trigger: 'Secret trigger', trigger_stakeholder: 'org-finance', value_proposition: 'Secret value', status: 'stated', stages: [
+      { id: 'stg-bill', name: 'Bill', description: 'Secret stage', entrance: 'Secret in', exit: 'Secret out', value_item: 'Secret item', stakeholders: ['org-finance'], capabilities: ['cap-invoicing'], concern_level: 'medium', concern_note: 'Secret worry', status: 'stated' },
+    ] }],
+  }, { discussionId: 'd-old', at: T0 + 1000 }).map;
+  // The shared call, a day later, mentions the same things by name only.
+  const later = T0 + 86_400_000;
+  map = startDiscussion(map, { id: 'd-new', title: 'Shared', host: 'zoom', startedAt: later });
+  map = applyUpdate(map, {
+    ...EMPTY,
+    enterprises: [{ id: 'ent-acme', name: 'Acme', description: '' }],
+    org_units: [{ id: 'org-finance', name: 'Finance', enterprise: 'ent-acme', status: 'stated' }],
+    capabilities: [{ id: 'cap-invoicing', name: 'Invoicing', enterprise: 'ent-acme', status: 'stated' }],
+    value_streams: [{ id: 'vs-o2c', name: 'Order to Cash', enterprise: 'ent-acme', status: 'stated', stages: [{ id: 'stg-bill', name: 'Bill', status: 'stated' }] }],
+  }, { discussionId: 'd-new', at: later + 1000 }).map;
+  assert.equal(map.capabilities.find((c) => c.id === 'cap-invoicing').description, 'Being outsourced quietly', 'the host still has it');
+
+  const snap = buildSnapshot({ call: { discussionId: 'd-new' }, map, now: later + 2000 });
+  const text = JSON.stringify(snap);
+  for (const secret of ['Being sold', 'Layoffs', 'outsourced', 'Fraud', 'Secret', 'd-old', 'Finance Ops']) assert.ok(!text.includes(secret), `${secret} stays private`);
+  const shared = snapshotMap(snap);
+  const inv = shared.capabilities.find((c) => c.id === 'cap-invoicing');
+  assert.deepEqual(inv.concern, { level: 'none', note: '' });
+  assert.equal(inv.parent, '');
+  assert.deepEqual(inv.orgUnits, []);
+  assert.ok(inv.firstSeen >= later, 'when another call first mentioned it stays private');
+  assert.equal(shared.valueStreams[0].stages[0].concern.level, 'none');
+  assert.equal(shared.orgUnits[0].kind, 'business_unit');
+
+  // What this call says itself is shared.
+  map = applyUpdate(map, {
+    ...EMPTY,
+    capabilities: [{ id: 'cap-invoicing', name: 'Invoicing', enterprise: 'ent-acme', description: 'Sends the bills', concern_level: 'low', concern_note: 'Slow', status: 'stated' }],
+  }, { discussionId: 'd-new', at: later + 3000 }).map;
+  const again = snapshotMap(buildSnapshot({ call: { discussionId: 'd-new' }, map, now: later + 4000 }));
+  const inv2 = again.capabilities.find((c) => c.id === 'cap-invoicing');
+  assert.equal(inv2.description, 'Sends the bills');
+  assert.deepEqual(inv2.concern, { level: 'low', note: 'Slow' });
+  // ...and the private call's own share still has its own words.
+  const old = snapshotMap(buildSnapshot({ call: { discussionId: 'd-old' }, map, now: later + 4000 }));
+  assert.equal(old.orgUnits.find((o) => o.id === 'org-finance').description, 'Layoffs planned');
+  assert.equal(old.capabilities.find((c) => c.id === 'cap-invoicing').parent, 'cap-finance');
 });
 
 test('a snapshot keeps under what a doc can hold: the oldest lines go first', () => {
@@ -295,21 +349,31 @@ test("someone who may only read is told they can't comment, and a moved title is
   drive.grant(notesId, 'cat@example.com', 'reader');
   drive.grant(notesId, 'bob@example.com', 'commenter');
   const cat = link(drive.client('cat@example.com'), notesId, { workspaceId });
-  await assert.rejects(cat.comment({ text: 'Hello?' }), /not comment on it/);
+  await assert.rejects(cat.comment({ text: 'Hello?' }), /can't comment on this call/);
   assert.equal(cat.state.canComment, false);
+  // Reading the doc first, Google's answer says so before they try: no comments to see, none to add.
+  const viewer = link(drive.client('cat@example.com'), notesId, { workspaceId });
+  await link(drive.client('bob@example.com'), notesId, { workspaceId }).comment({ text: 'Bob was here' });
+  await viewer.readNotes();
+  assert.deepEqual([viewer.state.commentsOn, viewer.state.canComment, viewer.state.comments.length], [false, false, 0]);
+  assert.equal(viewer.state.teamNotes.found, true, 'they still read the team notes');
 
   const bob = link(drive.client('bob@example.com'), notesId, { workspaceId });
   await bob.comment({ text: 'One' });
   bob.anchor = { startIndex: 5000, endIndex: 5010 }; // the title moved since
   await bob.comment({ text: 'Two' });
-  assert.deepEqual(drive.docs.get(notesId).comments.map((c) => c.headPost.content), ['One', 'Two']);
+  assert.deepEqual(drive.docs.get(notesId).comments.map((c) => c.headPost.content), ['Bob was here', 'One', 'Two']);
 });
 
 test('comments are read in whichever view Google accepts, and their absence is said', async () => {
   const { drive, host, notesId, workspaceId } = await hosted();
   await link(host, notesId, { workspaceId }).comment({ text: 'Hi' });
 
-  drive.fail = (what, _who, params) => (what === 'get' && params?.commentsViewMode === 'COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS' ? new FakeApiError(400, 'Invalid value') : null);
+  const first = link(host, notesId, { workspaceId });
+  await first.readNotes();
+  assert.deepEqual([first.state.comments.length, first.commentsMode, first.state.commentsOn], [1, 0, true]);
+
+  drive.fail = (what, _who, params) => (what === 'get' && params?.commentsViewMode === 'COMMENTS_VIEW_MODE_INCLUDED' ? new FakeApiError(400, 'Invalid value') : null);
   const a = link(host, notesId, { workspaceId });
   await a.readNotes();
   assert.equal(a.state.comments.length, 1);
@@ -364,7 +428,7 @@ test('a doc without a workspace has nothing to follow, yet its comments and team
     assert.equal(l.state.comments.length, 1);
     await eve.start();
     assert.equal(eve.state.status, 'error');
-    assert.match(eve.state.error, /do not have access/);
+    assert.match(eve.state.error, /Check the link/);
   } finally {
     await Promise.all([l.stop(), eve.stop()]);
   }
@@ -455,6 +519,7 @@ test('what is typed while a save is on its way is saved next, on top of what the
   const now = findTeamNotes(doc.toJSON().body);
   doc.apply(teamNotesRequests(now.start, now.text, `X ${now.text}`), { author: 'dan@example.com' }); // someone types in Google Docs
   await saving;
+  await l.flushNotes(); // what was typed meanwhile goes next (here at once; on its own a few seconds later)
   assert.equal(findTeamNotes(doc.toJSON().body).text, 'X Draft two');
   assert.deepEqual([l.state.teamNotes.text, l.state.teamNotes.saving, l.state.teamNotes.error], ['X Draft two', false, '']);
 });
@@ -478,9 +543,225 @@ test('a comment about a map element starts with a tag that reads well in Google 
   assert.equal(elementTag({ type: 'capability', name: '' }), '');
   assert.deepEqual(splitTag('[Stage: Check Credit] Too slow'), { target: { type: 'stage', name: 'Check Credit' }, text: 'Too slow' });
   assert.deepEqual(splitTag('[Note: hi] text'), { target: null, text: '[Note: hi] text' });
-  const long = fitBytes('é'.repeat(1500));
-  assert.ok(new TextEncoder().encode(long).length <= 2000);
-  assert.ok(long.endsWith('…'));
-  assert.ok(!fitBytes('😀'.repeat(700)).includes('�'), 'never half a character');
-  assert.equal(fitBytes('short'), 'short');
+  assert.equal(commentContent('short'), 'short');
+  assert.equal(commentContent('a'.repeat(2000)), 'a'.repeat(2000));
+  assert.throws(() => commentContent('a'.repeat(3050)), /Shorten it by about 1050 characters/, 'refused, never cut short');
+  assert.throws(() => commentContent('é'.repeat(1500)), /too long for a Google Docs comment/, 'Google counts bytes');
+});
+
+// ---------------------------------------------------------------------------
+// What the audit of 1.6.0 found, kept fixed.
+
+const notesText = (drive, notesId) => findTeamNotes(drive.docs.get(notesId).toJSON().body).text;
+const without = (drive, id, email) => {
+  const d = drive.docs.get(id);
+  d.permissions = d.permissions.filter((p) => p.emailAddress !== email);
+};
+
+test('edits in two places at once are sent as two changes, so an edit in between survives', async () => {
+  const { drive, host, notesId, workspaceId } = await hosted();
+  drive.grant(notesId, 'bob@example.com', 'writer');
+  const hana = link(host, notesId, { workspaceId, role: 'host' });
+  const bob = link(drive.client('bob@example.com'), notesId, { workspaceId });
+  await hana.readNotes();
+  hana.editNotes('Agenda\nBudget\nHiring');
+  await hana.flushNotes();
+  await Promise.all([hana.readNotes(), bob.readNotes()]);
+  hana.editNotes('Agenda\nBudget 2027\nHiring'); // the middle
+  bob.editNotes('Agenda: Q1\nBudget\nHiring plan'); // both ends, in one save, before reading Hana's
+  await hana.flushNotes();
+  await bob.flushNotes();
+  assert.equal(notesText(drive, notesId), 'Agenda: Q1\nBudget 2027\nHiring plan');
+  await hana.readNotes();
+  assert.equal(hana.state.teamNotes.text, 'Agenda: Q1\nBudget 2027\nHiring plan');
+
+  // One request per changed stretch, the last first, so the indexes before it hold.
+  assert.deepEqual(diffRegions('the cat sat on the mat', 'the dog sat on the hat'), [{ at: 4, remove: 3, insert: 'dog' }, { at: 19, remove: 1, insert: 'h' }]);
+  assert.deepEqual(teamNotesRequests(10, 'the cat sat on the mat', 'the dog sat on the hat'), [
+    { deleteContentRange: { range: { startIndex: 29, endIndex: 30 } } },
+    { insertText: { location: { index: 29 }, text: 'h' } },
+    { deleteContentRange: { range: { startIndex: 14, endIndex: 17 } } },
+    { insertText: { location: { index: 14 }, text: 'dog' } },
+  ]);
+  assert.deepEqual(diffRegions('a😀b😀c', 'a😃b😃c'), [{ at: 1, remove: 2, insert: '😃' }, { at: 4, remove: 2, insert: '😃' }], 'never half a character');
+  // What was typed is replayed region by region on top of what came in.
+  assert.equal(rebase('one two three', 'ONE two three', 'one two THREE'), 'ONE two THREE');
+  assert.equal(rebase('one two three', 'one two three!', 'zero one two three'), 'zero one two three!');
+});
+
+test('a save that landed but whose answer was lost is not typed a second time', async () => {
+  const drive = new FakeDrive();
+  const host = drive.client('host@example.com');
+  const { documentId: notesId } = await host.createCallDoc({ title: 'Call notes', subtitle: '' });
+  const l = link(host, notesId, { role: 'host' });
+  await l.readNotes();
+  l.editNotes('Hello');
+  const real = host.batchUpdate.bind(host);
+  host.batchUpdate = async (...a) => { await real(...a); throw new TypeError('Failed to fetch'); }; // it landed; the answer didn't come
+  await l.flushNotes();
+  host.batchUpdate = real;
+  assert.match(l.state.teamNotes.error, /^Could not save the notes: Google Docs isn't answering/);
+  assert.equal(l.unsaved(), true, 'as far as the page knows, closing now could lose it');
+  await l.readNotes(); // the doc has it
+  assert.equal(l.state.teamNotes.text, 'Hello');
+  assert.equal(l.state.teamNotes.error, '', 'nothing is left to save, so the trouble is over');
+  assert.equal(l.unsaved(), false);
+  await l.flushNotes({ urgent: true });
+  assert.equal(notesText(drive, notesId), 'Hello', 'not "HelloHello"');
+  l.stopJobs();
+});
+
+test("team notes are saved at most once every few seconds, within Google's write budget", async () => {
+  const drive = new FakeDrive();
+  const host = drive.client('host@example.com');
+  const { documentId: notesId } = await host.createCallDoc({ title: 'Call notes', subtitle: '' });
+  const l = link(host, notesId, { role: 'host', timing: { notesIdleMs: 60000, notesWriteMs: 60000 } });
+  await l.readNotes();
+  const writes = () => drive.count('update', 'host@example.com');
+  const before = writes();
+  l.editNotes('One');
+  await l.flushNotes();
+  assert.equal(writes(), before + 1);
+  l.editNotes('One two');
+  await l.flushNotes(); // too soon after the last: it waits its turn
+  assert.equal(writes(), before + 1);
+  assert.equal(l.state.teamNotes.text, 'One two', 'shown as typed meanwhile');
+  await l.flushNotes({ urgent: true }); // closing or switching calls doesn't wait
+  assert.equal(writes(), before + 2);
+  assert.equal(notesText(drive, notesId), 'One two');
+  l.stopJobs();
+});
+
+test('once the call ends the docs are read less often, and lost access stops the reading', async () => {
+  const { drive, host, notesId, workspaceId } = await hosted();
+  drive.grant(notesId, 'bob@example.com', 'writer');
+  await mirrorSharing(host, notesId, workspaceId);
+  const bob = link(drive.client('bob@example.com'), notesId, { workspaceId });
+  assert.equal(bob.wsDelay(), 5000);
+  bob.state.snapshot = { at: 1, call: { state: 'ended' } };
+  assert.equal(bob.wsDelay(), 30000, 'only who is here still changes');
+  assert.equal(bob.notesDelay(), 10000);
+  bob.quiet = 6;
+  assert.equal(bob.notesDelay(), 20000, 'slower while nothing changes');
+  bob.quiet = 60;
+  assert.equal(bob.notesDelay(), 60000, 'but at least once a minute');
+  bob.fails.ws = 3;
+  assert.equal(bob.wsDelay(), 120000, 'and later after errors');
+  assert.equal(backoff(5000, 20, 300000), 300000, 'never more than five minutes apart');
+  bob.fails.ws = 0;
+  bob.state.snapshot = null;
+
+  await Promise.all([bob.read(), bob.readNotes()]);
+  assert.equal(bob.state.status, 'live');
+  without(drive, notesId, 'bob@example.com');
+  without(drive, workspaceId, 'bob@example.com');
+  await bob.read(); // the workspace doc is gone, and so is the call notes doc
+  assert.equal(bob.state.status, 'lost');
+  assert.match(bob.state.error, /no longer have access to this call/);
+  assert.deepEqual([bob.state.snapshot, bob.state.comments, bob.state.teamNotes.editable], [null, [], false], 'nothing of the call is left on screen');
+  assert.deepEqual(['ws', 'here', 'mirror', 'notes'].filter((j) => bob.off.has(j)), ['ws', 'here', 'mirror', 'notes']);
+  const gets = drive.count('get', 'bob@example.com');
+  await Promise.all([bob.read(), bob.readNotes()]);
+  assert.equal(drive.count('get', 'bob@example.com'), gets, 'Google is asked no more');
+
+  // Only the workspace doc deleted: a follower can't follow any more, but keeps the comments and team notes.
+  drive.grant(notesId, 'cy@example.com', 'writer');
+  await mirrorSharing(host, notesId, workspaceId);
+  const cy = link(drive.client('cy@example.com'), notesId, { workspaceId });
+  await Promise.all([cy.read(), cy.readNotes()]);
+  const ws = drive.docs.get(workspaceId);
+  drive.docs.delete(workspaceId);
+  await cy.read();
+  assert.equal(cy.state.status, 'missing');
+  assert.match(cy.state.error, /can't be followed any more/);
+  assert.deepEqual([cy.state.snapshot, cy.state.commentsOn, cy.state.teamNotes.editable], [null, true, true]);
+  assert.deepEqual([cy.off.has('ws'), cy.off.has('notes')], [true, false]);
+  drive.docs.set(workspaceId, ws);
+
+  // The host whose workspace doc is gone keeps the notes doc (comments, team notes) and is told.
+  const hana = link(host, notesId, { workspaceId, role: 'host' });
+  await Promise.all([hana.read(), hana.readNotes()]);
+  drive.docs.delete(workspaceId);
+  await hana.read();
+  assert.match(hana.state.error, /workspace doc for this call was deleted/);
+  assert.notEqual(hana.state.status, 'lost');
+  assert.equal(hana.off.has('notes'), false);
+  assert.equal(hana.off.has('ws'), true);
+});
+
+test('the workspace doc is kept shared like the call notes, removals and role changes included', async () => {
+  const { drive, host, notesId, workspaceId } = await hosted();
+  drive.grant(notesId, 'bob@example.com', 'writer');
+  drive.grant(notesId, 'cy@example.com', 'commenter');
+  const who = (id) => drive.docs.get(id).permissions.filter((p) => p.role !== 'owner').map((p) => `${p.emailAddress}:${p.role}`).sort();
+  // Shared in Google Docs after the call: opening Share brings the workspace doc in step.
+  await workspaceShares(host, notesId, workspaceId);
+  assert.deepEqual(who(workspaceId), ['bob@example.com:writer', 'cy@example.com:commenter']);
+  // Removed in Google Docs: the host's page takes them off the workspace doc too.
+  without(drive, notesId, 'bob@example.com');
+  const hana = link(host, notesId, { workspaceId, role: 'host' });
+  await hana.mirror();
+  assert.deepEqual(who(workspaceId), ['cy@example.com:commenter']);
+  // Sharing again with someone who has it changes their access, with no second invitation.
+  const p = await shareWorkspace(host, { notesId, workspaceId }, { email: 'CY@example.com', role: 'writer' });
+  assert.equal(p.role, 'writer');
+  assert.deepEqual([who(notesId), who(workspaceId)], [['cy@example.com:writer'], ['cy@example.com:writer']]);
+  assert.equal(drive.count('share', 'host@example.com'), 0);
+  await assert.rejects(shareWorkspace(host, { notesId, workspaceId }, { email: 'host@example.com' }), /owns these notes/);
+});
+
+test('closing the page sends what was typed and says this person left, without waiting', async () => {
+  const { drive, host, notesId, workspaceId } = await hosted();
+  drive.grant(notesId, 'bob@example.com', 'writer');
+  await mirrorSharing(host, notesId, workspaceId);
+  const bob = link(drive.client('bob@example.com'), notesId, { workspaceId, me: { id: 'p-bob', name: 'Bob' } });
+  await Promise.all([bob.read(), bob.readNotes()]);
+  await bob.here();
+  bob.editNotes('Typed just before closing');
+  assert.equal(bob.unsaved(), false, 'the page can send it as it closes');
+  bob.leave();
+  await new Promise((r) => setTimeout(r, 5)); // the browser finishes the requests
+  assert.equal(notesText(drive, notesId), 'Typed just before closing');
+  const me = readWorkspace(drive.docs.get(workspaceId).toJSON()).presence.find((p) => p.id === 'p-bob');
+  assert.equal(me.left, true);
+  bob.editNotes('more'); // gone: nothing more happens
+  assert.equal(bob.state.teamNotes.text, 'Typed just before closing');
+});
+
+test("a snapshot is read with the host's caps whoever wrote it, and outlives a deleted range", async () => {
+  const { drive, host, notesId, workspaceId } = await hosted();
+  const lines = Array.from({ length: 400 }, (_, i) => ({ at: i, speakerLabel: 'S', polite: 'p', heat: 9 }));
+  lines[399].polite = 'q'.repeat(5000);
+  const hostile = {
+    v: 1, kind: WORKSPACE_KIND, at: 5, host: { name: `Mallory‮${'x'.repeat(100)}` },
+    notes: 'n'.repeat(70000), lines, linesTotal: 1e12, call: { state: 'weird' },
+  };
+  await host.batchUpdate(workspaceId, [{ replaceNamedRangeContent: { namedRangeName: HOST_RANGE, text: encodeRegion(hostile) } }]);
+  const snap = hostedSnapshot(drive, workspaceId);
+  assert.deepEqual([snap.lines.length, snap.lines[0].at, snap.lines[0].heat], [300, 100, 1], 'the latest lines, heat in range');
+  assert.equal(snap.lines.at(-1).polite.length, 4000);
+  assert.equal(snap.notes.length, 60000);
+  assert.equal(snap.linesTotal, 1e7);
+  assert.equal(snap.call.state, 'live');
+  assert.equal(snap.host.name.length, 60);
+  assert.ok(!snap.host.name.includes('‮'));
+
+  // Someone deletes the snapshot's range: followers keep the last one until the host writes it again.
+  const l = link(host, notesId, { workspaceId });
+  await l.read();
+  assert.equal(l.state.snapshot.at, 5);
+  await host.batchUpdate(workspaceId, [{ deleteNamedRange: { name: HOST_RANGE } }]);
+  await l.read();
+  assert.equal(l.state.snapshot?.at, 5);
+});
+
+test('element names with brackets still find their comments', () => {
+  assert.equal(elementTag({ type: 'capability', name: 'Claims [EU]' }), '[Capability: Claims EU] ');
+  const threads = [
+    { id: '1', target: { type: 'capability', name: 'Claims EU' }, quote: '' },
+    { id: '2', target: null, quote: 'Claims [EU]' },
+    { id: '3', target: null, quote: '' },
+  ];
+  assert.deepEqual(commentsAbout(threads, { type: 'capability', name: 'Claims [EU]' }).map((c) => c.id), ['1', '2']);
+  assert.deepEqual(commentsAbout(threads, { type: 'capability', name: '[ ]' }), [], 'a name that is all brackets is about nothing');
 });

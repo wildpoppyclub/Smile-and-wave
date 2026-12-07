@@ -71,11 +71,15 @@ export class FakeDocsClient {
 
   getDoc(id, params = {}) {
     return this.call('get', id, () => {
-      const { d } = this.open(id);
+      const { d, role } = this.open(id);
       const mode = params.commentsViewMode;
       if (mode && !COMMENT_MODES.includes(mode)) throw new FakeApiError(400, `Invalid value at 'comments_view_mode' (${mode})`);
       if (mode === 'COMMENTS_VIEW_MODE_INCLUDED' && params.suggestionsViewMode !== 'SUGGESTIONS_INLINE') {
         throw new FakeApiError(400, 'COMMENTS_VIEW_MODE_INCLUDED needs suggestionsViewMode SUGGESTIONS_INLINE');
+      }
+      // As documented: these modes are refused to people who may not see comments or suggestions.
+      if (role === 'reader' && (mode === 'COMMENTS_VIEW_MODE_INCLUDED' || params.suggestionsViewMode === 'SUGGESTIONS_INLINE')) {
+        throw new FakeApiError(403, 'The caller does not have permission to view comments.');
       }
       return d.toJSON({ viewer: this.email, tabs: params.includeTabsContent === 'true', comments: Boolean(mode) });
     }, params);
@@ -95,6 +99,12 @@ export class FakeDocsClient {
         throw new FakeApiError(400, e.message);
       }
     }, requests);
+  }
+
+  // A write sent while a page closes: it lands as any write would, and nobody hears back.
+  sendNow(id, requests, revisionId) {
+    this.batchUpdate(id, requests, revisionId).catch(() => {});
+    return true;
   }
 
   createDoc(title) {

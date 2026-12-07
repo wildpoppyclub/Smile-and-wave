@@ -253,6 +253,24 @@ test('LiveDoc batches lines, refreshes notes every few lines and on finish', asy
   assert.equal(events.at(-1).state, 'stopped');
 });
 
+test('LiveDoc keeps to its share of Google writes while people keep talking', async () => {
+  const client = fakeClient();
+  const composer = { compose: async ({ lines }) => ({ text: `notes after ${lines.length} lines`, refusal: false }) };
+  const doc = new LiveDoc({ client, documentId: 'd', role: 'owner', composer, emit: () => {}, gaps: { appendMs: 400, blockMs: 900 } });
+  doc.start();
+  const t0 = Date.now();
+  for (let i = 0; i < 24; i += 1) {
+    doc.addLine({ at: i, speaker: 'S', text: `line ${i}` });
+    await sleep(50); // a new line every 50 ms for 1.2 s
+  }
+  const took = Date.now() - t0;
+  assert.ok(client.calls.append.length <= Math.ceil(took / 400) + 1, `${client.calls.append.length} appends in ${took} ms`);
+  assert.ok(client.calls.notes.length <= Math.ceil(took / 900) + 1, `${client.calls.notes.length} notes writes in ${took} ms`);
+  await doc.finish();
+  assert.equal(client.calls.append.flat().length, 24, 'every line is written in the end');
+  assert.equal(client.calls.notes.at(-1), 'notes after 24 lines');
+});
+
 test('LiveDoc retries after errors and stops when access is lost', async () => {
   const flaky = fakeClient({ failTimes: 1, status: 503 });
   const events = [];
@@ -261,7 +279,7 @@ test('LiveDoc retries after errors and stops when access is lost', async () => {
   doc.addLine({ at: 1, speaker: 'S', text: 'hello' });
   await sleep(1400);
   assert.ok(events.some((e) => e.state === 'error'));
-  await sleep(2300); // backoff 2 s then retry
+  await sleep(3300); // backoff, then a retry no sooner than 3 s after the last try
   assert.deepEqual(flaky.calls.append, [['hello']]);
   doc.stop();
 

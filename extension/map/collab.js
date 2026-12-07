@@ -18,10 +18,10 @@ import { openSettings } from './call-column.js';
 import { callSource } from './workspace-source.js';
 import {
   FOLLOW_KEY, faces, relTime, fullTime, initials, personHue, threadGroups, isNewTo, unseenCount, newestActivity,
-  replyAction, targetLabel, shareRows, shareMessage, isEmail, notesStatus, keepSelection, isDocsUrl,
+  replyAction, targetLabel, shareRows, shareMessage, shareCopy, isEmail, notesStatus, keepSelection, isDocsUrl,
   parseFollowLink, followOf, linkPlan, followBanner,
 } from './collab-view.js';
-import { WorkspaceLink, commentsAbout, shareWorkspace, workspaceShares, unshareWorkspace } from '../lib/workspace-share.js';
+import { WorkspaceLink, commentsAbout, shareWorkspace, workspaceShares, unshareWorkspace, NO_COMMENTING } from '../lib/workspace-share.js';
 import { pageGoogle } from '../lib/workspace-page.js';
 import { ROLES, docUrl } from '../lib/gdocs.js';
 
@@ -103,6 +103,7 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
     composing: false,
     raf: 0,
     noCallSig: '',
+    troubleSaid: new Set(), // the host's follower trouble already shown as a toast
   };
 
   // ---------- Google, and the link ----------
@@ -247,9 +248,9 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
     if (st.plan.following && !g.canFollow) return { kind: 'error', why: g.followWhy };
     const ls = st.ls;
     if (!ls || (ls.status === 'connecting' && !ls.comments?.length)) return { kind: 'wait', why: 'Loading comments…' };
-    if (ls.status === 'error') return { kind: 'error', why: ls.error || 'Could not open the call’s doc.' };
-    if (!ls.commentsOn) return { kind: 'off', why: ls.error || 'You can’t see this doc’s comments. Ask the host for comment access.' };
-    if (!ls.canComment) return { kind: 'readonly', why: 'You can read the comments but not add any. Ask the host for comment access.', threads: true };
+    if (ls.status === 'error' || ls.status === 'lost') return { kind: 'error', why: ls.error || 'Could not open the call’s doc.' };
+    if (!ls.commentsOn) return { kind: 'off', why: ls.commentsWhy || 'You can’t see this doc’s comments. Ask the host for comment access.' };
+    if (!ls.canComment) return { kind: 'readonly', why: NO_COMMENTING, threads: true };
     return { kind: 'ok', why: '', threads: true };
   }
 
@@ -371,7 +372,8 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
       ].filter(Boolean)));
     }
     c.why.hidden = ok;
-    const msg = st.errs.get(where) || '';
+    const err = st.errs.get(where) || '';
+    const msg = err === g.why ? '' : err; // the gate says it already
     if (c.err.textContent !== msg) c.err.textContent = msg;
     c.err.hidden = !msg;
   }
@@ -572,9 +574,21 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
     }), f.more ? h('span', { class: 'face face-more', title: f.moreTitle }, `+${f.more}`) : null);
   }
 
+  // Why the people following this device's call aren't getting updates, or ''.
+  const hostTrouble = () => (st.follow ? '' : String(st.callView?.doc?.trouble || ''));
+
   function renderTools() {
     const doc = st.callView?.doc;
-    $('share').hidden = Boolean(st.follow) || doc?.role !== 'owner' || !st.plan || st.plan.following;
+    const btn = $('share');
+    btn.hidden = Boolean(st.follow) || doc?.role !== 'owner' || !st.plan || st.plan.following;
+    const trouble = hostTrouble();
+    btn.classList.toggle('has-trouble', Boolean(trouble));
+    btn.title = trouble || 'Share this call’s notes, comments and live workspace';
+    if (trouble && !st.troubleSaid.has(trouble)) {
+      st.troubleSaid.add(trouble); // once each: the Share button keeps showing it
+      toast(trouble);
+    }
+    if ($('shareDialog').open) paintShareWords();
     const ownCallOn = !st.follow && ['live', 'paused'].includes(st.callView?.state);
     $('follow').hidden = Boolean(st.follow) || ownCallOn;
   }
@@ -604,7 +618,10 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
   function noCall() {
     if (st.follow) {
       const b = followBanner({ follow: st.follow, state: st.ls, google: googleSummary() });
-      if (b.kind === 'error') return h('div', { class: 'call-empty' }, h('h3', {}, 'Can’t follow this call'), h('p', {}, b.note));
+      if (b.kind === 'error') {
+        const missing = st.ls?.status === 'missing'; // its comments and team notes still work
+        return h('div', { class: 'call-empty' }, h('h3', {}, missing ? 'This call can’t be followed live' : 'Can’t follow this call'), h('p', {}, b.note));
+      }
       const waiting = /^Waiting/.test(b.note);
       return h('div', { class: 'call-empty' },
         h('h3', {}, waiting ? b.note : 'Connecting to the shared call…'),
@@ -617,8 +634,12 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
       h('button', { type: 'button', class: 'btn btn-secondary btn-small', 'data-follow': '' }, 'Follow a shared call'));
   }
 
+  // What noCall() draws depends on: only this (the banner's "for n minutes" isn't).
   function noCallKey() {
-    return st.follow ? JSON.stringify(followBanner({ follow: st.follow, state: st.ls, google: googleSummary() })) : 'own';
+    if (!st.follow) return 'own';
+    const b = followBanner({ follow: st.follow, state: st.ls, google: googleSummary() });
+    const error = b.kind === 'error';
+    return JSON.stringify([error, error || /^Waiting/.test(b.note) ? b.note : '', st.ls?.status === 'missing']);
   }
 
   // ---------- drawing ----------
@@ -663,17 +684,25 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
     return ok;
   }
 
+  // Back to the field the person was typing in: it was disabled while it sent, which dropped focus.
+  function refocus(ta, wasIn) {
+    const a = document.activeElement;
+    if (wasIn && ta?.isConnected && !ta.disabled && (!a || a === document.body)) ta.focus({ preventScroll: true });
+  }
+
   async function sendComment(where) {
     const c = where === 'side' ? side.c : tab.c;
     const text = c.ta.value.trim();
     const target = where === 'side' ? st.target : null;
     if (!text) return;
+    const wasIn = c.el.contains(document.activeElement);
     const ok = await act(where, (link) => link.comment({ text, ...(target ? { target } : {}) }));
     if (ok) {
       c.ta.value = '';
       if (target) st.drafts.delete(`${target.type}|${target.name}`);
       renderAll();
     }
+    refocus(c.ta, wasIn);
   }
 
   async function sendReply(el) {
@@ -681,7 +710,9 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
     const ta = el.querySelector('.c-reply-text');
     const text = ta.value.trim();
     if (!text) { ta.focus(); return; }
+    const wasIn = el.contains(document.activeElement);
     if (await act(id, (link) => link.reply(id, text))) ta.value = '';
+    refocus(ta, wasIn);
   }
 
   function wireComposer(c, where) {
@@ -721,6 +752,7 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
   // Relative times ("4 min ago") move on by themselves.
   function tickTimes() {
     const now = Date.now();
+    if (st.follow) renderBanner(); // "nothing new from the host for n minutes" grows
     for (const el of document.querySelectorAll('time.c-time[data-at]')) {
       const text = relTime(Number(el.dataset.at), now);
       if (el.textContent !== text) el.textContent = text;
@@ -734,6 +766,9 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
   function shareIds() {
     return { notesId: st.plan?.notesId || '', workspaceId: st.ls?.workspace?.id || st.plan?.workspaceId || '' };
   }
+
+  // Can the people this call is shared with follow it live (does it have a workspace doc)?
+  const followable = () => Boolean(shareIds().workspaceId);
 
   function shareStatus(text, error = false) {
     const el = $('shareStatus');
@@ -756,16 +791,27 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
     const g = st.google;
     if (!g?.ok || !st.plan) return;
     try {
-      share.rows = shareRows(await workspaceShares(g.client, st.plan.notesId));
+      share.rows = shareRows(await workspaceShares(g.client, st.plan.notesId, shareIds().workspaceId));
       paintShareList();
     } catch (e) {
       shareStatus(errorText(e), true);
     }
   }
 
+  // What the dialog promises (following or the doc only), and the host's trouble: these change with the call.
+  function paintShareWords() {
+    const copy = shareCopy(followable());
+    if ($('shareLede').textContent !== copy.lede) $('shareLede').textContent = copy.lede;
+    if ($('shareHint').textContent !== copy.hint) $('shareHint').textContent = copy.hint;
+    const trouble = hostTrouble();
+    if ($('shareTrouble').textContent !== trouble) $('shareTrouble').textContent = trouble;
+    $('shareTrouble').hidden = !trouble;
+  }
+
   function paintShareDialog() {
     const g = st.google;
     const ready = Boolean(g?.ok);
+    paintShareWords();
     $('shareBody').hidden = !ready;
     const msg = $('shareConnect');
     msg.hidden = ready;
@@ -811,8 +857,9 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
     paintShare();
     shareStatus('Sharing…');
     try {
-      await shareWorkspace(g.client, shareIds(), { email, role, notify, message: notify ? shareMessage(g.me.name) : '' });
+      await shareWorkspace(g.client, shareIds(), { email, role, notify, message: notify ? shareMessage(g.me.name, { follow: followable() }) : '' });
       $('shareEmail').value = '';
+      $('shareEmail').focus(); // ready for the next person
       shareStatus(`Shared with ${email} (${(ROLES[role] || role).toLowerCase()}).`);
       await loadShares();
     } catch (e) {
@@ -866,6 +913,7 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
     const g = st.google;
     const ready = Boolean(g?.ok && g.canFollow);
     $('followForm').hidden = !ready;
+    $('followLede').hidden = Boolean(g?.ok && !g.canFollow); // it would offer what can't be done here
     const why = $('followWhy');
     why.hidden = ready;
     if (!ready) {
@@ -897,6 +945,10 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
     $('followDialog').close();
     $('followLink').value = '';
     await startFollowing(r.link);
+    // The Follow button that had focus is gone: the banner saying what is followed takes it.
+    renderBanner();
+    const a = document.activeElement;
+    if (!$('followBanner').hidden && (!a || a === document.body)) $('followBanner').focus({ preventScroll: true });
   }
 
   // ---------- events ----------
@@ -935,10 +987,31 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
       if (!document.hidden) retryGoogle();
     });
     window.addEventListener('focus', retryGoogle);
+    // Closing the page: what was typed in Team notes goes out with it, and the
+    // others see this person leave. A browser tab first asks whether to leave
+    // while a save is still on its way; the desktop app has no such question
+    // (Electron would quietly keep the window open), so it only sends.
+    window.addEventListener('beforeunload', (e) => {
+      const link = st.link;
+      if (!link?.unsaved?.() || globalThis.sawApp) return;
+      link.flushNotes?.({ urgent: true })?.catch?.(() => {});
+      e.preventDefault();
+      e.returnValue = '';
+    });
     window.addEventListener('pagehide', () => {
       const link = st.link;
       if (!link) return;
-      try { link.flushNotes?.(); link.stop?.(); } catch { /* the page is going */ }
+      try {
+        if (link.leave) link.leave();
+        else { link.flushNotes?.(); link.stop?.(); }
+      } catch { /* the page is going */ }
+    });
+    // Back from the browser's back/forward cache: the link said goodbye as the page went, so make it again.
+    window.addEventListener('pageshow', (e) => {
+      if (!e.persisted || !st.link) return;
+      st.link = null;
+      st.planKey = '';
+      syncLink();
     });
     setInterval(tickTimes, 30000);
   }

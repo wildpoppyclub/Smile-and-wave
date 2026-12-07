@@ -6,13 +6,14 @@
 
 import { ROLES, docIdFromLink } from '../lib/gdocs.js';
 import { ELEMENT_LABELS } from '../lib/workspace-share.js';
-import { movePos } from '../lib/team-notes.js';
+import { posMap } from '../lib/team-notes.js';
 
 export const MAX_FACES = 5;
 export const FOLLOW_KEY = 'workspaceFollow';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const clean = (v, max = 200) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+// Bidi controls (right-to-left overrides) could make someone's text read as something else.
+const clean = (v, max = 200) => String(v ?? '').replace(/[\u202A-\u202E\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
 const pad = (n) => String(n).padStart(2, '0');
 
 // ---------- people ----------
@@ -161,9 +162,25 @@ export function shareRows(shares) {
   return rows.sort((a, b) => Number(b.owner) - Number(a.owner) || a.who.localeCompare(b.who));
 }
 
-/** The note Google sends with the invitation. */
-export function shareMessage(name) {
-  return `${clean(name, 60) || 'Someone'} shared the live notes for this call with you. To follow it live in Smile & Wave, open the workspace, choose "Follow a shared call" and paste this doc's link.`;
+/** The note Google sends with the invitation; `follow` when the call can be followed live. */
+export function shareMessage(name, { follow = true } = {}) {
+  const who = clean(name, 60) || 'Someone';
+  return follow
+    ? `${who} shared the live notes for this call with you. To follow it live in Smile & Wave, open the workspace, choose "Follow a shared call" and paste this doc's link.`
+    : `${who} shared the live notes for this call with you (Smile & Wave).`;
+}
+
+/** What the Share dialog says, for a call people can follow live and for one they can't. */
+export function shareCopy(follow) {
+  return follow
+    ? {
+      lede: 'The people you add can follow this call live in the Smile & Wave Chrome extension, comment on it, and type in Team notes if they can edit. They get the call notes doc in Google Docs too.',
+      hint: 'People follow the call by pasting this link into “Follow a shared call”.',
+    }
+    : {
+      lede: 'The people you add get the call notes doc in Google Docs: they can read it, comment, and type in Team notes if they can edit. This call can’t be followed live, so they won’t see its transcript or map in Smile & Wave. To let people follow your next call, turn on “Let the people I share the notes with follow the call” in Settings ▸ Live notes.',
+      hint: 'Send this link to the people you shared the call with.',
+    };
 }
 
 export function isEmail(s) {
@@ -187,7 +204,8 @@ export function keepSelection(sel, oldText, newText) {
   const a = String(oldText ?? '');
   const b = String(newText ?? '');
   const clamp = (n) => Math.max(0, Math.min(a.length, Number(n) || 0));
-  return { start: movePos(clamp(sel?.start), a, b), end: movePos(clamp(sel?.end), a, b) };
+  const move = posMap(a, b);
+  return { start: move(clamp(sel?.start)), end: move(clamp(sel?.end)) };
 }
 
 // ---------- which call, and which link ----------
@@ -241,11 +259,21 @@ export function hasSnapshot(state) {
   return Boolean(state?.snapshot && Number(state.snapshot.at) > 0);
 }
 
+/** How long a live call may go without a word from the host before followers are told (the host writes at least once a minute). */
+export const STALE_MS = 150000;
+
+/** The host's Smile & Wave has gone quiet mid-call: how long ago it last wrote, in ms, or 0. */
+export function hostQuiet(state, now = Date.now()) {
+  if (!hasSnapshot(state) || !['live', 'paused'].includes(state.snapshot?.call?.state)) return 0;
+  const seen = Number(state.seenAt) || 0;
+  return seen && now - seen > STALE_MS ? now - seen : 0;
+}
+
 /**
  * The "Following …" banner: who and which call, and how it is going.
  * `google` is { ok, canFollow, followWhy, error } once known.
  */
-export function followBanner({ follow, state, google }) {
+export function followBanner({ follow, state, google, now = Date.now() }) {
   const host = hostName(state);
   const title = clean(state?.snapshot?.doc?.title || state?.notes?.title || follow?.title, 150);
   const who = host ? `Following ${host}’s call` : 'Following a shared call';
@@ -254,8 +282,13 @@ export function followBanner({ follow, state, google }) {
   if (google && !google.ok) { note = google.error || 'Google isn’t connected.'; kind = 'error'; }
   else if (google && !google.canFollow) { note = google.followWhy || 'Following isn’t possible here.'; kind = 'error'; }
   else if (!state || state.status === 'connecting') note = 'Connecting…';
-  else if (state.status === 'missing' || state.status === 'error') { note = state.error || 'Could not open the shared call.'; kind = 'error'; }
+  else if (['missing', 'error', 'lost'].includes(state.status)) { note = state.error || 'Could not open the shared call.'; kind = 'error'; }
   else if (!hasSnapshot(state)) note = `Waiting for ${host || 'the host'} to share the call…`;
   else if (state.error) { note = state.error; kind = 'warn'; }
+  else if (hostQuiet(state, now)) {
+    const min = Math.max(2, Math.round(hostQuiet(state, now) / 60000));
+    note = `Nothing new from ${host || 'the host'}’s Smile & Wave for ${min} minutes: their computer may be asleep or offline. This shows the call as it was.`;
+    kind = 'warn';
+  }
   return { who, title, note, kind };
 }

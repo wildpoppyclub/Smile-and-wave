@@ -114,6 +114,17 @@ export function installFakeCollab(seed) {
       calls.push(['setVisible', this.o.notesId, Boolean(visible)]);
     }
 
+    // The page is closing: no waiting (see WorkspaceLink.leave).
+    leave() {
+      calls.push(['leave', this.o.notesId, this.local]);
+      this.stopped = true;
+      clearTimeout(this.timer);
+    }
+
+    unsaved() {
+      return this.local !== null;
+    }
+
     async stop() {
       calls.push(['stop', this.o.notesId]);
       if (this.local !== null) await this.flushNotes();

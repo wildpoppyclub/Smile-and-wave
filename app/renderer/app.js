@@ -802,6 +802,12 @@ function startPublisher({ client, run, documentId, url, title, workspaceId, note
         warned = true; // once: it keeps trying
         showNotice(ev.message);
       }
+      // The workspace page shows it to the host until it's over.
+      const trouble = ev.state === 'error' ? String(ev.message || '') : '';
+      if (docState && docState.documentId === documentId && (docState.trouble || '') !== trouble) {
+        docState = { ...docState, trouble };
+        mirrorCall();
+      }
     },
     snapshot: () => {
       const live = session === run;
@@ -1245,7 +1251,7 @@ function callView() {
     title: callTitle(c.startedAt),
     host: c.host || 'desktop app',
     discussionId: mapShown?.id || lastCall?.discussionId || '',
-    doc: d ? { url: d.url, title: d.title, documentId: d.documentId, workspaceId: d.workspaceId || '', role: 'owner' } : null,
+    doc: d ? { url: d.url, title: d.title, documentId: d.documentId, workspaceId: d.workspaceId || '', role: 'owner', trouble: d.trouble || '' } : null,
     notes: Boolean(d?.notes),
     transcript: settings?.keepTranscript !== false,
   };

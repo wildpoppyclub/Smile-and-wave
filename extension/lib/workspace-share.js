@@ -19,9 +19,9 @@
 // What comes out of these docs was written by people with access to them:
 // treat it as data (show it as text, normalize the map), never as markup.
 
-import { discussionOnly, normalizeMap } from './enterprise-map.js';
+import { discussionShare, normalizeMap } from './enterprise-map.js';
 import { docIdFromLink, docUrl } from './gdocs.js';
-import { findTeamNotes, rebase, teamNotesRequests } from './team-notes.js';
+import { diffSize, findTeamNotes, rebase, teamNotesRequests } from './team-notes.js';
 
 export const WORKSPACE_LINK = 'saw-workspace:';
 export const HOST_RANGE = 'saw-host';
@@ -39,6 +39,11 @@ export const SHARE_TIMING = {
   hereMs: 30000, // "I'm here", while the page is open
   freshMs: 75000, // presence not renewed for this long is gone
   checkMs: 60000, // the host checks its snapshot's range is there and mirrors sharing
+  heartbeatMs: 60000, // the host writes the snapshot this often even when nothing changed, so followers can tell it's still there
+  endedMs: 30000, // once the call ended, the workspace doc (only who is here still changes)
+  endedNotesMs: 10000, // once the call ended, the call notes doc, slowing to once a minute while nothing changes
+  notesWriteMs: 4000, // at most one team notes save this often (Google allows 60 writes a minute per person, for everything)
+  maxBackoffMs: 300000, // the longest wait between tries after errors
 };
 
 export const MAX_SHARED_LINES = 300;
@@ -51,7 +56,26 @@ const GRAY = { color: { rgbColor: { red: 0.42, green: 0.47, blue: 0.47 } } };
 const HINT = { italic: true, foregroundColor: GRAY, fontSize: { magnitude: 9, unit: 'PT' } };
 const DATA = { foregroundColor: GRAY, fontSize: { magnitude: 6, unit: 'PT' } };
 
-const clean = (v, max = 200) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+// Bidi controls (right-to-left overrides) could make someone's text read as something else.
+const clean = (v, max = 200) => String(v ?? '').replace(/[\u202A-\u202E\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
+
+/** How long to wait after `fails` errors in a row: doubling from `base` (at least 5 s), up to `max`. */
+export function backoff(base, fails, max = SHARE_TIMING.maxBackoffMs) {
+  if (!fails) return base;
+  return Math.min(max, Math.max(base, 5000) * 2 ** Math.min(fails - 1, 8));
+}
+
+// What went wrong with a request to Google, in plain words.
+function trouble(e, what) {
+  if (e?.status === 429) return `${what}: Google Docs asked Smile & Wave to slow down. Trying again shortly.`;
+  if (!e?.status || e.status >= 500) return `${what}: Google Docs isn't answering right now. Trying again shortly.`;
+  return `${what}: ${clean(e?.message || e, 160)}`;
+}
+
+// Google answered no, so the request did nothing (unlike a timeout or a 5xx).
+const definite = (e) => e?.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429;
+
+export const NO_COMMENTING = "You can't comment on this call. Ask the host for comment access.";
 
 // ---------------------------------------------------------------------------
 // Parts of the workspace doc
@@ -130,6 +154,46 @@ export function appendRegionRequests(endIndex, name, text) {
   ];
 }
 
+// A snapshot as read: only what the page uses, capped as the host caps it.
+// Anyone who can edit the workspace doc could have written it (the people the
+// host lets edit the call notes, who could change the notes doc as much).
+function cleanSnapshot(v) {
+  if (!v || typeof v !== 'object') return null;
+  const obj = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? x : {});
+  const text = (x, max) => String(x ?? '').slice(0, max);
+  const call = obj(v.call);
+  const lines = (Array.isArray(v.lines) ? v.lines : []).slice(-MAX_SHARED_LINES).filter((l) => l && typeof l === 'object').map((l) => {
+    const line = { at: Number(l.at) || 0, speakerLabel: clean(l.speakerLabel, 60) || 'Speaker', polite: text(l.polite, 4000) };
+    if (l.id) line.id = clean(l.id, 60);
+    if (l.self) line.self = true;
+    if (l.original) line.original = text(l.original, 4000);
+    if (Number.isFinite(l.heat)) line.heat = Math.max(0, Math.min(1, l.heat));
+    return line;
+  });
+  return {
+    v: 1,
+    kind: WORKSPACE_KIND,
+    at: Number(v.at) || 0,
+    doc: { id: clean(obj(v.doc).id, 200), url: clean(obj(v.doc).url, 300), title: clean(obj(v.doc).title, 200) },
+    host: { name: clean(obj(v.host).name, 60) || 'The host' },
+    call: {
+      state: ['live', 'paused', 'ended'].includes(call.state) ? call.state : 'live',
+      startedAt: Number(call.startedAt) || 0,
+      endedAt: Number(call.endedAt) || 0,
+      title: clean(call.title, 200),
+      host: clean(call.host, 120),
+      discussionId: clean(call.discussionId, 120),
+      notes: Boolean(call.notes),
+      transcript: call.transcript !== false,
+    },
+    notes: text(v.notes, 60000),
+    lines,
+    linesTotal: Math.max(lines.length, Math.min(1e7, Number(v.linesTotal) || 0)),
+    map: v.map && typeof v.map === 'object' ? v.map : null, // cleaned by normalizeMap where it's used (snapshotMap)
+    live: v.live && typeof v.live === 'object' ? liveOf(v.live) : null,
+  };
+}
+
 /** What a workspace doc says: the host's snapshot and everyone's presence. */
 export function readWorkspace(doc) {
   const regions = regionsOf(doc);
@@ -137,8 +201,8 @@ export function readWorkspace(doc) {
   const here = new Map();
   for (const r of regions) {
     if (r.name === HOST_RANGE) {
-      const v = decodeRegion(r.text, WORKSPACE_KIND);
-      if (v && (!snapshot || (Number(v.at) || 0) > (Number(snapshot.at) || 0))) snapshot = v;
+      const v = cleanSnapshot(decodeRegion(r.text, WORKSPACE_KIND));
+      if (v && (!snapshot || v.at > snapshot.at)) snapshot = v;
     } else if (r.name.startsWith(HERE_PREFIX)) {
       const id = r.name.slice(HERE_PREFIX.length);
       const v = decodeRegion(r.text, HERE_KIND);
@@ -199,7 +263,7 @@ export function buildSnapshot({ doc = {}, host = {}, call = {}, notes = '', line
   const discussionId = String(call.discussionId || '');
   let part = null;
   if (map && discussionId) {
-    const m = discussionOnly(map, discussionId);
+    const m = discussionShare(map, discussionId);
     if (m.discussions.length) part = m;
   }
   const snap = {
@@ -257,9 +321,12 @@ export function snapshotMap(snapshot) {
 export const ELEMENT_LABELS = { enterprise: 'Enterprise', orgUnit: 'Unit', capability: 'Capability', valueStream: 'Value stream', stage: 'Stage' };
 const LABEL_TYPES = Object.fromEntries(Object.entries(ELEMENT_LABELS).map(([type, label]) => [label.toLowerCase(), type]));
 
+// An element's name as a tag carries it (no square brackets).
+const tagName = (name) => clean(String(name || '').replace(/[[\]]/g, ' '), 100);
+
 /** "[Capability: Credit Check] ": how a comment about a map element starts, in Google Docs too. */
 export function elementTag({ type, name } = {}) {
-  const n = clean(String(name || '').replace(/[[\]]/g, ' '), 100);
+  const n = tagName(name);
   return n ? `[${ELEMENT_LABELS[type] || 'Map'}: ${n}] ` : '';
 }
 
@@ -288,6 +355,7 @@ function postOf(p) {
 /** The doc's comment threads, oldest first. */
 export function readComments(doc) {
   const out = [];
+  const title = clean(doc?.title, 300);
   for (const t of doc?.comments || []) {
     const head = postOf(t.headPost);
     if (!head || !t.commentId) continue;
@@ -297,7 +365,7 @@ export function readComments(doc) {
       id: String(t.commentId),
       postId: head.id,
       status: t.status === 'RESOLVED' ? 'resolved' : 'open',
-      quote: clean(t.plainTextQuote, 300),
+      quote: clean(t.plainTextQuote, 300) === title ? '' : clean(t.plainTextQuote, 300), // new comments sit on the title
       target,
       text,
       replies: (t.replies || []).map(postOf).filter(Boolean),
@@ -308,19 +376,19 @@ export function readComments(doc) {
 
 /** The threads about one map element: tagged with it, or left on its name in Google Docs. */
 export function commentsAbout(comments, { type, name } = {}) {
-  const n = clean(name).toLowerCase();
+  const n = tagName(name).toLowerCase();
+  const quoted = clean(name).toLowerCase();
   if (!n) return [];
-  return comments.filter((c) => (c.target ? c.target.type === type && c.target.name.toLowerCase() === n : c.quote.toLowerCase() === n));
+  return comments.filter((c) => (c.target ? c.target.type === type && tagName(c.target.name).toLowerCase() === n : Boolean(c.quote) && c.quote.toLowerCase() === quoted));
 }
 
-/** At most `max` UTF-8 bytes, cut at a character. */
-export function fitBytes(text, max = COMMENT_BYTES) {
+/** A comment's text as Google takes it, or an error that says how much to cut. */
+export function commentContent(text, max = COMMENT_BYTES) {
   const s = String(text || '');
-  const bytes = new TextEncoder().encode(s);
-  if (bytes.length <= max) return s;
-  let cut = new TextDecoder().decode(bytes.slice(0, Math.max(0, max - 3))); // room for the "…"
-  if (cut.endsWith('\uFFFD')) cut = cut.slice(0, -1); // a character cut in two
-  return `${cut}…`;
+  const bytes = new TextEncoder().encode(s).length;
+  if (bytes <= max) return s;
+  const over = Math.max(1, Math.ceil(((bytes - max) * s.length) / bytes));
+  throw new Error(`That's too long for a Google Docs comment. Shorten it by about ${over} character${over === 1 ? '' : 's'}.`);
 }
 
 // ---------------------------------------------------------------------------
@@ -410,7 +478,11 @@ export async function shareWorkspace(client, { notesId, workspaceId = '' }, { em
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) throw new Error('Enter a valid email address.');
   let permission;
   try {
-    permission = await client.share(notesId, { email: address, role, notify, message });
+    // Someone who has the notes already gets the new role, not a second invitation.
+    const had = (await client.listShares(notesId)).find((p) => p.type === 'user' && String(p.emailAddress || '').toLowerCase() === address.toLowerCase());
+    if (had?.role === 'owner') throw new Error(`${address} owns these notes.`);
+    if (had) permission = had.role === role ? had : { ...had, ...(await client.updatePermission(notesId, had.id, role)) };
+    else permission = await client.share(notesId, { email: address, role, notify, message });
   } catch (e) {
     if (lostAccess(e)) throw new Error('Only the owner of the call notes can share them from Smile & Wave. Use Share in Google Docs instead.');
     throw e;
@@ -419,9 +491,14 @@ export async function shareWorkspace(client, { notesId, workspaceId = '' }, { em
   return permission;
 }
 
-/** Who the call notes are shared with (the owner included), for a Share dialog. */
-export async function workspaceShares(client, notesId) {
+/**
+ * Who the call notes are shared with (the owner included), for a Share dialog.
+ * With the workspace doc, its sharing is brought in step first: changes made
+ * with Share in Google Docs reach it then even after the call.
+ */
+export async function workspaceShares(client, notesId, workspaceId = '') {
   try {
+    if (workspaceId) await mirrorSharing(client, notesId, workspaceId).catch(() => {});
     return await client.listShares(notesId);
   } catch (e) {
     if (lostAccess(e)) throw new Error('Only the owner of the call notes can see who they are shared with.');
@@ -463,6 +540,7 @@ export class WorkspacePublisher {
     this.chain = Promise.resolve();
     this.busy = false;
     this.lastSent = '';
+    this.sentAt = 0;
     this.checkedAt = 0;
     this.failures = 0;
     this.retryAt = 0;
@@ -497,10 +575,12 @@ export class WorkspacePublisher {
     const snap = this.snapshotFn();
     if (!snap) return;
     const same = encodeRegion({ ...snap, at: 0 });
-    if (!force && same === this.lastSent) return;
+    // Unchanged: written again only now and then, so followers can tell the host is still there.
+    if (!force && same === this.lastSent && now - this.sentAt < this.t.heartbeatMs) return;
     try {
       await this.client.batchUpdate(this.workspaceId, [{ replaceNamedRangeContent: { namedRangeName: HOST_RANGE, text: encodeRegion({ ...snap, at: now }) } }]);
       this.lastSent = same;
+      this.sentAt = now;
       this.failures = 0;
       this.emit({ kind: 'workspace', state: 'published', message: '', at: now });
     } catch (e) {
@@ -528,12 +608,13 @@ export class WorkspacePublisher {
     if (lostAccess(e)) {
       this.lost = true;
       clearInterval(this.timer);
-      this.emit({ kind: 'workspace', state: 'error', message: 'Lost access to the shared workspace doc. Was it deleted?', at: this.now() });
+      this.emit({ kind: 'workspace', state: 'error', message: "People following the call aren't getting updates: the workspace doc was deleted, or you lost access to it.", at: this.now() });
       return;
     }
     this.failures += 1;
     this.retryAt = this.now() + Math.min(60000, 2000 * 2 ** Math.min(this.failures, 5));
-    this.emit({ kind: 'workspace', state: 'error', message: `Could not update the shared workspace: ${e?.message || e}`, at: this.now() });
+    if (e?.status === 400) this.checkedAt = 0; // its range may be gone: check (and make it again) first
+    this.emit({ kind: 'workspace', state: 'error', message: trouble(e, "People following the call aren't getting updates"), at: this.now() });
   }
 
   /** The last snapshot (the call ended), then stop. */
@@ -569,7 +650,7 @@ export class WorkspaceLink {
    * @param {string} o.notesId        the call notes doc (comments, team notes)
    * @param {string} [o.workspaceId]  the workspace doc; found from the notes doc when not given
    * @param {{id: string, name: string}} o.me  presence id (stable per person) and display name
-   * @param {'host'|'guest'} [o.role]  the host's page reads the workspace doc less often
+   * @param {'host'|'guest'} [o.role]  the host's page reads the workspace doc less often, and keeps its sharing in step
    * @param {(state: object) => void} [o.emit]  called with a copy of `state` whenever it changes
    */
   constructor({ client, notesId, workspaceId = '', me, role = 'guest', emit = () => {}, timing = {}, now = () => Date.now() }) {
@@ -582,34 +663,47 @@ export class WorkspaceLink {
     this.t = { ...SHARE_TIMING, ...timing };
     this.now = now;
     this.visible = true;
-    this.timers = [];
+    this.jobs = new Map(); // what runs again and again (see schedule): name → its next run
+    this.off = new Set(); // jobs stopped for good: access lost, or not the owner
+    this.fails = { ws: 0, notes: 0, start: 0 }; // errors in a row, for backing off
+    this.quiet = 0; // reads of the call notes doc in a row in which nothing changed
+    this.notesSig = '';
+    this.lostAt = 0;
     this.seen = new Map();
     this.hereAt = 0; // when this person last said they are here (0: not, or can't)
     this.regions = new Set();
     this.lastRead = null;
+    this.snapAt = 0; // the snapshot's own time, and when this page saw it change
     this.anchor = null;
     this.stopped = false;
     this.reading = null;
     this.readingNotes = null;
-    this.commentsMode = 0; // which comments view the API accepted (see readNotesDoc)
+    this.commentsMode = 0; // which comments view Google took (see readNotesDoc)
+    this.commentsHidden = false; // Google won't show this person the comments (they may only view)
     // Team notes: `base` is the doc's notes as last read; `local` what this
     // person typed that isn't in the doc yet, edited from the text `basis`.
     this.base = null;
     this.local = null;
     this.basis = '';
     this.baseStale = true;
+    this.unsure = null; // the text a save sent whose answer never came: it may have landed
     this.flushing = null;
     this.notesTimer = null;
+    this.wroteAt = 0; // when the last save went out
+    this.retryAt = 0; // no save before this, after errors
+    this.notesFails = 0;
     this.state = {
-      status: 'connecting', // connecting | live | missing (no workspace for this doc) | error
+      status: 'connecting', // connecting | live | missing (no workspace for this doc) | error | lost (access gone)
       notes: { id: notesId, url: docUrl(notesId), title: '' },
       workspace: workspaceId ? { id: workspaceId, url: docUrl(workspaceId) } : null,
       snapshot: null, // the host's latest snapshot (buildSnapshot), or null
+      seenAt: 0, // when this page last saw the snapshot change (its own clock)
       people: [], // who has the workspace open: { id, name, role, me }
       comments: [], // readComments(...)
       canEdit: false, // may say it is here (edit access to the workspace doc)
       canComment: true, // until Google says otherwise
-      commentsOn: true, // false when this person can't see the doc's comments
+      commentsOn: true, // false when Google won't show this person the doc's comments
+      commentsWhy: '', // why not, when commentsOn is false
       teamNotes: { text: '', found: false, editable: false, why: '', saving: false, savedAt: 0, error: '' },
       error: '',
       at: 0,
@@ -630,12 +724,17 @@ export class WorkspaceLink {
   }
 
   async start() {
+    if (this.stopped) return;
     if (!this.workspaceId) {
       try {
         const found = await locateWorkspace(this.client, this.notesId);
+        this.fails.start = 0;
         if (!found) {
           // Nothing to follow, but its comments and team notes still work.
-          this.set({ status: 'missing', error: 'This doc has no shared Smile & Wave workspace. One is made when the host starts live notes with Smile & Wave 1.6 or later.' });
+          this.set({
+            status: 'missing',
+            error: "This call can't be followed: the host turned following off for it, or started it before Smile & Wave 1.6. Its comments and team notes still work here.",
+          });
           await this.readNotes();
           this.schedule();
           return;
@@ -644,29 +743,93 @@ export class WorkspaceLink {
         this.workspaceId = found.workspaceId;
         this.set({ notes: { id: found.notesId, url: docUrl(found.notesId), title: found.title }, workspace: { id: found.workspaceId, url: docUrl(found.workspaceId) } });
       } catch (e) {
-        this.set({ status: 'error', error: lostAccess(e) ? 'You do not have access to that doc. Ask the host to share it with your Google account.' : `Could not open the shared call: ${e?.message || e}` });
+        if (lostAccess(e)) {
+          this.set({ status: 'error', error: "Couldn't open that doc. Check the link, and ask the host to share the call with this Google account." });
+          return;
+        }
+        this.fails.start += 1;
+        this.set({ status: 'error', error: trouble(e, 'Could not open the shared call') });
+        this.jobs.set('start', setTimeout(() => this.start(), backoff(this.t.followMs, this.fails.start, this.t.maxBackoffMs)));
         return;
       }
     }
     if (this.stopped) return;
     await Promise.all([this.read(), this.readNotes()]);
     await this.here();
+    await this.mirror();
     this.schedule();
   }
 
+  /** (Re)start every repeating job, each at the pace things stand at now. */
   schedule() {
-    for (const t of this.timers) clearInterval(t);
-    this.timers = [];
+    for (const t of this.jobs.values()) clearTimeout(t);
+    this.jobs.clear();
     if (this.stopped) return;
-    const workspaceEvery = !this.visible ? this.t.hiddenMs : this.role === 'host' ? this.t.hostMs : this.t.followMs;
-    this.timers = [setInterval(() => this.readNotes(), this.visible ? this.t.notesMs : this.t.hiddenMs)];
-    if (this.workspaceId) this.timers.push(setInterval(() => this.read(), workspaceEvery), setInterval(() => this.here(), this.t.hereMs));
+    this.loop('notes', () => this.readNotes(), () => this.notesDelay());
+    if (!this.workspaceId) return;
+    this.loop('ws', () => this.read(), () => this.wsDelay());
+    this.loop('here', () => this.here(), () => this.t.hereMs);
+    if (this.role === 'host') this.loop('mirror', () => this.mirror(), () => this.t.checkMs);
+  }
+
+  // One job: `fn`, again and again, `delay()` ms apart (read when each wait starts).
+  loop(name, fn, delay) {
+    if (this.stopped || this.off.has(name)) return;
+    clearTimeout(this.jobs.get(name));
+    this.jobs.set(name, setTimeout(async () => {
+      this.jobs.delete(name);
+      try {
+        await fn();
+      } catch {
+        /* each job reports its own trouble */
+      }
+      if (!this.jobs.has(name)) this.loop(name, fn, delay);
+    }, Math.max(0, delay())));
+  }
+
+  drop(name) {
+    this.off.add(name);
+    clearTimeout(this.jobs.get(name));
+    this.jobs.delete(name);
+  }
+
+  ended() {
+    return this.state.snapshot?.call?.state === 'ended';
+  }
+
+  // The workspace doc: every few seconds while the call is on; only for who is here once it ended.
+  wsDelay() {
+    const base = this.ended()
+      ? (this.visible ? this.t.endedMs : this.t.hiddenMs * 4)
+      : !this.visible ? this.t.hiddenMs : this.role === 'host' ? this.t.hostMs : this.t.followMs;
+    return backoff(base, this.fails.ws, this.t.maxBackoffMs);
+  }
+
+  // The call notes doc: every few seconds while the call is on; after it, slower, and slower still while nothing changes.
+  notesDelay() {
+    let base = this.visible ? this.t.notesMs : this.t.hiddenMs;
+    if (this.ended() || this.state.status === 'missing') {
+      base = Math.min(60000, (this.visible ? this.t.endedNotesMs : this.t.hiddenMs * 2) * 2 ** Math.min(3, Math.floor(this.quiet / 6)));
+    }
+    return backoff(base, this.fails.notes, this.t.maxBackoffMs);
   }
 
   /** Read less often while the page is hidden; read at once when it shows again. */
   setVisible(visible) {
     if (this.visible === Boolean(visible)) return;
     this.visible = Boolean(visible);
+    if (this.visible) {
+      this.quiet = 0;
+      if (this.commentsHidden) {
+        // They may have been given comment access since: ask Google again.
+        this.commentsHidden = false;
+        this.commentsMode = 0;
+      }
+      if (this.state.status === 'lost') {
+        if (this.now() - this.lostAt >= this.t.endedMs) this.retry();
+        return;
+      }
+    }
     this.schedule();
     if (this.visible) {
       this.read();
@@ -674,26 +837,83 @@ export class WorkspaceLink {
     }
   }
 
+  // Access was lost a while ago and the page is back on screen: look once more.
+  retry() {
+    this.off.clear();
+    this.fails = { ws: 0, notes: 0, start: 0 };
+    this.lostAt = 0;
+    this.set({ status: 'connecting', error: '' });
+    this.start().catch(() => {});
+  }
+
+  /**
+   * Access to the call is gone: say so once, show nothing more of it, and stop
+   * asking Google. When only the workspace doc went, the call notes doc
+   * (comments, team notes) may still be there: it is read once more to see.
+   */
+  lose(which) {
+    const host = this.role === 'host';
+    const all = which !== 'ws' || this.off.has('notes');
+    for (const name of all ? ['ws', 'here', 'mirror', 'notes'] : ['ws', 'here', 'mirror']) this.drop(name);
+    this.hereAt = 0;
+    this.lostAt = this.now();
+    if (!all) {
+      if (host) {
+        this.set({ people: [], canEdit: false, error: 'The workspace doc for this call was deleted, or you can no longer open it, so people following the call get no more updates.' });
+        return Promise.resolve();
+      }
+      this.set({
+        status: 'missing',
+        snapshot: null,
+        people: [],
+        canEdit: false,
+        error: "This call can't be followed any more: its workspace doc was deleted, or the host stopped sharing it with you. Its comments and team notes still work here.",
+      });
+      return this.readNotes(); // gone too: then all of it is lost
+    }
+    clearTimeout(this.notesTimer);
+    this.notesTimer = null;
+    this.set({
+      status: 'lost',
+      ...(host ? {} : { snapshot: null }),
+      people: [],
+      comments: [],
+      commentsOn: false,
+      canComment: false,
+      canEdit: false,
+      error: host
+        ? "This call's Google Doc was deleted, or you can no longer open it."
+        : 'You no longer have access to this call: the host stopped sharing it with you, or deleted it.',
+    });
+    this.setNotes({ editable: false, saving: false, error: '', why: 'You no longer have access to these notes.' });
+  }
+
   /** The workspace doc: the host's snapshot and who is here. */
   read() {
-    if (this.reading || this.stopped || !this.workspaceId) return this.reading || Promise.resolve();
+    if (this.reading || this.stopped || !this.workspaceId || this.off.has('ws')) return this.reading || Promise.resolve();
     this.reading = (async () => {
       try {
         const doc = await this.client.getDoc(this.workspaceId, { fields: WORKSPACE_FIELDS });
+        if (this.off.has('ws')) return;
         const ws = readWorkspace(doc);
         this.lastRead = ws;
         this.regions = ws.names;
-        this.set({ status: 'live', snapshot: ws.snapshot, people: this.peopleIn(ws.presence), canEdit: ws.canEdit, error: '', at: this.now() });
+        this.fails.ws = 0;
+        // A snapshot whose range was deleted keeps showing until the host writes it again.
+        const snapshot = ws.snapshot || this.state.snapshot;
+        const at = Number(snapshot?.at) || 0;
+        const seenAt = at !== this.snapAt ? this.now() : this.state.seenAt;
+        this.snapAt = at;
+        this.set({ status: 'live', snapshot, seenAt, people: this.peopleIn(ws.presence), canEdit: ws.canEdit, error: '', at: this.now() });
       } catch (e) {
-        if (lostAccess(e)) {
-          this.set({
-            status: 'error',
-            error: this.state.snapshot
-              ? 'You no longer have access to this shared call.'
-              : "You don't have access to this call's workspace yet. Ask the host to share the call with you from Smile & Wave.",
-          });
+        if (lostAccess(e) && (this.state.snapshot || this.state.status === 'live')) {
+          await this.lose('ws');
+          return;
         }
-        else this.set({ error: `Could not refresh the shared call: ${e?.message || e}` });
+        this.fails.ws += 1;
+        this.set(lostAccess(e)
+          ? { status: 'error', error: "You don't have access to this call's workspace yet. Ask the host to share the call with you from Smile & Wave." }
+          : { error: trouble(e, 'Updates from the call are paused') });
       } finally {
         this.reading = null;
       }
@@ -701,54 +921,93 @@ export class WorkspaceLink {
     return this.reading;
   }
 
-  // The call notes doc with its comment threads. Google takes the first view
-  // for anyone who may see comments; the second is the explicit one for editors.
+  // The call notes doc with its comment threads. The first view is refused
+  // (403) to people who may not see comments; the second is what each person's
+  // access allows, for an API that doesn't take the first.
   async readNotesDoc() {
     const modes = [
-      { commentsViewMode: 'COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS', suggestionsViewMode: 'DEFAULT_FOR_CURRENT_ACCESS' },
       { commentsViewMode: 'COMMENTS_VIEW_MODE_INCLUDED', suggestionsViewMode: 'SUGGESTIONS_INLINE' },
+      { commentsViewMode: 'COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS', suggestionsViewMode: 'DEFAULT_FOR_CURRENT_ACCESS' },
       null, // no comments at all
     ];
+    let hidden = this.commentsHidden;
     for (let i = this.commentsMode; i < modes.length; i += 1) {
       try {
         const doc = await this.client.getDoc(this.notesId, { includeTabsContent: 'true', ...(modes[i] || {}), fields: NOTES_FIELDS });
-        if (i !== this.commentsMode) this.commentsMode = i;
-        if (!modes[i] && this.state.commentsOn) this.set({ commentsOn: false });
+        this.commentsMode = i;
+        this.commentsHidden = hidden;
         return doc;
       } catch (e) {
-        if (e?.status !== 400 || i === modes.length - 1) throw e;
+        if (i === modes.length - 1) throw e;
+        if (i === 0 && e?.status === 403) hidden = true; // may only view: read it as they see it
+        else if (e?.status !== 400) throw e;
       }
     }
     return null;
   }
 
-  /** Take a fresh read of the call notes doc: comments, and team notes unless a save is on its way. */
-  takeNotesDoc(doc) {
+  /** A fresh read of the call notes doc: comments, and team notes unless a save is on its way. */
+  takeNotesDoc(doc, { own = false } = {}) {
     const found = findTeamNotes(firstTabBody(doc));
     const canEdit = Boolean(doc?.revisionId);
-    const comments = Array.isArray(doc?.comments) ? readComments(doc) : this.commentsMode < 2 ? [] : this.state.comments;
+    const hidden = this.commentsHidden || this.commentsMode === 2;
+    const comments = hidden ? [] : readComments(doc); // asked for and none came: there are none
     const notes = { ...this.state.notes, title: doc?.title || this.state.notes.title };
-    if (this.flushing) {
-      this.set({ comments, notes });
+    const commentsWhy = this.commentsHidden
+      ? "You can only view this call's doc, so Google doesn't show you its comments. Ask the host for comment access."
+      : hidden ? "Google Docs didn't send this doc's comments. Open the doc to see them." : '';
+    const access = { commentsOn: !hidden, commentsWhy, ...(this.commentsHidden ? { canComment: false } : {}) };
+    const sig = JSON.stringify([comments.map((c) => [c.id, c.status, c.text, c.replies.length]), found?.text ?? null]);
+    this.quiet = sig === this.notesSig ? this.quiet + 1 : 0;
+    this.notesSig = sig;
+    if (this.flushing && !own) {
+      this.set({ comments, notes, ...access });
       return found;
     }
-    this.base = found ? { text: found.text, start: found.start, revisionId: doc.revisionId || '' } : null;
-    this.baseStale = false;
-    if (this.local !== null && found) this.local = rebase(this.basis, this.local, found.text); // others' edits, under what this person is typing
-    this.basis = found?.text ?? '';
+    if (found) this.adopt(found, doc.revisionId);
+    else {
+      this.base = null;
+      this.baseStale = true;
+    }
     const why = !found ? 'This doc has no “Your notes” section.' : !canEdit ? 'Only people who can edit the call notes can write here.' : found.why;
-    this.set({ comments, notes });
-    this.setNotes({ text: this.local ?? found?.text ?? '', found: Boolean(found), editable: Boolean(found?.editable && canEdit), why });
+    const settled = this.local === null && this.unsure === null; // nothing left to save: an old error is over
+    if (settled) {
+      this.notesFails = 0;
+      this.retryAt = 0;
+    }
+    this.set({ comments, notes, ...access });
+    this.setNotes({ text: this.local ?? found?.text ?? '', found: Boolean(found), editable: Boolean(found?.editable && canEdit), why, ...(settled ? { error: '' } : {}) });
     return found;
   }
 
+  // The doc's notes as just read become the base: what this person typed and
+  // hasn't saved is replayed on top of them.
+  adopt(found, revisionId) {
+    if (this.unsure !== null) {
+      // A save whose answer never came landed if the doc is closer to it than to the text before it.
+      if (diffSize(this.unsure, found.text) < diffSize(this.basis, found.text)) this.basis = this.unsure;
+      this.unsure = null;
+    }
+    if (this.local !== null) {
+      this.local = rebase(this.basis, this.local, found.text);
+      if (this.local === found.text) this.local = null;
+    }
+    this.basis = found.text;
+    this.base = { text: found.text, start: found.start, revisionId: revisionId || '' };
+    this.baseStale = false;
+  }
+
   readNotes() {
-    if (this.readingNotes || this.stopped) return this.readingNotes || Promise.resolve();
+    if (this.readingNotes || this.stopped || this.off.has('notes')) return this.readingNotes || Promise.resolve();
     this.readingNotes = (async () => {
       try {
-        this.takeNotesDoc(await this.readNotesDoc());
+        const doc = await this.readNotesDoc();
+        if (this.off.has('notes')) return;
+        this.takeNotesDoc(doc);
+        this.fails.notes = 0;
       } catch (e) {
-        if (lostAccess(e)) this.set({ commentsOn: false, error: 'You can follow this call but not open its notes doc.' });
+        if (lostAccess(e)) this.lose('notes');
+        else this.fails.notes += 1; // read again later, a little later each time
       } finally {
         this.readingNotes = null;
       }
@@ -762,59 +1021,94 @@ export class WorkspaceLink {
     const next = String(text ?? '').replace(/\r\n?/g, '\n');
     if (next === (this.local ?? this.basis)) return;
     this.local = next;
+    this.quiet = 0;
     this.setNotes({ text: next });
-    clearTimeout(this.notesTimer);
-    this.notesTimer = setTimeout(() => this.flushNotes(), this.t.notesIdleMs);
+    this.saveSoon();
   }
 
-  /** Save what was typed: the smallest change, merged by Google with everyone else's. */
-  flushNotes() {
+  // A save once typing pauses: at most one every notesWriteMs (Google allows
+  // 60 writes a minute per person, for everything), later after errors.
+  saveSoon() {
     clearTimeout(this.notesTimer);
-    if (this.flushing) return this.flushing; // it saves anything typed meanwhile before it ends
-    if (this.local === null || this.stopped) return Promise.resolve();
+    const now = this.now();
+    const wait = Math.max(this.t.notesIdleMs, this.wroteAt + this.t.notesWriteMs - now, this.retryAt - now);
+    this.notesTimer = setTimeout(() => {
+      this.notesTimer = null;
+      this.flushNotes();
+    }, wait);
+  }
+
+  /**
+   * Save what was typed: the smallest change, merged by Google with everyone
+   * else's. `urgent` (closing, switching calls) doesn't wait its turn.
+   */
+  flushNotes({ urgent = false } = {}) {
+    clearTimeout(this.notesTimer);
+    this.notesTimer = null;
+    if (this.flushing) return this.flushing; // what is typed meanwhile is saved next
+    if (this.local === null || this.stopped || !this.state.teamNotes.editable) return Promise.resolve();
+    if (!urgent && this.now() < Math.max(this.wroteAt + this.t.notesWriteMs, this.retryAt)) {
+      this.saveSoon();
+      return Promise.resolve();
+    }
     this.flushing = (async () => {
+      let saved = false;
+      let lost = false;
       try {
-        while (this.local !== null && !this.stopped) {
-          if (!this.base || this.baseStale) {
-            const doc = await this.readNotesDoc();
-            const found = findTeamNotes(firstTabBody(doc));
-            if (!found) throw new Error('“Your notes” is gone from the doc.');
-            this.local = rebase(this.basis, this.local, found.text);
-            this.basis = found.text;
-            this.base = { text: found.text, start: found.start, revisionId: doc.revisionId || '' };
-            this.baseStale = false;
-          }
-          const sent = this.local;
-          const requests = teamNotesRequests(this.base.start, this.base.text, sent);
-          if (requests.length) {
-            this.setNotes({ saving: true });
-            await this.client.batchUpdate(this.notesId, requests, this.base.revisionId);
-          }
-          // Saved: what is typed from now on is relative to `sent`.
-          this.basis = sent;
-          if (this.local === sent) this.local = null;
-          this.baseStale = true;
-          const doc = await this.readNotesDoc();
-          const found = findTeamNotes(firstTabBody(doc));
-          if (!found) throw new Error('“Your notes” is gone from the doc.');
-          if (this.local !== null) this.local = rebase(this.basis, this.local, found.text);
-          this.basis = found.text;
-          this.base = { text: found.text, start: found.start, revisionId: doc.revisionId || '' };
-          this.baseStale = false;
-          this.set({ comments: Array.isArray(doc?.comments) ? readComments(doc) : this.state.comments });
-          this.setNotes({ text: this.local ?? found.text, saving: false, savedAt: this.now(), error: '' });
+        if (!this.base || this.baseStale) {
+          if (!this.takeNotesDoc(await this.readNotesDoc(), { own: true })) throw new Error('“Your notes” is gone from the doc.');
         }
-        clearTimeout(this.notesTimer); // what was typed meanwhile is saved already
+        if (this.local === null) { // it was in the doc already (a save whose answer was lost)
+          this.setNotes({ saving: false, savedAt: this.now(), error: '' });
+          return;
+        }
+        const sent = this.local;
+        const requests = teamNotesRequests(this.base.start, this.base.text, sent);
+        if (requests.length) {
+          this.setNotes({ saving: true });
+          this.unsure = sent;
+          this.wroteAt = this.now();
+          // keepalive: a save on its way when the page closes still lands.
+          await this.client.batchUpdate(this.notesId, requests, this.base.revisionId, { keepalive: true });
+        }
+        saved = true;
+        this.unsure = null;
+        this.basis = sent; // what is typed from now on is relative to `sent`
+        if (this.local === sent) this.local = null;
+        this.baseStale = true;
+        this.notesFails = 0;
+        this.retryAt = 0;
+        this.setNotes({ saving: false, savedAt: this.now(), error: '' });
+        // The merged text, and the revision the next save is based on.
+        if (!this.takeNotesDoc(await this.readNotesDoc(), { own: true })) throw new Error('“Your notes” is gone from the doc.');
       } catch (e) {
         this.baseStale = true; // read again before the next try
-        const lost = lostAccess(e);
-        this.setNotes({ saving: false, error: lost ? 'You can no longer edit these notes.' : `Could not save the notes: ${e?.message || e}`, ...(lost ? { editable: false } : {}) });
-        if (!lost && !this.stopped) this.notesTimer = setTimeout(() => this.flushNotes(), 5000);
+        if (definite(e)) this.unsure = null; // Google refused it, so it didn't land
+        if (saved) {
+          this.setNotes({ saving: false }); // saved; only the read after it failed, and the next read catches up
+        } else {
+          lost = lostAccess(e);
+          this.notesFails += 1;
+          this.retryAt = this.now() + backoff(5000, this.notesFails, 60000);
+          this.setNotes({
+            saving: false,
+            error: lost ? 'You can no longer edit these notes.' : trouble(e, 'Could not save the notes'),
+            ...(lost ? { editable: false } : {}),
+          });
+        }
       } finally {
         this.flushing = null;
       }
+      if (this.local !== null && !this.stopped && !lost && !this.notesTimer) this.saveSoon(); // typed meanwhile, or try again
     })();
     return this.flushing;
+  }
+
+  /** Typed text that would be lost if the page closed now (see leave). */
+  unsaved() {
+    if (this.local === null || !this.state.teamNotes.editable) return false;
+    if (this.flushing) return this.local !== this.unsure; // the save on its way lands anyway
+    return this.baseStale || !this.base || this.unsure !== null;
   }
 
   /** Who is here: the doc's presence, with this person as they last said (they know best). */
@@ -826,14 +1120,18 @@ export class WorkspaceLink {
     return people;
   }
 
+  hereText(left) {
+    return encodeRegion({ v: 1, kind: HERE_KIND, name: this.me.name, role: this.role, at: this.now(), ...(left ? { left: true } : {}) });
+  }
+
   /** Renew this person's presence (when they may edit the workspace doc). */
   async here({ left = false } = {}) {
-    if (this.stopped && !left) return;
+    if ((this.stopped && !left) || this.off.has('here')) return;
     const ws = this.lastRead;
     if (!ws?.canEdit || !this.workspaceId) return;
     const name = `${HERE_PREFIX}${this.me.id}`;
     const at = this.now();
-    const text = encodeRegion({ v: 1, kind: HERE_KIND, name: this.me.name, role: this.role, at, ...(left ? { left: true } : {}) });
+    const text = this.hereText(left);
     try {
       if (this.regions.has(name)) {
         await this.client.batchUpdate(this.workspaceId, [{ replaceNamedRangeContent: { namedRangeName: name, text } }]);
@@ -843,8 +1141,22 @@ export class WorkspaceLink {
       }
       this.hereAt = left ? 0 : at;
       if (!left) this.set({ people: this.peopleIn(ws.presence) });
-    } catch {
+    } catch (e) {
+      if (e?.status === 400) this.regions.delete(name); // its range is gone: made again next time
       /* presence is best effort; the next read shows how things stand */
+    }
+  }
+
+  /**
+   * The host's page keeps the workspace doc shared like the call notes doc,
+   * so a change made with Share in Google Docs after the call reaches it too.
+   */
+  async mirror() {
+    if (this.role !== 'host' || !this.workspaceId || this.stopped || this.off.has('mirror')) return;
+    try {
+      await mirrorSharing(this.client, this.notesId, this.workspaceId);
+    } catch (e) {
+      if (lostAccess(e)) this.drop('mirror'); // not the owner: only the owner can
     }
   }
 
@@ -863,11 +1175,12 @@ export class WorkspaceLink {
     try {
       const r = await this.client.batchUpdate(this.notesId, requests);
       if (r?.commentUpdateState === 'ALL_FAILED_UNKNOWN_REASON') throw new Error('Google Docs did not save the comment.');
+      this.quiet = 0;
       return r;
     } catch (e) {
       if (lostAccess(e)) {
         this.set({ canComment: false });
-        throw new Error('You can follow this call but not comment on it. Ask the host for comment access.');
+        throw new Error(NO_COMMENTING);
       }
       throw e;
     }
@@ -877,7 +1190,7 @@ export class WorkspaceLink {
   async comment({ text, target = null }) {
     const body = String(text || '').trim();
     if (!body) throw new Error('Write a comment first.');
-    const content = fitBytes(`${target ? elementTag(target) : ''}${body}`);
+    const content = commentContent(`${target ? elementTag(target) : ''}${body}`);
     try {
       await this.commentRequest([{ insertComment: { range: await this.anchorRange(), content } }]);
     } catch (e) {
@@ -891,7 +1204,7 @@ export class WorkspaceLink {
   async reply(commentId, text) {
     const body = String(text || '').trim();
     if (!body) throw new Error('Write a reply first.');
-    await this.commentRequest([{ addCommentReply: { commentId, post: { content: fitBytes(body) } } }]);
+    await this.commentRequest([{ addCommentReply: { commentId, post: { content: commentContent(body) } } }]);
     await this.readNotes();
   }
 
@@ -900,14 +1213,42 @@ export class WorkspaceLink {
     await this.readNotes();
   }
 
+  stopJobs() {
+    clearTimeout(this.notesTimer);
+    this.notesTimer = null;
+    for (const t of this.jobs.values()) clearTimeout(t);
+    this.jobs.clear();
+  }
+
   /** Stop: save what was typed, say this person left (best effort). */
   async stop() {
     if (this.stopped) return;
-    if (this.local !== null) await this.flushNotes().catch(() => {});
+    for (let i = 0; i < 3 && (this.local !== null || this.flushing) && !this.stopped; i += 1) {
+      await this.flushNotes({ urgent: true }).catch(() => {});
+    }
     this.stopped = true;
-    clearTimeout(this.notesTimer);
-    for (const t of this.timers) clearInterval(t);
-    this.timers = [];
+    this.stopJobs();
     await this.here({ left: true });
+  }
+
+  /**
+   * The page is closing: what was typed and "left" go out at once, in requests
+   * the browser finishes after the page is gone (client.sendNow). Best effort:
+   * a save already on its way can't be followed up, so unsaved() says so first.
+   */
+  leave() {
+    if (this.stopped) return;
+    this.stopped = true;
+    this.stopJobs();
+    const send = typeof this.client.sendNow === 'function' ? (id, requests, rev) => this.client.sendNow(id, requests, rev) : null;
+    if (!send) return;
+    if (this.local !== null && this.base && !this.baseStale && !this.flushing && this.unsure === null && this.state.teamNotes.editable) {
+      const requests = teamNotesRequests(this.base.start, this.base.text, this.local);
+      if (requests.length) send(this.notesId, requests, this.base.revisionId);
+    }
+    const name = `${HERE_PREFIX}${this.me.id}`;
+    if (this.hereAt && this.workspaceId && this.regions.has(name)) {
+      send(this.workspaceId, [{ replaceNamedRangeContent: { namedRangeName: name, text: this.hereText(true) } }]);
+    }
   }
 }

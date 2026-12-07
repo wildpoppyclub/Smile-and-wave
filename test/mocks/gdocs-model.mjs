@@ -236,7 +236,7 @@ export class MockDoc {
     if (role === 'owner' || role === 'writer') out.revisionId = `rev${this.revision}`;
     if (tabs) out.tabs = [{ tabProperties: { tabId: 't.0', title: 'Tab 1', index: 0 }, documentTab: { body: { content }, namedRanges } }];
     else Object.assign(out, { body: { content }, namedRanges });
-    if (comments && role !== 'reader') {
+    if (comments && role !== 'reader' && this.comments.length) { // the API leaves empty lists out
       out.comments = this.comments.map((t) => ({
         ...t,
         headPost: { ...t.headPost, author: { ...t.headPost.author, me: t.headPost.by === viewer } },

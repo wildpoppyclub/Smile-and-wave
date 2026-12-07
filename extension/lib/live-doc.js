@@ -1,8 +1,13 @@
 // Keeps one Google Doc in step with the call: batches transcript lines into
-// appends every ~1.2 s and, if this instance owns the notes, refreshes the AI
-// notes block every few lines or ~40 s. Runs in the offscreen document.
+// appends every ~1.2 s (at most one every 3 s while people keep talking) and,
+// if this instance owns the notes, refreshes the AI notes block every few lines
+// or ~40 s (at most one write every 10 s). Google allows 60 writes a minute per
+// person for everything Smile & Wave does, so each writer keeps to its share.
+// Runs in the offscreen document.
 
 const FLUSH_DELAY_MS = 1200;
+const APPEND_GAP_MS = 3000;
+const BLOCK_GAP_MS = 10000;
 const COMPOSE_MIN_LINES = 3;
 const COMPOSE_MAX_WAIT_MS = 40000;
 const MAX_BATCH = 30;
@@ -16,7 +21,7 @@ export class LiveDoc {
    * @param {{compose:Function}|null} o.composer
    * @param {(event:object)=>void} o.emit
    */
-  constructor({ client, documentId, url, title, role, composer, emit, keepNotes = true }) {
+  constructor({ client, documentId, url, title, role, composer, emit, keepNotes = true, gaps = {} }) {
     this.client = client;
     this.documentId = documentId;
     this.url = url;
@@ -42,6 +47,11 @@ export class LiveDoc {
     this.stopped = false;
     this.abort = new AbortController();
     this.timer = null;
+    this.gap = { appendMs: APPEND_GAP_MS, blockMs: BLOCK_GAP_MS, ...gaps };
+    this.appendAt = 0; // when the last append and block write went out
+    this.blockAt = 0;
+    this.finishing = false;
+    this.wake = null; // ends a wait between block writes (finish)
     this.composeTimer = setInterval(() => this.maybeCompose(), 10000);
   }
 
@@ -76,6 +86,7 @@ export class LiveDoc {
 
   scheduleFlush(delay = FLUSH_DELAY_MS) {
     if (this.timer || this.stopped) return;
+    if (!this.finishing) delay = Math.max(delay, this.appendAt + this.gap.appendMs - Date.now());
     this.timer = setTimeout(() => {
       this.timer = null;
       this.flush();
@@ -86,8 +97,14 @@ export class LiveDoc {
     if (this.flushing) return this.flushing;
     this.flushing = (async () => {
       while (this.pending.length && !this.stopped) {
+        const wait = this.finishing ? 0 : this.appendAt + this.gap.appendMs - Date.now();
+        if (wait > 0) {
+          this.scheduleFlush(wait);
+          return;
+        }
         const batch = this.pending.slice(0, MAX_BATCH);
         try {
+          this.appendAt = Date.now();
           await this.client.appendLines(this.documentId, batch);
           this.pending.splice(0, batch.length);
           this.written += batch.length;
@@ -175,8 +192,18 @@ export class LiveDoc {
     this.blockWriting = (async () => {
       do {
         this.blockDirty = false;
-        const text = this.blockText();
+        if (!this.blockText() || this.blockText() === this.blockWritten) continue;
+        const wait = this.finishing || this.stopped ? 0 : this.blockAt + this.gap.blockMs - Date.now();
+        if (wait > 0) {
+          await new Promise((r) => {
+            this.wake = r;
+            setTimeout(r, wait);
+          });
+          this.wake = null;
+        }
+        const text = this.blockText(); // the latest, with what changed while waiting
         if (!text || text === this.blockWritten) continue;
+        this.blockAt = Date.now();
         const ok = await this.client.replaceNotes(this.documentId, text);
         if (!ok) {
           this.blockGone = true;
@@ -195,6 +222,8 @@ export class LiveDoc {
 
   /** Write everything that is left and do a last notes pass. */
   async finish(timeoutMs = 15000) {
+    this.finishing = true; // no more waiting between writes
+    this.wake?.();
     clearTimeout(this.timer);
     this.timer = null;
     const work = (async () => {

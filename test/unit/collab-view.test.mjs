@@ -4,6 +4,7 @@ import {
   MAX_FACES, FOLLOW_KEY, initials, avatarHue, personHue, personTitle, faces, relTime, fullTime, lastActivity, threadGroups, isNewTo,
   unseenCount, newestActivity, replyAction, commentTarget, targetLabel, shareRows, shareMessage, isEmail, notesStatus,
   keepSelection, isDocsUrl, parseFollowLink, followOf, linkPlan, hostName, hasSnapshot, followBanner,
+  shareCopy, hostQuiet, STALE_MS,
 } from '../../extension/map/collab-view.js';
 import { snapshotParts, sharedSource, callSource, SNAPSHOT_KEYS } from '../../extension/map/workspace-source.js';
 import { buildSnapshot } from '../../extension/lib/workspace-share.js';
@@ -162,6 +163,14 @@ test('the note sent with an invitation, and email addresses', () => {
   assert.equal(shareMessage('Sam Lee'),
     'Sam Lee shared the live notes for this call with you. To follow it live in Smile & Wave, open the workspace, choose "Follow a shared call" and paste this doc\'s link.');
   assert.ok(shareMessage('').startsWith('Someone shared'));
+  // A call nobody can follow live promises nothing about following.
+  assert.equal(shareMessage('Sam Lee', { follow: false }), 'Sam Lee shared the live notes for this call with you (Smile & Wave).');
+  assert.match(shareCopy(true).lede, /follow this call live/);
+  assert.match(shareCopy(true).hint, /Follow a shared call/);
+  assert.doesNotMatch(shareCopy(false).lede, /can follow/);
+  assert.match(shareCopy(false).lede, /can’t be followed live/);
+  assert.match(shareCopy(false).lede, /Settings ▸ Live notes/, 'and how to change that next time');
+  assert.doesNotMatch(shareCopy(false).hint, /Follow a shared call/);
   assert.ok(isEmail(' jo@example.com '));
   assert.ok(!isEmail('jo'));
   assert.ok(!isEmail('jo@example'));
@@ -197,6 +206,16 @@ test('the caret stays put in the text when someone else types', () => {
   assert.deepEqual(keepSelection({ start: 10, end: 10 }, a, cut), { start: 7, end: 7 });
   // Out of range: clamped.
   assert.deepEqual(keepSelection({ start: 99, end: -3 }, 'abc', 'abc'), { start: 3, end: 0 });
+  // Changes on both sides of the caret, at once: it stays with its own word.
+  const both = 'one two three';
+  const edited = 'zero one two three four';
+  assert.deepEqual(keepSelection({ start: 4, end: 7 }, both, edited), { start: 9, end: 12 }, '"two" stays selected');
+  assert.equal(edited.slice(9, 12), 'two');
+  // A change far after the caret doesn't move it, however much changed before it elsewhere.
+  const long = `${'a'.repeat(50)} caret ${'b'.repeat(50)}`;
+  const changed = `X${long.slice(1, 40)}${long.slice(40, 90)}Y${long.slice(91)}`;
+  assert.deepEqual(keepSelection({ start: 51, end: 56 }, long, changed), { start: 51, end: 56 });
+  assert.equal(changed.slice(51, 56), 'caret');
 });
 
 // ---------- links and following ----------
@@ -267,6 +286,8 @@ test('the following banner says who, which call and how it is going', () => {
   assert.deepEqual([b.note, b.kind], ['Connect Google first.', 'error']);
   b = followBanner({ follow, state: null, google: { ok: true, canFollow: false, followWhy: 'Not in the desktop app.' } });
   assert.deepEqual([b.note, b.kind], ['Not in the desktop app.', 'error']);
+  b = followBanner({ follow, state: { status: 'lost', people: [], snapshot: null, error: 'You no longer have access to this call.' }, google: ok });
+  assert.deepEqual([b.note, b.kind], ['You no longer have access to this call.', 'error'], 'access gone is said as such');
 
   assert.equal(hostName({ people }), 'Priya Shah');
   assert.equal(hostName({ people: [{ name: 'Sam Lee', role: 'host', me: true }] }), '', 'not yourself');
@@ -274,6 +295,38 @@ test('the following banner says who, which call and how it is going', () => {
   assert.equal(hasSnapshot({ snapshot }), true);
   assert.equal(hasSnapshot({ snapshot: { at: 0 } }), false);
   assert.equal(hasSnapshot(null), false);
+});
+
+test('followers are told when the host has gone quiet mid-call, not when the call is just quiet', () => {
+  const follow = { link: docUrl(NOTES_ID), title: '', at: 1 };
+  const ok = { ok: true, canFollow: true, followWhy: '' };
+  const t = at(10, 0);
+  const snap = (state) => ({ v: 1, kind: 'saw-workspace', at: t - 10 * MIN, host: { name: 'Priya Shah' }, call: { state } });
+  const live = (seenAt, state = 'live') => ({ status: 'live', people: [], snapshot: snap(state), seenAt });
+  // The host writes at least once a minute, so a short silence is nothing.
+  assert.equal(hostQuiet(live(t - MIN), t), 0);
+  assert.equal(followBanner({ follow, state: live(t - MIN), google: ok, now: t }).note, '');
+  // Past STALE_MS without a word: a warning that says how long.
+  assert.equal(hostQuiet(live(t - STALE_MS - 1), t), STALE_MS + 1);
+  const b = followBanner({ follow, state: live(t - 4 * MIN), google: ok, now: t });
+  assert.equal(b.kind, 'warn');
+  assert.equal(b.note, 'Nothing new from Priya Shah’s Smile & Wave for 4 minutes: their computer may be asleep or offline. This shows the call as it was.');
+  assert.equal(hostQuiet(live(t - 9 * MIN, 'paused'), t), 9 * MIN, 'paused calls are written too');
+  // An ended call has nothing more to say; nor does one not shared yet.
+  assert.equal(hostQuiet(live(t - 30 * MIN, 'ended'), t), 0);
+  assert.equal(hostQuiet({ status: 'live', snapshot: null, seenAt: 1 }, t), 0);
+  assert.equal(hostQuiet({ status: 'live', snapshot: snap('live'), seenAt: 0 }, t), 0, 'not read yet');
+  // A read error says more than the silence it causes.
+  assert.equal(followBanner({ follow, state: { ...live(t - 9 * MIN), error: 'Updates from the call are paused: offline.' }, google: ok, now: t }).note,
+    'Updates from the call are paused: offline.');
+});
+
+test('right-to-left overrides in names never reach the page', () => {
+  const sneaky = 'Sam\u202Eevil\u202C Lee';
+  assert.equal(personTitle({ name: sneaky, role: 'host' }), 'Samevil Lee · host');
+  assert.equal(hostName({ snapshot: { host: { name: 'A\u2067B\u2069' } } }), 'AB');
+  assert.equal(initials('\u202EPriya Shah'), 'PS');
+  assert.equal(shareRows([{ id: 'p', type: 'user', role: 'writer', displayName: 'Jo\u202Dx', emailAddress: 'jo@example.com' }])[0].who, 'Jox');
 });
 
 // ---------- the followed call as the page's source ----------

@@ -2,6 +2,8 @@
 // chrome.* calls at import time so it can be used from the offscreen document
 // (which only receives settings by message) and from Node unit tests.
 
+import { MODELS } from './constants.js';
+
 export const SETTINGS_KEY = 'settings';
 
 // Bumped when a default changes in a way that should also reach people who
@@ -66,6 +68,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
   liveNotesMic: false, // add your own voice from the microphone
   myName: '', // how your own lines are labelled, e.g. "Sam"
 
+  // Enterprise map: sketch value streams, capabilities and the organization map while listening
+  enterpriseMap: true,
+  mapModel: 'claude-sonnet-5-5', // one of MODELS
+
   // Advanced: alternative endpoints (e.g. a company gateway). Empty = default.
   anthropicBaseUrl: '',
   deepgramBaseUrl: '',
@@ -118,6 +124,7 @@ export function normalizeSettings(stored) {
   for (const k of ['anthropicApiKey', 'deepgramApiKey', 'elevenlabsApiKey', 'googleClientId']) out[k] = out[k].trim();
   out.myName = out.myName.replace(/[\r\n<>]/g, ' ').trim().slice(0, 40);
   if (!['mellow', 'natural', 'bright'].includes(out.voiceCharacter)) out.voiceCharacter = 'mellow';
+  if (!MODELS.some((m) => m.id === out.mapModel)) out.mapModel = DEFAULT_SETTINGS.mapModel;
   return migrate(out, from);
 }
 
@@ -165,4 +172,5 @@ export const LIVE_KEYS = new Set([
   'voicePerSpeaker', 'speechRate', 'maxBacklogSec', 'originalVolume',
   'showCaptions', 'captionSize', 'captionCount', 'showMood', 'allowReveal', 'softenVideo', 'keepTranscript',
   'googleClientId', 'liveNotesAuto', 'liveNotesSummary', 'liveNotesOriginals', 'myName',
+  'enterpriseMap', 'mapModel',
 ]);

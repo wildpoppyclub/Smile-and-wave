@@ -29,6 +29,11 @@ export class LiveDoc {
     this.lines = [];
     this.written = 0;
     this.notes = '';
+    this.appendix = ''; // written under the AI notes (the enterprise map)
+    this.blockWritten = null;
+    this.blockWriting = null;
+    this.blockDirty = false;
+    this.blockGone = false;
     this.linesAtCompose = 0;
     this.lastComposeAt = Date.now();
     this.failures = 0;
@@ -120,13 +125,8 @@ export class LiveDoc {
       try {
         const r = await this.composer.compose({ previousNotes: this.notes, lines, signal: this.abort.signal });
         if (r.refusal || !r.text) return;
-        const ok = await this.client.replaceNotes(this.documentId, r.text);
-        if (!ok) {
-          this.keepNotes = false;
-          this.status('notes-removed', { message: 'The AI notes section was removed from the doc, so notes updates stopped.' });
-          return;
-        }
         this.notes = r.text;
+        if (!(await this.writeBlock())) return;
         this.linesAtCompose = lines.length;
         this.lastComposeAt = Date.now();
         this.emit({ kind: 'notes', text: r.text, documentId: this.documentId, at: Date.now() });
@@ -141,6 +141,58 @@ export class LiveDoc {
     return this.composing;
   }
 
+  /**
+   * Text kept under the AI notes, such as the enterprise map. Only the doc's
+   * owner writes the block, so contributors ignore it.
+   */
+  setAppendix(text) {
+    if (this.role !== 'owner' || this.stopped || this.blockGone) return;
+    const t = String(text || '').trim();
+    if (t === this.appendix) return;
+    this.appendix = t;
+    this.writeBlock().catch((e) => {
+      if (e?.name === 'AbortError' || /abort/i.test(e?.message || '')) return;
+      this.status('notes-error', { message: `Could not update the AI notes: ${e.message}` });
+    });
+  }
+
+  blockText() {
+    const notes = this.notes || (this.keepNotes ? 'Notes will appear here once the conversation gets going.' : '');
+    return [notes, this.appendix].filter(Boolean).join('\n\n');
+  }
+
+  /**
+   * Write the AI notes block (notes, then the appendix), one write at a time;
+   * changes made during a write are written straight after it. Resolves false
+   * if someone removed the block from the doc.
+   */
+  writeBlock() {
+    if (this.blockGone) return Promise.resolve(false);
+    if (this.blockWriting) {
+      this.blockDirty = true;
+      return this.blockWriting;
+    }
+    this.blockWriting = (async () => {
+      do {
+        this.blockDirty = false;
+        const text = this.blockText();
+        if (!text || text === this.blockWritten) continue;
+        const ok = await this.client.replaceNotes(this.documentId, text);
+        if (!ok) {
+          this.blockGone = true;
+          this.keepNotes = false;
+          this.status('notes-removed', { message: 'The AI notes section was removed from the doc, so notes updates stopped.' });
+          return false;
+        }
+        this.blockWritten = text;
+      } while (this.blockDirty && !this.stopped);
+      return true;
+    })().finally(() => {
+      this.blockWriting = null;
+    });
+    return this.blockWriting;
+  }
+
   /** Write everything that is left and do a last notes pass. */
   async finish(timeoutMs = 15000) {
     clearTimeout(this.timer);
@@ -149,6 +201,7 @@ export class LiveDoc {
       await this.flush();
       await this.composing;
       await this.maybeCompose(true);
+      if (this.appendix) await this.writeBlock().catch(() => {});
     })();
     await Promise.race([work, new Promise((r) => setTimeout(r, timeoutMs))]);
     this.stop();

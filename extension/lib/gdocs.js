@@ -126,7 +126,8 @@ export function appendRequests(endIndex, lines) {
   ];
 }
 
-const NOTE_HEADINGS = /^(Summary|Decisions|Action items|Open questions|Mood)$/;
+// Bold lines in the AI notes block: the notes' headings, then the enterprise map's (enterprise-map.js docText).
+const NOTE_HEADINGS = /^(Summary|Decisions|Action items|Open questions|Mood|Enterprise map|Boundary|Value streams|Business capabilities|Organization|Outside the boundary|Ask next)$/;
 
 /**
  * Requests that replace the AI notes block. `ranges` are the current ranges of

@@ -26,6 +26,7 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 .live-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); padding: 3px 9px 3px 8px; border-radius: 99px; background: var(--sunken); border: 1px solid var(--line); white-space: nowrap; }
 .live-badge[data-state="error"] { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
 .stats { font-size: 12px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.live-msg { margin: 0 16px 8px; padding: 6px 10px; border-radius: 8px; font-size: 12.5px; line-height: 1.4; color: var(--warn); background: var(--warn-soft); overflow-wrap: anywhere; }
 
 /* Desktop app: no title bar, so the first row is the drag strip; leave room for the window buttons. */
 html.saw-app .titlebar {

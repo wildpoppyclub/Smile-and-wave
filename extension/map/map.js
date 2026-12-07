@@ -199,8 +199,12 @@ function renderLive() {
   }
   dot.className = `dot ${cls}`;
   $('liveText').textContent = text;
-  el.title = live?.state === 'error' && live.message ? String(live.message) : '';
+  const reason = live?.state === 'error' && live.message ? String(live.message) : '';
+  el.title = reason;
   el.dataset.state = live?.state || 'none';
+  const msg = $('liveMsg');
+  if (msg.textContent !== reason) msg.textContent = reason;
+  msg.hidden = !reason;
 }
 
 function renderHeader(ctx) {

@@ -180,7 +180,17 @@ mention and lists it as outside, with the reason.
 
 `extension/lib/enterprise-mapper.js`: `new EnterpriseMapper({ apiKey, baseURL, model })`,
 `await mapper.update({ userContent, signal })` → `{ update, refusal, error }`; and
-`buildMapUserMessage(...)`, `MAP_SYSTEM_PROMPT`, `MAP_SCHEMA`.
+`buildMapUserMessage(...)`, `MAP_SYSTEM_PROMPT`, `MAP_REPLY_SHAPE`, `parseMapReply(text)`.
+
+A reply is one JSON object in the shape above (the keys of `MAP_REPLY_SHAPE`),
+described in the prompt rather than enforced as a strict schema: a schema for
+the whole sketch is too large for the API's constrained decoding ("compiled
+grammar is too large"). Every key is optional and a reply carries only what
+changed (an element's id and name plus the fields that change), so replies are
+short and quick; `applyUpdate` keeps whatever a reply leaves out. `{}` means
+nothing new. `parseMapReply` tolerates a code fence or stray text around the
+object. Thinking is off where the model allows it (`MODEL_PROFILES`), as for
+the rewriter.
 
 `extension/lib/map-session.js`, used by the desktop app and the extension's offscreen document:
 
@@ -202,8 +212,8 @@ await session.finish();                  // last update, marks the discussion en
 session.stop();                          // abandon without a last update
 ```
 
-It sends Claude the new lines every few lines (at most about every 15 s, at
-least every 40 s while people talk), one request at a time.
+It sends Claude the new lines once three have come in (at most about every
+8 s, and a line waits at most 15 s while people talk), one request at a time.
 
 `LiveDoc` (`extension/lib/live-doc.js`) gets `liveDoc.setAppendix(text)`: the
 text is written under the AI notes in the call's Google Doc and kept up to date.

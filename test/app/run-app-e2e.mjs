@@ -391,7 +391,8 @@ async function main() {
     const mapReq = await waitFor(() => mock.log.map[0], { timeout: 30000, what: 'an enterprise map request' });
     assert.equal(mapReq.body.model, 'claude-sonnet-5-5', 'the map uses Sonnet 5.5 by default');
     assert.equal(mapReq.body.stream, true);
-    assert.equal(mapReq.body.output_config.format.type, 'json_schema');
+    assert.equal(mapReq.body.output_config.format, undefined, 'plain JSON: the API refuses a strict grammar for the whole sketch');
+    assert.deepEqual(mapReq.body.thinking, { type: 'between_tools' }, 'no thinking before the reply, so it comes back quickly');
     assert.equal(mapReq.headers.authorization, `Bearer ${KEYS.anthropic}`);
     assert.match(mapReq.body.messages[0].content, /<new_lines>\n[\s\S]*(incompetent|worst work)[\s\S]*<\/new_lines>/, 'the speakers\' own words, not the softened ones');
     await main.locator('#mapText', { hasText: 'Enterprise map: 1 value stream · 1 capability · 2 units' }).waitFor({ timeout: 15000 });

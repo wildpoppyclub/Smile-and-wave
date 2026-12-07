@@ -122,7 +122,7 @@ Mood
 Frustrated; mentioned involving a lawyer.`;
 }
 
-// A canned enterprise map update (the shape of MAP_SCHEMA in extension/lib/enterprise-mapper.js).
+// A canned enterprise map update, in full (the keys of MAP_REPLY_SHAPE in extension/lib/enterprise-mapper.js).
 export function mapUpdateFor(body) {
   const fresh = (body.messages?.[0]?.content || '').match(/<new_lines>\n([\s\S]*?)\n<\/new_lines>/)?.[1] || '';
   const count = fresh.split('\n').filter((l) => /^\[\d\d:\d\d\]/.test(l)).length;
@@ -155,6 +155,21 @@ export function mapUpdateFor(body) {
     },
     questions: ['Who signs off a corrected invoice?'],
   };
+}
+
+// The reply as Claude is asked to send it: only what it has (no empty fields,
+// no "stated", which is the default, no concern of none without a reason).
+export function compactReply(v) {
+  if (Array.isArray(v)) return v.map(compactReply);
+  if (!v || typeof v !== 'object') return v;
+  const out = {};
+  for (const [k, x] of Object.entries(v)) {
+    if (x === '' || (Array.isArray(x) && !x.length)) continue;
+    if (k === 'status' && x === 'stated') continue;
+    if (k === 'concern_level' && x === 'none' && !v.concern_note) continue;
+    out[k] = compactReply(x);
+  }
+  return out;
 }
 
 export async function startMockServer({ cert, key, fixturesDir, port = 0 }) {
@@ -202,7 +217,7 @@ export async function startMockServer({ cert, key, fixturesDir, port = 0 }) {
         const body = JSON.parse(await readBody(req));
         if (/You keep a live business architecture sketch/.test(body.system?.[0]?.text || '')) {
           log.map.push({ headers: req.headers, body });
-          return sse(res, messageEvents({ model: body.model, text: JSON.stringify(mapUpdateFor(body)), chunk: 400 }), { delayMs: 2 });
+          return sse(res, messageEvents({ model: body.model, text: JSON.stringify(compactReply(mapUpdateFor(body))), chunk: 400 }), { delayMs: 2 });
         }
         if (/You keep the shared notes/.test(body.system?.[0]?.text || '')) {
           log.notes.push({ headers: req.headers, body });

@@ -367,6 +367,16 @@ export function applyUpdate(map, update, { discussionId, at = Date.now() } = {})
     for (const cand of [alias.get(k), k, `${PREFIX[type]}-${k}`]) if (cand && idx.type(cand) === type) return cand;
     return findByName(m, type, v)?.id || '';
   };
+  // The stored name of an element a reply names only by its id.
+  const storedName = (type, rawId) => {
+    const k = cleanId(rawId);
+    if (!k) return '';
+    for (const cand of [alias.get(k), k, `${PREFIX[type]}-${k}`]) {
+      const hit = cand ? idx.byId.get(cand) : null;
+      if (hit && hit.type === type) return hit.item.name;
+    }
+    return '';
+  };
   const refAny = (v) => {
     const k = cleanId(v);
     if (!k) return '';
@@ -393,7 +403,7 @@ export function applyUpdate(map, update, { discussionId, at = Date.now() } = {})
 
   // Enterprises first: everything else belongs to one.
   for (const raw of arr(u.enterprises, 20)) {
-    const name = clean(raw?.name, 90);
+    const name = clean(raw?.name, 90) || storedName('enterprise', raw?.id);
     if (!name) continue;
     const { id, existing } = resolve('enterprise', raw.id, name);
     if (!existing && m.enterprises.length >= MAX.enterprises) continue;
@@ -424,13 +434,17 @@ export function applyUpdate(map, update, { discussionId, at = Date.now() } = {})
     }
     return fallback;
   };
-  const entOf = (v) => refOf('enterprise', v) || defaultEnterprise();
+  // An element keeps its enterprise unless the reply names another one.
+  const placed = (type, raw, name) => {
+    const given = refOf('enterprise', raw.enterprise);
+    const { id, existing } = resolve(type, raw.id, name, given || defaultEnterprise());
+    return { id, existing, enterprise: given || existing?.enterprise || defaultEnterprise() };
+  };
 
   for (const raw of arr(u.org_units, 60)) {
-    const name = clean(raw?.name, 90);
+    const name = clean(raw?.name, 90) || storedName('orgUnit', raw?.id);
     if (!name) continue;
-    const enterprise = entOf(raw.enterprise);
-    const { id, existing } = resolve('orgUnit', raw.id, name, enterprise);
+    const { id, existing, enterprise } = placed('orgUnit', raw, name);
     if (!existing && m.orgUnits.length >= MAX.orgUnits) continue;
     const o = existing || { id, name, enterprise, kind: 'business_unit', parent: '', description: '', status: 'stated', discussions: [], firstSeen: at, lastSeen: at };
     if (!existing) {
@@ -449,10 +463,9 @@ export function applyUpdate(map, update, { discussionId, at = Date.now() } = {})
   }
 
   for (const raw of arr(u.capabilities, 80)) {
-    const name = clean(raw?.name, 90);
+    const name = clean(raw?.name, 90) || storedName('capability', raw?.id);
     if (!name) continue;
-    const enterprise = entOf(raw.enterprise);
-    const { id, existing } = resolve('capability', raw.id, name, enterprise);
+    const { id, existing, enterprise } = placed('capability', raw, name);
     if (!existing && m.capabilities.length >= MAX.capabilities) continue;
     const c = existing || {
       id, name, enterprise, level: 1, parent: '', tier: 'core', description: '', orgUnits: [],
@@ -476,10 +489,9 @@ export function applyUpdate(map, update, { discussionId, at = Date.now() } = {})
   }
 
   for (const raw of arr(u.value_streams, 20)) {
-    const name = clean(raw?.name, 90);
+    const name = clean(raw?.name, 90) || storedName('valueStream', raw?.id);
     if (!name) continue;
-    const enterprise = entOf(raw.enterprise);
-    const { id, existing } = resolve('valueStream', raw.id, name, enterprise);
+    const { id, existing, enterprise } = placed('valueStream', raw, name);
     if (!existing && m.valueStreams.length >= MAX.valueStreams) continue;
     const v = existing || {
       id, name, enterprise, trigger: '', triggerStakeholder: '', valueProposition: '', stages: [],
@@ -501,7 +513,7 @@ export function applyUpdate(map, update, { discussionId, at = Date.now() } = {})
     // Stages, when sent, are the stream's full list in order.
     const next = [];
     for (const rs of arr(raw.stages, MAX.stages)) {
-      const sname = clean(rs?.name, 90);
+      const sname = clean(rs?.name, 90) || (rs?.id ? v.stages.find((x) => x.id === wantedId('stage', rs.id, ''))?.name : '') || '';
       if (!sname) continue;
       let sid = wantedId('stage', rs.id, sname);
       let s = v.stages.find((x) => x.id === sid) || v.stages.find((x) => normName(x.name) === normName(sname)) || null;

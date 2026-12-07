@@ -7,10 +7,10 @@ import { applyUpdate, docText, endDiscussion, mapStats, normalizeMap, removeDisc
 import { buildMapUserMessage } from './enterprise-mapper.js';
 
 export const MAP_TIMING = {
-  minLines: 6, // new lines that make an update worth sending
-  minIntervalMs: 15000, // at most one update this often
-  maxWaitMs: 40000, // a line never waits longer than this while people talk
-  retryMs: 30000, // after a passing error
+  minLines: 3, // new lines that make an update worth sending
+  minIntervalMs: 8000, // at most one update this often
+  maxWaitMs: 15000, // a line never waits longer than this while people talk
+  retryMs: 20000, // after a passing error
   maxBatch: 80, // lines per request
   earlier: 12, // lines already mapped, sent again for context
 };

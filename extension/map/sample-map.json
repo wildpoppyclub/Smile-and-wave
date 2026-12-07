@@ -1,0 +1,1730 @@
+{
+  "version": 1,
+  "createdAt": 1796119200000,
+  "updatedAt": 1796652840000,
+  "enterprises": [
+    {
+      "id": "ent-northline",
+      "name": "Northline Freight",
+      "description": "Road freight carrier and forwarder; the speakers’ company",
+      "discussions": [
+        "d-1796119200000",
+        "d-1796392800000",
+        "d-1796652300000"
+      ],
+      "firstSeen": 1796119320000,
+      "lastSeen": 1796652600000
+    },
+    {
+      "id": "ent-harvest",
+      "name": "Harvest Foods",
+      "description": "Grocery wholesaler; a large Northline client",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    }
+  ],
+  "orgUnits": [
+    {
+      "id": "org-sales",
+      "name": "Sales",
+      "enterprise": "ent-northline",
+      "kind": "business_unit",
+      "parent": "",
+      "description": "Wins and manages shipper accounts",
+      "status": "stated",
+      "discussions": [
+        "d-1796119200000"
+      ],
+      "firstSeen": 1796119320000,
+      "lastSeen": 1796119500000
+    },
+    {
+      "id": "org-account-manager",
+      "name": "Account Manager",
+      "enterprise": "ent-northline",
+      "kind": "role",
+      "parent": "org-sales",
+      "description": "Owns the relationship with each shipper",
+      "status": "stated",
+      "discussions": [
+        "d-1796119200000"
+      ],
+      "firstSeen": 1796119320000,
+      "lastSeen": 1796119500000
+    },
+    {
+      "id": "org-operations",
+      "name": "Operations",
+      "enterprise": "ent-northline",
+      "kind": "business_unit",
+      "parent": "",
+      "description": "Runs the depots and moves the freight",
+      "status": "stated",
+      "discussions": [
+        "d-1796392800000",
+        "d-1796119200000"
+      ],
+      "firstSeen": 1796119320000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "org-dispatch",
+      "name": "Dispatch",
+      "enterprise": "ent-northline",
+      "kind": "team",
+      "parent": "org-operations",
+      "description": "Assigns loads to drivers and carriers each morning",
+      "status": "stated",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "org-fleet",
+      "name": "Fleet Workshop",
+      "enterprise": "ent-northline",
+      "kind": "team",
+      "parent": "org-operations",
+      "description": "Keeps the trucks on the road",
+      "status": "inferred",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "org-claims-desk",
+      "name": "Claims Desk",
+      "enterprise": "ent-northline",
+      "kind": "team",
+      "parent": "org-operations",
+      "description": "Two people handle every damage report",
+      "status": "stated",
+      "discussions": [
+        "d-1796652300000"
+      ],
+      "firstSeen": 1796652420000,
+      "lastSeen": 1796652600000
+    },
+    {
+      "id": "org-finance",
+      "name": "Finance",
+      "enterprise": "ent-northline",
+      "kind": "business_unit",
+      "parent": "",
+      "description": "Invoicing, collections and reporting",
+      "status": "stated",
+      "discussions": [
+        "d-1796652300000",
+        "d-1796119200000"
+      ],
+      "firstSeen": 1796119320000,
+      "lastSeen": 1796652600000
+    },
+    {
+      "id": "org-credit-control",
+      "name": "Credit Control",
+      "enterprise": "ent-northline",
+      "kind": "team",
+      "parent": "org-finance",
+      "description": "Checks new shippers and sets credit limits",
+      "status": "stated",
+      "discussions": [
+        "d-1796119200000"
+      ],
+      "firstSeen": 1796119320000,
+      "lastSeen": 1796119500000
+    },
+    {
+      "id": "org-shippers",
+      "name": "Shippers",
+      "enterprise": "ent-northline",
+      "kind": "customer",
+      "parent": "",
+      "description": "Companies that book freight",
+      "status": "stated",
+      "discussions": [
+        "d-1796119200000",
+        "d-1796652300000"
+      ],
+      "firstSeen": 1796119320000,
+      "lastSeen": 1796652600000
+    },
+    {
+      "id": "org-carriers",
+      "name": "Subcontract Carriers",
+      "enterprise": "ent-northline",
+      "kind": "partner",
+      "parent": "",
+      "description": "Owner-drivers who take overflow loads",
+      "status": "stated",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "org-insurer",
+      "name": "Cargo Insurer",
+      "enterprise": "ent-northline",
+      "kind": "partner",
+      "parent": "",
+      "description": "Covers goods damaged in transit",
+      "status": "stated",
+      "discussions": [
+        "d-1796652300000"
+      ],
+      "firstSeen": 1796652420000,
+      "lastSeen": 1796652600000
+    },
+    {
+      "id": "org-fuelcard",
+      "name": "Fuel Card Provider",
+      "enterprise": "ent-northline",
+      "kind": "supplier",
+      "parent": "",
+      "description": "Supplies fuel on account",
+      "status": "inferred",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "org-regulator",
+      "name": "Road Transport Authority",
+      "enterprise": "ent-northline",
+      "kind": "regulator",
+      "parent": "",
+      "description": "Sets driver hours and load rules",
+      "status": "stated",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "org-hf-logistics",
+      "name": "Harvest Logistics Team",
+      "enterprise": "ent-harvest",
+      "kind": "team",
+      "parent": "",
+      "description": "Books freight with Northline",
+      "status": "stated",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "org-hf-warehouse",
+      "name": "Distribution Centre",
+      "enterprise": "ent-harvest",
+      "kind": "business_unit",
+      "parent": "",
+      "description": "Receives and stores goods",
+      "status": "stated",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "org-hf-procurement",
+      "name": "Procurement",
+      "enterprise": "ent-harvest",
+      "kind": "business_unit",
+      "parent": "",
+      "description": "Buys from growers",
+      "status": "inferred",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "org-growers",
+      "name": "Growers",
+      "enterprise": "ent-harvest",
+      "kind": "supplier",
+      "parent": "",
+      "description": "Farms that supply Harvest Foods",
+      "status": "stated",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    }
+  ],
+  "relationships": [
+    {
+      "id": "rel-org-sales--serves--org-shippers",
+      "from": "org-sales",
+      "to": "org-shippers",
+      "kind": "serves",
+      "label": "manages the accounts",
+      "discussions": [
+        "d-1796119200000"
+      ],
+      "firstSeen": 1796119320000,
+      "lastSeen": 1796119500000
+    },
+    {
+      "id": "rel-org-credit-control--collaborates-with--org-sales",
+      "from": "org-credit-control",
+      "to": "org-sales",
+      "kind": "collaborates_with",
+      "label": "approves new accounts",
+      "discussions": [
+        "d-1796119200000"
+      ],
+      "firstSeen": 1796119320000,
+      "lastSeen": 1796119500000
+    },
+    {
+      "id": "rel-org-sales--hands-off-to--org-operations",
+      "from": "org-sales",
+      "to": "org-operations",
+      "kind": "hands_off_to",
+      "label": "passes the first booking",
+      "discussions": [
+        "d-1796119200000"
+      ],
+      "firstSeen": 1796119320000,
+      "lastSeen": 1796119500000
+    },
+    {
+      "id": "rel-org-operations--serves--org-hf-logistics",
+      "from": "org-operations",
+      "to": "org-hf-logistics",
+      "kind": "serves",
+      "label": "moves Harvest freight",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "rel-org-dispatch--hands-off-to--org-carriers",
+      "from": "org-dispatch",
+      "to": "org-carriers",
+      "kind": "hands_off_to",
+      "label": "overflow loads",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "rel-org-carriers--supplies--org-operations",
+      "from": "org-carriers",
+      "to": "org-operations",
+      "kind": "supplies",
+      "label": "trucks and drivers",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "rel-org-fuelcard--supplies--org-operations",
+      "from": "org-fuelcard",
+      "to": "org-operations",
+      "kind": "supplies",
+      "label": "fuel on account",
+      "discussions": [
+        "d-1796119200000"
+      ],
+      "firstSeen": 1796119320000,
+      "lastSeen": 1796119500000
+    },
+    {
+      "id": "rel-org-regulator--regulates--org-operations",
+      "from": "org-regulator",
+      "to": "org-operations",
+      "kind": "regulates",
+      "label": "driver hours",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "rel-org-insurer--partners-with--org-claims-desk",
+      "from": "org-insurer",
+      "to": "org-claims-desk",
+      "kind": "partners_with",
+      "label": "damage cover",
+      "discussions": [
+        "d-1796652300000"
+      ],
+      "firstSeen": 1796652420000,
+      "lastSeen": 1796652600000
+    },
+    {
+      "id": "rel-org-claims-desk--reports-to--org-finance",
+      "from": "org-claims-desk",
+      "to": "org-finance",
+      "kind": "reports_to",
+      "label": "settlements",
+      "discussions": [
+        "d-1796652300000"
+      ],
+      "firstSeen": 1796652420000,
+      "lastSeen": 1796652600000
+    },
+    {
+      "id": "rel-org-finance--serves--org-shippers",
+      "from": "org-finance",
+      "to": "org-shippers",
+      "kind": "serves",
+      "label": "invoices",
+      "discussions": [
+        "d-1796119200000"
+      ],
+      "firstSeen": 1796119320000,
+      "lastSeen": 1796119500000
+    },
+    {
+      "id": "rel-org-hf-logistics--hands-off-to--org-hf-warehouse",
+      "from": "org-hf-logistics",
+      "to": "org-hf-warehouse",
+      "kind": "hands_off_to",
+      "label": "delivery slots",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "rel-org-growers--supplies--org-hf-procurement",
+      "from": "org-growers",
+      "to": "org-hf-procurement",
+      "kind": "supplies",
+      "label": "produce",
+      "discussions": [
+        "d-1796119200000"
+      ],
+      "firstSeen": 1796119320000,
+      "lastSeen": 1796119500000
+    },
+    {
+      "id": "rel-org-hf-procurement--collaborates-with--org-hf-logistics",
+      "from": "org-hf-procurement",
+      "to": "org-hf-logistics",
+      "kind": "collaborates_with",
+      "label": "inbound plans",
+      "discussions": [
+        "d-1796119200000"
+      ],
+      "firstSeen": 1796119320000,
+      "lastSeen": 1796119500000
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "cap-strategy-planning",
+      "name": "Strategy & Planning",
+      "enterprise": "ent-northline",
+      "level": 1,
+      "parent": "",
+      "tier": "strategic",
+      "description": "",
+      "orgUnits": [],
+      "concern": {
+        "level": "none",
+        "note": ""
+      },
+      "status": "inferred",
+      "discussions": [
+        "d-1796119200000"
+      ],
+      "firstSeen": 1796119320000,
+      "lastSeen": 1796119500000
+    },
+    {
+      "id": "cap-network-planning",
+      "name": "Network Planning",
+      "enterprise": "ent-northline",
+      "level": 2,
+      "parent": "cap-strategy-planning",
+      "tier": "strategic",
+      "description": "",
+      "orgUnits": [
+        "org-operations"
+      ],
+      "concern": {
+        "level": "low",
+        "note": "Depot locations reviewed once a year"
+      },
+      "status": "stated",
+      "discussions": [
+        "d-1796119200000"
+      ],
+      "firstSeen": 1796119320000,
+      "lastSeen": 1796119500000
+    },
+    {
+      "id": "cap-lane-pricing",
+      "name": "Lane Pricing",
+      "enterprise": "ent-northline",
+      "level": 3,
+      "parent": "cap-network-planning",
+      "tier": "strategic",
+      "description": "",
+      "orgUnits": [
+        "org-sales"
+      ],
+      "concern": {
+        "level": "medium",
+        "note": "Prices set by hand per lane"
+      },
+      "status": "stated",
+      "discussions": [
+        "d-1796119200000"
+      ],
+      "firstSeen": 1796119320000,
+      "lastSeen": 1796119500000
+    },
+    {
+      "id": "cap-partner-management",
+      "name": "Partner Management",
+      "enterprise": "ent-northline",
+      "level": 1,
+      "parent": "",
+      "tier": "strategic",
+      "description": "",
+      "orgUnits": [],
+      "concern": {
+        "level": "none",
+        "note": ""
+      },
+      "status": "inferred",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "cap-carrier-sourcing",
+      "name": "Carrier Sourcing",
+      "enterprise": "ent-northline",
+      "level": 2,
+      "parent": "cap-partner-management",
+      "tier": "strategic",
+      "description": "",
+      "orgUnits": [
+        "org-dispatch"
+      ],
+      "concern": {
+        "level": "medium",
+        "note": "Depends on a few owner-drivers"
+      },
+      "status": "stated",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "cap-customer-management",
+      "name": "Customer Management",
+      "enterprise": "ent-northline",
+      "level": 1,
+      "parent": "",
+      "tier": "core",
+      "description": "",
+      "orgUnits": [
+        "org-sales"
+      ],
+      "concern": {
+        "level": "none",
+        "note": ""
+      },
+      "status": "inferred",
+      "discussions": [
+        "d-1796119200000"
+      ],
+      "firstSeen": 1796119320000,
+      "lastSeen": 1796119500000
+    },
+    {
+      "id": "cap-customer-onboarding",
+      "name": "Customer Onboarding",
+      "enterprise": "ent-northline",
+      "level": 2,
+      "parent": "cap-customer-management",
+      "tier": "core",
+      "description": "Getting a new shipper from signed contract to their first booking",
+      "orgUnits": [
+        "org-sales",
+        "org-account-manager"
+      ],
+      "concern": {
+        "level": "high",
+        "note": "Takes about six weeks from contract to first booking"
+      },
+      "status": "stated",
+      "discussions": [
+        "d-1796119200000"
+      ],
+      "firstSeen": 1796119320000,
+      "lastSeen": 1796119500000
+    },
+    {
+      "id": "cap-credit-assessment",
+      "name": "Credit Assessment",
+      "enterprise": "ent-northline",
+      "level": 2,
+      "parent": "cap-customer-management",
+      "tier": "core",
+      "description": "",
+      "orgUnits": [
+        "org-credit-control"
+      ],
+      "concern": {
+        "level": "medium",
+        "note": "Paper forms, checked by one person"
+      },
+      "status": "stated",
+      "discussions": [
+        "d-1796119200000"
+      ],
+      "firstSeen": 1796119320000,
+      "lastSeen": 1796119500000
+    },
+    {
+      "id": "cap-credit-limit-approval",
+      "name": "Credit Limit Approval",
+      "enterprise": "ent-northline",
+      "level": 3,
+      "parent": "cap-credit-assessment",
+      "tier": "core",
+      "description": "",
+      "orgUnits": [
+        "org-credit-control",
+        "org-finance"
+      ],
+      "concern": {
+        "level": "high",
+        "note": "Nobody is sure who signs off above the standard limit"
+      },
+      "status": "stated",
+      "discussions": [
+        "d-1796119200000"
+      ],
+      "firstSeen": 1796119320000,
+      "lastSeen": 1796119500000
+    },
+    {
+      "id": "cap-account-management",
+      "name": "Account Management",
+      "enterprise": "ent-northline",
+      "level": 2,
+      "parent": "cap-customer-management",
+      "tier": "core",
+      "description": "",
+      "orgUnits": [
+        "org-account-manager"
+      ],
+      "concern": {
+        "level": "none",
+        "note": ""
+      },
+      "status": "stated",
+      "discussions": [
+        "d-1796119200000"
+      ],
+      "firstSeen": 1796119320000,
+      "lastSeen": 1796119500000
+    },
+    {
+      "id": "cap-shipment-management",
+      "name": "Shipment Management",
+      "enterprise": "ent-northline",
+      "level": 1,
+      "parent": "",
+      "tier": "core",
+      "description": "",
+      "orgUnits": [
+        "org-operations"
+      ],
+      "concern": {
+        "level": "none",
+        "note": ""
+      },
+      "status": "inferred",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "cap-booking",
+      "name": "Booking",
+      "enterprise": "ent-northline",
+      "level": 2,
+      "parent": "cap-shipment-management",
+      "tier": "core",
+      "description": "",
+      "orgUnits": [
+        "org-operations"
+      ],
+      "concern": {
+        "level": "low",
+        "note": "Bookings arrive by email and phone"
+      },
+      "status": "stated",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "cap-route-planning",
+      "name": "Route Planning",
+      "enterprise": "ent-northline",
+      "level": 2,
+      "parent": "cap-shipment-management",
+      "tier": "core",
+      "description": "",
+      "orgUnits": [
+        "org-dispatch"
+      ],
+      "concern": {
+        "level": "medium",
+        "note": "Planned on a whiteboard each morning"
+      },
+      "status": "stated",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "cap-load-consolidation",
+      "name": "Load Consolidation",
+      "enterprise": "ent-northline",
+      "level": 3,
+      "parent": "cap-route-planning",
+      "tier": "core",
+      "description": "",
+      "orgUnits": [
+        "org-dispatch"
+      ],
+      "concern": {
+        "level": "none",
+        "note": ""
+      },
+      "status": "stated",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "cap-dispatch",
+      "name": "Dispatch",
+      "enterprise": "ent-northline",
+      "level": 3,
+      "parent": "cap-route-planning",
+      "tier": "core",
+      "description": "",
+      "orgUnits": [
+        "org-dispatch",
+        "org-carriers"
+      ],
+      "concern": {
+        "level": "none",
+        "note": ""
+      },
+      "status": "stated",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "cap-shipment-tracking",
+      "name": "Shipment Tracking",
+      "enterprise": "ent-northline",
+      "level": 2,
+      "parent": "cap-shipment-management",
+      "tier": "core",
+      "description": "",
+      "orgUnits": [
+        "org-operations"
+      ],
+      "concern": {
+        "level": "high",
+        "note": "Customers phone in to ask where their freight is"
+      },
+      "status": "stated",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "cap-proof-of-delivery",
+      "name": "Proof of Delivery",
+      "enterprise": "ent-northline",
+      "level": 3,
+      "parent": "cap-shipment-tracking",
+      "tier": "core",
+      "description": "",
+      "orgUnits": [
+        "org-operations"
+      ],
+      "concern": {
+        "level": "medium",
+        "note": "Signed paper dockets scanned days later"
+      },
+      "status": "stated",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "cap-claims-management",
+      "name": "Claims Management",
+      "enterprise": "ent-northline",
+      "level": 1,
+      "parent": "",
+      "tier": "core",
+      "description": "",
+      "orgUnits": [
+        "org-claims-desk"
+      ],
+      "concern": {
+        "level": "none",
+        "note": ""
+      },
+      "status": "inferred",
+      "discussions": [
+        "d-1796652300000"
+      ],
+      "firstSeen": 1796652420000,
+      "lastSeen": 1796652600000
+    },
+    {
+      "id": "cap-damage-investigation",
+      "name": "Damage Investigation",
+      "enterprise": "ent-northline",
+      "level": 2,
+      "parent": "cap-claims-management",
+      "tier": "core",
+      "description": "",
+      "orgUnits": [
+        "org-claims-desk"
+      ],
+      "concern": {
+        "level": "medium",
+        "note": "Photos often missing"
+      },
+      "status": "stated",
+      "discussions": [
+        "d-1796652300000"
+      ],
+      "firstSeen": 1796652420000,
+      "lastSeen": 1796652600000
+    },
+    {
+      "id": "cap-claim-settlement",
+      "name": "Claim Settlement",
+      "enterprise": "ent-northline",
+      "level": 2,
+      "parent": "cap-claims-management",
+      "tier": "core",
+      "description": "",
+      "orgUnits": [
+        "org-claims-desk",
+        "org-insurer"
+      ],
+      "concern": {
+        "level": "high",
+        "note": "Settlements take three months on average"
+      },
+      "status": "stated",
+      "discussions": [
+        "d-1796652300000"
+      ],
+      "firstSeen": 1796652420000,
+      "lastSeen": 1796652600000
+    },
+    {
+      "id": "cap-finance",
+      "name": "Financial Management",
+      "enterprise": "ent-northline",
+      "level": 1,
+      "parent": "",
+      "tier": "supporting",
+      "description": "",
+      "orgUnits": [
+        "org-finance"
+      ],
+      "concern": {
+        "level": "none",
+        "note": ""
+      },
+      "status": "inferred",
+      "discussions": [
+        "d-1796652300000"
+      ],
+      "firstSeen": 1796652420000,
+      "lastSeen": 1796652600000
+    },
+    {
+      "id": "cap-invoicing",
+      "name": "Invoicing",
+      "enterprise": "ent-northline",
+      "level": 2,
+      "parent": "cap-finance",
+      "tier": "supporting",
+      "description": "",
+      "orgUnits": [
+        "org-finance"
+      ],
+      "concern": {
+        "level": "high",
+        "note": "Invoices go out about two weeks after delivery"
+      },
+      "status": "stated",
+      "discussions": [
+        "d-1796652300000"
+      ],
+      "firstSeen": 1796652420000,
+      "lastSeen": 1796652600000
+    },
+    {
+      "id": "cap-collections",
+      "name": "Collections",
+      "enterprise": "ent-northline",
+      "level": 2,
+      "parent": "cap-finance",
+      "tier": "supporting",
+      "description": "",
+      "orgUnits": [
+        "org-finance",
+        "org-credit-control"
+      ],
+      "concern": {
+        "level": "low",
+        "note": "Few bad debts"
+      },
+      "status": "stated",
+      "discussions": [
+        "d-1796652300000"
+      ],
+      "firstSeen": 1796652420000,
+      "lastSeen": 1796652600000
+    },
+    {
+      "id": "cap-fleet-management",
+      "name": "Fleet Management",
+      "enterprise": "ent-northline",
+      "level": 1,
+      "parent": "",
+      "tier": "supporting",
+      "description": "",
+      "orgUnits": [
+        "org-fleet"
+      ],
+      "concern": {
+        "level": "none",
+        "note": ""
+      },
+      "status": "inferred",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "cap-maintenance",
+      "name": "Vehicle Maintenance",
+      "enterprise": "ent-northline",
+      "level": 2,
+      "parent": "cap-fleet-management",
+      "tier": "supporting",
+      "description": "",
+      "orgUnits": [
+        "org-fleet"
+      ],
+      "concern": {
+        "level": "medium",
+        "note": "Breakdowns delay deliveries"
+      },
+      "status": "stated",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "cap-compliance",
+      "name": "Compliance Management",
+      "enterprise": "ent-northline",
+      "level": 1,
+      "parent": "",
+      "tier": "supporting",
+      "description": "",
+      "orgUnits": [],
+      "concern": {
+        "level": "none",
+        "note": ""
+      },
+      "status": "inferred",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "cap-driver-hours",
+      "name": "Driver Hours Compliance",
+      "enterprise": "ent-northline",
+      "level": 2,
+      "parent": "cap-compliance",
+      "tier": "supporting",
+      "description": "",
+      "orgUnits": [
+        "org-dispatch"
+      ],
+      "concern": {
+        "level": "low",
+        "note": ""
+      },
+      "status": "stated",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "cap-hf-inventory",
+      "name": "Inventory Management",
+      "enterprise": "ent-harvest",
+      "level": 1,
+      "parent": "",
+      "tier": "core",
+      "description": "",
+      "orgUnits": [
+        "org-hf-warehouse"
+      ],
+      "concern": {
+        "level": "none",
+        "note": ""
+      },
+      "status": "inferred",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "cap-hf-receiving",
+      "name": "Inbound Receiving",
+      "enterprise": "ent-harvest",
+      "level": 2,
+      "parent": "cap-hf-inventory",
+      "tier": "core",
+      "description": "",
+      "orgUnits": [
+        "org-hf-warehouse"
+      ],
+      "concern": {
+        "level": "medium",
+        "note": "Trucks arrive outside their slots"
+      },
+      "status": "stated",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "cap-hf-freight-booking",
+      "name": "Freight Booking",
+      "enterprise": "ent-harvest",
+      "level": 2,
+      "parent": "",
+      "tier": "core",
+      "description": "",
+      "orgUnits": [
+        "org-hf-logistics"
+      ],
+      "concern": {
+        "level": "none",
+        "note": ""
+      },
+      "status": "stated",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "cap-hf-procurement",
+      "name": "Procurement",
+      "enterprise": "ent-harvest",
+      "level": 1,
+      "parent": "",
+      "tier": "strategic",
+      "description": "",
+      "orgUnits": [
+        "org-hf-procurement"
+      ],
+      "concern": {
+        "level": "none",
+        "note": ""
+      },
+      "status": "inferred",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "cap-hf-supplier-management",
+      "name": "Supplier Management",
+      "enterprise": "ent-harvest",
+      "level": 2,
+      "parent": "cap-hf-procurement",
+      "tier": "strategic",
+      "description": "",
+      "orgUnits": [
+        "org-hf-procurement"
+      ],
+      "concern": {
+        "level": "none",
+        "note": ""
+      },
+      "status": "stated",
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    }
+  ],
+  "valueStreams": [
+    {
+      "id": "vs-onboard-shipper",
+      "name": "Onboard Shipper",
+      "enterprise": "ent-northline",
+      "trigger": "A shipper signs a contract",
+      "triggerStakeholder": "org-shippers",
+      "valueProposition": "The shipper can book freight on credit",
+      "status": "stated",
+      "stages": [
+        {
+          "id": "stg-qualify-lead",
+          "name": "Qualify Lead",
+          "description": "",
+          "entrance": "Enquiry received",
+          "exit": "Lead accepted",
+          "valueItem": "Qualified shipper",
+          "stakeholders": [
+            "org-sales",
+            "org-shippers"
+          ],
+          "capabilities": [
+            "cap-account-management"
+          ],
+          "concern": {
+            "level": "none",
+            "note": ""
+          },
+          "status": "stated",
+          "discussions": [
+            "d-1796119200000"
+          ],
+          "firstSeen": 1796119320000,
+          "lastSeen": 1796119500000
+        },
+        {
+          "id": "stg-assess-credit",
+          "name": "Assess Credit",
+          "description": "",
+          "entrance": "Lead accepted",
+          "exit": "Credit decision made",
+          "valueItem": "Credit limit",
+          "stakeholders": [
+            "org-credit-control"
+          ],
+          "capabilities": [
+            "cap-credit-assessment",
+            "cap-credit-limit-approval"
+          ],
+          "concern": {
+            "level": "high",
+            "note": "Waits for a sign-off nobody owns"
+          },
+          "status": "stated",
+          "discussions": [
+            "d-1796119200000"
+          ],
+          "firstSeen": 1796119320000,
+          "lastSeen": 1796119500000
+        },
+        {
+          "id": "stg-agree-contract",
+          "name": "Agree Contract",
+          "description": "",
+          "entrance": "Credit approved",
+          "exit": "Contract signed",
+          "valueItem": "Signed rate card",
+          "stakeholders": [
+            "org-sales",
+            "org-shippers"
+          ],
+          "capabilities": [
+            "cap-account-management",
+            "cap-lane-pricing"
+          ],
+          "concern": {
+            "level": "low",
+            "note": ""
+          },
+          "status": "stated",
+          "discussions": [
+            "d-1796119200000"
+          ],
+          "firstSeen": 1796119320000,
+          "lastSeen": 1796119500000
+        },
+        {
+          "id": "stg-set-up-account",
+          "name": "Set Up Account",
+          "description": "",
+          "entrance": "Contract signed",
+          "exit": "Profile complete",
+          "valueItem": "Verified shipper profile",
+          "stakeholders": [
+            "org-account-manager",
+            "org-finance"
+          ],
+          "capabilities": [
+            "cap-customer-onboarding"
+          ],
+          "concern": {
+            "level": "high",
+            "note": "Takes about six weeks"
+          },
+          "status": "stated",
+          "discussions": [
+            "d-1796119200000"
+          ],
+          "firstSeen": 1796119320000,
+          "lastSeen": 1796119500000
+        },
+        {
+          "id": "stg-first-booking",
+          "name": "First Booking",
+          "description": "",
+          "entrance": "Profile complete",
+          "exit": "First load collected",
+          "valueItem": "First shipment on the road",
+          "stakeholders": [
+            "org-account-manager",
+            "org-operations"
+          ],
+          "capabilities": [
+            "cap-booking",
+            "cap-customer-onboarding"
+          ],
+          "concern": {
+            "level": "none",
+            "note": ""
+          },
+          "status": "stated",
+          "discussions": [
+            "d-1796119200000"
+          ],
+          "firstSeen": 1796119320000,
+          "lastSeen": 1796119500000
+        }
+      ],
+      "discussions": [
+        "d-1796119200000"
+      ],
+      "firstSeen": 1796119320000,
+      "lastSeen": 1796119500000
+    },
+    {
+      "id": "vs-deliver-shipment",
+      "name": "Deliver Shipment",
+      "enterprise": "ent-northline",
+      "trigger": "A shipper books a load",
+      "triggerStakeholder": "org-hf-logistics",
+      "valueProposition": "Goods arrive on time and intact",
+      "status": "stated",
+      "stages": [
+        {
+          "id": "stg-book-shipment",
+          "name": "Book Shipment",
+          "description": "",
+          "entrance": "Booking request",
+          "exit": "Booking confirmed",
+          "valueItem": "Confirmed pick-up slot",
+          "stakeholders": [
+            "org-hf-logistics",
+            "org-operations"
+          ],
+          "capabilities": [
+            "cap-booking",
+            "cap-hf-freight-booking"
+          ],
+          "concern": {
+            "level": "low",
+            "note": "Re-keyed from emails"
+          },
+          "status": "stated",
+          "discussions": [
+            "d-1796392800000"
+          ],
+          "firstSeen": 1796392920000,
+          "lastSeen": 1796393100000
+        },
+        {
+          "id": "stg-plan-route",
+          "name": "Plan Route",
+          "description": "",
+          "entrance": "Booking confirmed",
+          "exit": "Load on a run sheet",
+          "valueItem": "Run sheet",
+          "stakeholders": [
+            "org-dispatch"
+          ],
+          "capabilities": [
+            "cap-route-planning",
+            "cap-load-consolidation",
+            "cap-driver-hours"
+          ],
+          "concern": {
+            "level": "medium",
+            "note": "Whiteboard planning"
+          },
+          "status": "stated",
+          "discussions": [
+            "d-1796392800000"
+          ],
+          "firstSeen": 1796392920000,
+          "lastSeen": 1796393100000
+        },
+        {
+          "id": "stg-pick-up",
+          "name": "Pick Up",
+          "description": "",
+          "entrance": "Truck at the dock",
+          "exit": "Freight loaded",
+          "valueItem": "Loaded truck",
+          "stakeholders": [
+            "org-dispatch",
+            "org-carriers"
+          ],
+          "capabilities": [
+            "cap-dispatch"
+          ],
+          "concern": {
+            "level": "none",
+            "note": ""
+          },
+          "status": "stated",
+          "discussions": [
+            "d-1796392800000"
+          ],
+          "firstSeen": 1796392920000,
+          "lastSeen": 1796393100000
+        },
+        {
+          "id": "stg-line-haul",
+          "name": "Line Haul",
+          "description": "",
+          "entrance": "Freight loaded",
+          "exit": "Truck at destination depot",
+          "valueItem": "Freight in transit",
+          "stakeholders": [
+            "org-operations",
+            "org-carriers"
+          ],
+          "capabilities": [
+            "cap-dispatch",
+            "cap-shipment-tracking",
+            "cap-maintenance"
+          ],
+          "concern": {
+            "level": "high",
+            "note": "No live tracking between depots"
+          },
+          "status": "stated",
+          "discussions": [
+            "d-1796392800000"
+          ],
+          "firstSeen": 1796392920000,
+          "lastSeen": 1796393100000
+        },
+        {
+          "id": "stg-deliver",
+          "name": "Deliver",
+          "description": "",
+          "entrance": "Truck at destination",
+          "exit": "Goods unloaded",
+          "valueItem": "Goods received",
+          "stakeholders": [
+            "org-operations",
+            "org-hf-warehouse"
+          ],
+          "capabilities": [
+            "cap-hf-receiving",
+            "cap-proof-of-delivery"
+          ],
+          "concern": {
+            "level": "medium",
+            "note": "Missed delivery slots"
+          },
+          "status": "stated",
+          "discussions": [
+            "d-1796392800000"
+          ],
+          "firstSeen": 1796392920000,
+          "lastSeen": 1796393100000
+        },
+        {
+          "id": "stg-confirm-delivery",
+          "name": "Confirm Delivery",
+          "description": "",
+          "entrance": "Goods unloaded",
+          "exit": "POD sent",
+          "valueItem": "Proof of delivery",
+          "stakeholders": [
+            "org-operations",
+            "org-hf-logistics"
+          ],
+          "capabilities": [
+            "cap-proof-of-delivery"
+          ],
+          "concern": {
+            "level": "medium",
+            "note": "Dockets scanned days later"
+          },
+          "status": "stated",
+          "discussions": [
+            "d-1796392800000"
+          ],
+          "firstSeen": 1796392920000,
+          "lastSeen": 1796393100000
+        }
+      ],
+      "discussions": [
+        "d-1796392800000"
+      ],
+      "firstSeen": 1796392920000,
+      "lastSeen": 1796393100000
+    },
+    {
+      "id": "vs-resolve-claim",
+      "name": "Resolve Damage Claim",
+      "enterprise": "ent-northline",
+      "trigger": "A shipper reports damaged goods",
+      "triggerStakeholder": "org-shippers",
+      "valueProposition": "The shipper is compensated quickly",
+      "status": "stated",
+      "stages": [
+        {
+          "id": "stg-report-damage",
+          "name": "Report Damage",
+          "description": "",
+          "entrance": "Damage noticed",
+          "exit": "Claim logged",
+          "valueItem": "Logged claim",
+          "stakeholders": [
+            "org-shippers",
+            "org-claims-desk"
+          ],
+          "capabilities": [
+            "cap-damage-investigation"
+          ],
+          "concern": {
+            "level": "none",
+            "note": ""
+          },
+          "status": "stated",
+          "discussions": [
+            "d-1796652300000"
+          ],
+          "firstSeen": 1796652420000,
+          "lastSeen": 1796652600000
+        },
+        {
+          "id": "stg-investigate",
+          "name": "Investigate",
+          "description": "",
+          "entrance": "Claim logged",
+          "exit": "Cause found",
+          "valueItem": "Investigation report",
+          "stakeholders": [
+            "org-claims-desk",
+            "org-operations"
+          ],
+          "capabilities": [
+            "cap-damage-investigation",
+            "cap-proof-of-delivery"
+          ],
+          "concern": {
+            "level": "medium",
+            "note": "Photos often missing"
+          },
+          "status": "stated",
+          "discussions": [
+            "d-1796652300000"
+          ],
+          "firstSeen": 1796652420000,
+          "lastSeen": 1796652600000
+        },
+        {
+          "id": "stg-settle-claim",
+          "name": "Settle Claim",
+          "description": "",
+          "entrance": "Cause found",
+          "exit": "Shipper paid",
+          "valueItem": "Settlement",
+          "stakeholders": [
+            "org-claims-desk",
+            "org-insurer",
+            "org-finance"
+          ],
+          "capabilities": [
+            "cap-claim-settlement",
+            "cap-invoicing"
+          ],
+          "concern": {
+            "level": "high",
+            "note": "About three months"
+          },
+          "status": "stated",
+          "discussions": [
+            "d-1796652300000"
+          ],
+          "firstSeen": 1796652420000,
+          "lastSeen": 1796652600000
+        },
+        {
+          "id": "stg-learn-prevent",
+          "name": "Learn & Prevent",
+          "description": "",
+          "entrance": "Shipper paid",
+          "exit": "",
+          "valueItem": "Fewer repeat claims",
+          "stakeholders": [
+            "org-claims-desk"
+          ],
+          "capabilities": [
+            "cap-damage-investigation"
+          ],
+          "concern": {
+            "level": "none",
+            "note": ""
+          },
+          "status": "inferred",
+          "discussions": [
+            "d-1796652300000"
+          ],
+          "firstSeen": 1796652420000,
+          "lastSeen": 1796652600000
+        }
+      ],
+      "discussions": [
+        "d-1796652300000"
+      ],
+      "firstSeen": 1796652420000,
+      "lastSeen": 1796652600000
+    }
+  ],
+  "discussions": [
+    {
+      "id": "d-1796119200000",
+      "title": "Call · 1 Dec 2026, 10:00",
+      "host": "meet.google.com",
+      "startedAt": 1796119200000,
+      "endedAt": 1796121720000,
+      "updatedAt": 1796121660000,
+      "updates": 14,
+      "lines": 318,
+      "boundary": {
+        "scope": "Onboarding new shippers at Northline, from a signed contract to the first booking, including credit checks.",
+        "enterprises": [
+          "ent-northline"
+        ],
+        "inside": [
+          "vs-onboard-shipper",
+          "cap-customer-onboarding",
+          "cap-credit-assessment",
+          "cap-credit-limit-approval",
+          "cap-account-management",
+          "org-sales",
+          "org-account-manager",
+          "org-credit-control",
+          "org-shippers",
+          "rel-org-sales--serves--org-shippers",
+          "rel-org-credit-control--collaborates-with--org-sales"
+        ],
+        "outside": [
+          {
+            "id": "cap-lane-pricing",
+            "name": "Lane Pricing",
+            "reason": "Parked for next week"
+          },
+          {
+            "id": "",
+            "name": "CRM replacement",
+            "reason": "Mentioned in passing; a separate project"
+          }
+        ],
+        "depth": "level_3",
+        "horizon": "current"
+      },
+      "questions": [
+        "Who approves credit limits above the standard amount?",
+        "What happens in the six weeks between contract and first booking?",
+        "Do account managers own onboarding or does Operations?"
+      ]
+    },
+    {
+      "id": "d-1796392800000",
+      "title": "Call · 4 Dec 2026, 14:00",
+      "host": "CABLE Output",
+      "startedAt": 1796392800000,
+      "endedAt": 1796396100000,
+      "updatedAt": 1796396040000,
+      "updates": 19,
+      "lines": 402,
+      "boundary": {
+        "scope": "How Northline moves Harvest Foods freight, from booking to proof of delivery, today and after live tracking.",
+        "enterprises": [
+          "ent-northline",
+          "ent-harvest"
+        ],
+        "inside": [
+          "vs-deliver-shipment",
+          "cap-booking",
+          "cap-route-planning",
+          "cap-load-consolidation",
+          "cap-dispatch",
+          "cap-shipment-tracking",
+          "cap-proof-of-delivery",
+          "cap-hf-receiving",
+          "cap-hf-freight-booking",
+          "org-operations",
+          "org-dispatch",
+          "org-carriers",
+          "org-hf-logistics",
+          "org-hf-warehouse",
+          "org-regulator",
+          "rel-org-operations--serves--org-hf-logistics",
+          "rel-org-dispatch--hands-off-to--org-carriers",
+          "rel-org-carriers--supplies--org-operations",
+          "rel-org-hf-logistics--hands-off-to--org-hf-warehouse",
+          "rel-org-regulator--regulates--org-operations"
+        ],
+        "outside": [
+          {
+            "id": "cap-maintenance",
+            "name": "Vehicle Maintenance",
+            "reason": "Named as a cause of delays, not discussed"
+          },
+          {
+            "id": "org-growers",
+            "name": "Growers",
+            "reason": "Harvest’s own suppliers; not part of this contract"
+          }
+        ],
+        "depth": "level_3",
+        "horizon": "both"
+      },
+      "questions": [
+        "How often are delivery slots at the distribution centre missed?",
+        "Which carriers would need to share tracking data?"
+      ]
+    },
+    {
+      "id": "d-1796652300000",
+      "title": "Call · 7 Dec 2026, 14:05",
+      "host": "meet.google.com",
+      "startedAt": 1796652300000,
+      "endedAt": 0,
+      "updatedAt": 1796652840000,
+      "updates": 5,
+      "lines": 96,
+      "boundary": {
+        "scope": "Damage claims and invoicing at Northline: how a claim is settled and how it affects the invoice.",
+        "enterprises": [
+          "ent-northline"
+        ],
+        "inside": [
+          "vs-resolve-claim",
+          "cap-damage-investigation",
+          "cap-claim-settlement",
+          "cap-invoicing",
+          "cap-collections",
+          "org-claims-desk",
+          "org-finance",
+          "org-insurer",
+          "rel-org-insurer--partners-with--org-claims-desk",
+          "rel-org-claims-desk--reports-to--org-finance"
+        ],
+        "outside": [
+          {
+            "id": "",
+            "name": "Customs paperwork",
+            "reason": "Domestic freight only"
+          }
+        ],
+        "depth": "level_2",
+        "horizon": "target"
+      },
+      "questions": [
+        "Who decides whether the insurer or Northline pays?",
+        "Could the claim be settled before the next invoice run?",
+        "Is there a target for settlement time?"
+      ]
+    }
+  ]
+}

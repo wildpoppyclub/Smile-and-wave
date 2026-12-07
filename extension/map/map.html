@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Enterprise map · Smile &amp; Wave</title>
+    <link rel="stylesheet" href="../ui/base.css" />
+    <link rel="stylesheet" href="map.css" />
+    <script type="module" src="map.js"></script>
+  </head>
+  <body>
+    <header class="head">
+      <div class="titlebar">
+        <svg class="mark" viewBox="10 12 108 108" aria-hidden="true"><defs><clipPath id="saw-mark-m"><path d="M14 120 V119 C14 98 36 87 64 87 C92 87 114 98 114 119 V120 Z"/></clipPath></defs><path d="M14 120 V119 C14 98 36 87 64 87 C92 87 114 98 114 119 V120 Z" fill="#8e929b"/><g clip-path="url(#saw-mark-m)"><path d="M50.5 87 L64 115 L77.5 87 Z" fill="#f4f4f6"/><path d="M60.2 88 H67.8 L69.4 106 L64 112 L58.6 106 Z" fill="#3ddc97"/></g><circle cx="64" cy="48" r="31" fill="#ffd23f"/><ellipse cx="53" cy="41" rx="4.6" ry="7.4" fill="#18181b"/><ellipse cx="75" cy="41" rx="4.6" ry="7.4" fill="#18181b"/><path d="M44 54 Q64 79 84 54" fill="none" stroke="#18181b" stroke-width="6.4" stroke-linecap="round"/></svg>
+        <h1>Enterprise map</h1>
+        <span id="live" class="live-badge" role="status" aria-live="polite"><span class="dot"></span><span id="liveText">Not listening</span></span>
+        <span class="spacer"></span>
+        <span id="stats" class="stats"></span>
+      </div>
+      <div class="toolbar">
+        <label class="picker">
+          <span class="visually-hidden">Discussion</span>
+          <select id="discussion" aria-label="Discussion"></select>
+        </label>
+        <div class="segmented" role="radiogroup" aria-label="What to show" id="scope">
+          <button type="button" role="radio" aria-checked="true" data-scope="inside">Inside the boundary</button>
+          <button type="button" role="radio" aria-checked="false" data-scope="whole">Whole map</button>
+        </div>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-secondary btn-small" id="exportMd" title="Save the map as Markdown">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M5 21h14"/></svg>Markdown
+        </button>
+        <button type="button" class="btn btn-secondary btn-small" id="exportJson" title="Save the whole map as JSON">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M5 21h14"/></svg>JSON
+        </button>
+      </div>
+      <div class="tabs" role="tablist" aria-label="Views" id="tabs">
+        <button type="button" role="tab" id="tab-streams" aria-controls="view" aria-selected="true" data-tab="streams">Value streams</button>
+        <button type="button" role="tab" id="tab-capabilities" aria-controls="view" aria-selected="false" tabindex="-1" data-tab="capabilities">Capabilities</button>
+        <button type="button" role="tab" id="tab-organization" aria-controls="view" aria-selected="false" tabindex="-1" data-tab="organization">Organization</button>
+        <button type="button" role="tab" id="tab-crossmaps" aria-controls="view" aria-selected="false" tabindex="-1" data-tab="crossmaps">Cross-maps</button>
+        <button type="button" role="tab" id="tab-boundary" aria-controls="view" aria-selected="false" tabindex="-1" data-tab="boundary">Boundary</button>
+      </div>
+    </header>
+
+    <div class="body">
+      <main id="view" class="view" role="tabpanel" aria-labelledby="tab-streams" tabindex="-1" data-scroll-key="view"></main>
+      <aside id="side" class="side" aria-label="Boundary and details" data-scroll-key="side"></aside>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  </body>
+</html>

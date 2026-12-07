@@ -44,11 +44,11 @@ prompts or docs.
 
 ```json
 {
-  "discussionId": "d-1765115100000",
+  "discussionId": "d-1796652300000",
   "state": "listening",
   "message": "",
-  "at": 1765115160000,
-  "lastChanges": { "added": ["cap-credit-assessment"], "touched": ["vs-onboard-shipper"], "removed": [], "at": 1765115160000 }
+  "at": 1796652360000,
+  "lastChanges": { "added": ["cap-credit-assessment"], "touched": ["vs-onboard-shipper"], "removed": [], "at": 1796652360000 }
 }
 ```
 
@@ -61,15 +61,15 @@ is working), `updated`, `error` (see `message`), `ended`. Pages re-render on
 ```json
 {
   "version": 1,
-  "createdAt": 1765115100000,
-  "updatedAt": 1765115160000,
+  "createdAt": 1796652300000,
+  "updatedAt": 1796652360000,
   "enterprises": [
     { "id": "ent-acme", "name": "Acme Logistics", "description": "Freight forwarder; the speakers' company",
-      "discussions": ["d-1765115100000"], "firstSeen": 1765115100000, "lastSeen": 1765115160000 }
+      "discussions": ["d-1796652300000"], "firstSeen": 1796652300000, "lastSeen": 1796652360000 }
   ],
   "orgUnits": [
     { "id": "org-sales", "name": "Sales", "enterprise": "ent-acme", "kind": "business_unit", "parent": "",
-      "description": "", "status": "stated", "discussions": ["d-1765115100000"], "firstSeen": 0, "lastSeen": 0 },
+      "description": "", "status": "stated", "discussions": ["d-1796652300000"], "firstSeen": 0, "lastSeen": 0 },
     { "id": "org-shippers", "name": "Shippers", "enterprise": "ent-acme", "kind": "customer", "parent": "",
       "description": "Companies that book freight", "status": "stated", "discussions": [], "firstSeen": 0, "lastSeen": 0 }
   ],
@@ -99,8 +99,8 @@ is working), `updated`, `error` (see `message`), `ended`. Pages re-render on
       ] }
   ],
   "discussions": [
-    { "id": "d-1765115100000", "title": "Call · 7 Dec 2026, 14:05", "host": "CABLE Output",
-      "startedAt": 1765115100000, "endedAt": 0, "updatedAt": 1765115160000, "updates": 3, "lines": 42,
+    { "id": "d-1796652300000", "title": "Call · 7 Dec 2026, 14:05", "host": "CABLE Output",
+      "startedAt": 1796652300000, "endedAt": 0, "updatedAt": 1796652360000, "updates": 3, "lines": 42,
       "boundary": {
         "scope": "Onboarding new shippers at Acme, from signed contract to first booking.",
         "enterprises": ["ent-acme"],

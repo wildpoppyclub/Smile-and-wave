@@ -162,9 +162,17 @@ export function shareRows(shares) {
   return rows.sort((a, b) => Number(b.owner) - Number(a.owner) || a.who.localeCompare(b.who));
 }
 
-/** The note Google sends with the invitation; `follow` when the call can be followed live. */
-export function shareMessage(name, { follow = true } = {}) {
+/**
+ * The note Google sends with the invitation; `follow` when the call can be
+ * followed live, `join` its "Join in the browser" link (see ../lib/join-link.js).
+ * Well under Drive's limit for the note (gdocs.js cuts it at 1,000 characters).
+ */
+export function shareMessage(name, { follow = true, join = '' } = {}) {
   const who = clean(name, 60) || 'Someone';
+  const link = /^https:\/\/\S+$/.test(String(join || '')) && String(join).length <= 400 ? String(join) : '';
+  if (follow && link) {
+    return `${who} shared the live notes for this call with you. Join in the browser to follow it live, on a phone too, with nothing to install: ${link}\n\nOr in Smile & Wave, choose "Follow a shared call" and paste this doc's link.`;
+  }
   return follow
     ? `${who} shared the live notes for this call with you. To follow it live in Smile & Wave, open the workspace, choose "Follow a shared call" and paste this doc's link.`
     : `${who} shared the live notes for this call with you (Smile & Wave).`;

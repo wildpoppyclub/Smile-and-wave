@@ -13,7 +13,7 @@ There are two ways to run it, with the same engine and the same settings:
 - **[Chrome extension](#install-the-chrome-extension)** for calls in the browser: Google Meet, or Zoom, Teams and Webex on the web.
 - **[Desktop app](#desktop-app-zoom-teams-and-any-other-call-app)** for Windows (a one-click installer that keeps itself up to date), macOS and Linux: any call app on your computer, including the Zoom and Teams apps.
 
-**Contents:** [What it does](#what-it-does) · [How it works](#how-it-works) · [Install the Chrome extension](#install-the-chrome-extension) · [Set up your keys](#set-up-your-keys) · [Use it on a call](#use-it-on-a-call-chrome) · [Desktop app](#desktop-app-zoom-teams-and-any-other-call-app) · [Live notes](#live-notes-a-google-doc-written-as-you-talk) · [Enterprise map](#enterprise-map-value-streams-capabilities-and-the-organization-sketched-live) · [Workspace](#the-workspace-the-whole-call-in-one-window-shared-like-a-google-doc) · [Settings](#settings-worth-knowing) · [Privacy](#privacy-and-consent) · [Costs](#costs) · [Limitations](#limitations) · [Troubleshooting](#troubleshooting) · [Development](#development) · [License](#license)
+**Contents:** [What it does](#what-it-does) · [How it works](#how-it-works) · [Install the Chrome extension](#install-the-chrome-extension) · [Set up your keys](#set-up-your-keys) · [Use it on a call](#use-it-on-a-call-chrome) · [Desktop app](#desktop-app-zoom-teams-and-any-other-call-app) · [Live notes](#live-notes-a-google-doc-written-as-you-talk) · [Enterprise map](#enterprise-map-value-streams-capabilities-and-the-organization-sketched-live) · [Workspace](#the-workspace-the-whole-call-in-one-window-shared-like-a-google-doc) · [Join from a browser](#join-from-a-browser-guests-phones) · [Settings](#settings-worth-knowing) · [Privacy](#privacy-and-consent) · [Costs](#costs) · [Limitations](#limitations) · [Troubleshooting](#troubleshooting) · [Development](#development) · [License](#license)
 
 ## What it does
 
@@ -112,7 +112,7 @@ The Chrome extension can only hear calls inside Chrome. The desktop app hears an
 
 ### Install it
 
-**Windows:** download `Smile-and-Wave-Setup-1.6.4.exe` from the [latest release](https://github.com/wildpoppyclub/Smile-and-wave/releases/latest) and run it. (GitHub also builds the installer on every push: the repository's **Actions** tab ▸ the latest **Desktop builds** run ▸ **Artifacts** ▸ **Smile-and-Wave-Setup**, a zip with the .exe inside. While the repository is private, you need to be signed in to GitHub with access to it for either.) It installs in a few seconds for your Windows account, with no administrator prompt, adds Smile & Wave to the Start menu and the desktop, and opens it. Everything the app needs is inside the installer (the engine, its fonts and icons, the Chrome extension and the VB-CABLE virtual audio cable), so there is nothing else to download: no Node.js, no browser, no driver. From 1.4.0 on it [updates itself](#updates), and your keys and settings stay where they are, so there is nothing to enter again. (From 1.3.0 or earlier, run the new installer over it once; your keys stay then too.) The installer isn't signed with a paid code-signing certificate, so Windows SmartScreen may say *Windows protected your PC*: click **More info** ▸ **Run anyway**. Uninstall it from Settings ▸ Apps like any other app; your keys and settings are kept in `%APPDATA%\Smile & Wave` in case you reinstall.
+**Windows:** download `Smile-and-Wave-Setup-1.6.6.exe` from the [latest release](https://github.com/wildpoppyclub/Smile-and-wave/releases/latest) and run it. (GitHub also builds the installer on every push: the repository's **Actions** tab ▸ the latest **Desktop builds** run ▸ **Artifacts** ▸ **Smile-and-Wave-Setup**, a zip with the .exe inside. While the repository is private, you need to be signed in to GitHub with access to it for either.) It installs in a few seconds for your Windows account, with no administrator prompt, adds Smile & Wave to the Start menu and the desktop, and opens it. Everything the app needs is inside the installer (the engine, its fonts and icons, the Chrome extension and the VB-CABLE virtual audio cable), so there is nothing else to download: no Node.js, no browser, no driver. From 1.4.0 on it [updates itself](#updates), and your keys and settings stay where they are, so there is nothing to enter again. (From 1.3.0 or earlier, run the new installer over it once; your keys stay then too.) The installer isn't signed with a paid code-signing certificate, so Windows SmartScreen may say *Windows protected your PC*: click **More info** ▸ **Run anyway**. Uninstall it from Settings ▸ Apps like any other app; your keys and settings are kept in `%APPDATA%\Smile & Wave` in case you reinstall.
 
 **Build the installer yourself** on Windows, macOS or Linux, with [Node.js](https://nodejs.org/) (the LTS version):
 
@@ -120,7 +120,7 @@ The Chrome extension can only hear calls inside Chrome. The desktop app hears an
 git clone https://github.com/wildpoppyclub/Smile-and-wave.git
 cd Smile-and-wave
 npm install                  # downloads Electron (about 100 MB) the first time
-npm run app:dist -- --win    # makes dist-app/Smile-and-Wave-Setup-1.6.4.exe
+npm run app:dist -- --win    # makes dist-app/Smile-and-Wave-Setup-1.6.6.exe
 ```
 
 `npm run app:dist` on its own builds for the computer you're on: a `.dmg` on a Mac (Intel and Apple Silicon), an `.AppImage` on Linux. A Mac asks you to confirm an app from an unidentified developer once, in System Settings ▸ Privacy & Security ▸ **Open Anyway**, and to allow microphone access, because macOS counts the virtual cable as a microphone. `npm run app` runs it from source instead.
@@ -305,6 +305,24 @@ Google Docs doesn't show comments to people who can only view; their workspace s
 
 **How it works.** It all runs through Google Docs, with no Smile & Wave server in between. While a call is on, the host's Smile & Wave writes the call (the transcript lines, the AI notes and this call's part of the map) into the workspace doc at most every 6 seconds when something changed, and once a minute anyway so followers can tell it is still there. Everyone following reads it every 5 seconds, and every 30 seconds when their workspace is hidden. Each person who can edit writes a small "I'm here" note into the same doc every 30 seconds. Comments and team notes are read from the call's doc every 5 seconds. After the call, the workspace doc is read every 30 seconds and the call's doc every 10, slowing to once a minute while nothing changes; after an error each try waits longer, up to five minutes. An edit to the team notes is sent as just the stretches that changed, at most one save every 4 seconds, made against the revision it was based on, so Google merges it with what others typed meanwhile. What you typed is sent as the workspace closes too, and in Chrome the tab asks before closing while a save is still on its way. The technical details are in [docs/collaboration.md](docs/collaboration.md).
 
+## Join from a browser (guests, phones)
+
+A guest doesn't need the extension or the app to follow your call. Send them a join link, `https://wildpoppyclub.github.io/Smile-and-wave/join/#` followed by the call's Google Doc link (or just its id). It opens the workspace in their browser.
+
+- **Open the link** and press **Sign in with Google**, with the Google account you shared the call with.
+- **Follow the call** as in the workspace: the live AI notes, the transcript and the map, a few seconds behind.
+- **Comment and type team notes** if you gave them *Can edit* (comments need *Can comment*), the same as the [table above](#the-workspace-the-whole-call-in-one-window-shared-like-a-google-doc).
+
+Nothing is installed, and it works on phones and tablets too. The part after `#` never reaches a server: the page talks to Google Docs directly, as the extension does, and Google signs the guest in inside the page.
+
+**One-time setup (the owner).** Whoever runs this repository does this once (free):
+
+1. On GitHub, this repository's **Settings** ▸ **Pages** ▸ **Source**: **GitHub Actions**. The *Join page* workflow then publishes the page whenever it changes (or run it by hand: Actions ▸ *Join page* ▸ **Run workflow**).
+2. In the [Google Cloud console](https://console.cloud.google.com/apis/credentials), **APIs & Services** ▸ **Credentials** ▸ **Create credentials** ▸ **OAuth client ID** ▸ **Web application**. Under **Authorized JavaScript origins** add `https://wildpoppyclub.github.io` (no path, no trailing slash). No redirect URI is needed. Copy the **Client ID**. You can use the same project as the [desktop app's sign-in](#google-sign-in-one-time-setup).
+3. On GitHub, **Settings** ▸ **Secrets and variables** ▸ **Actions** ▸ **Variables** ▸ **New repository variable**: `SAW_WEB_CLIENT_ID` = that client ID. It is a variable, not a secret: the ID is visible in the page anyway. Run the workflow again to build it in.
+4. Check the [Google Docs API](https://console.cloud.google.com/apis/library/docs.googleapis.com) is enabled in the same project.
+5. While the app is in *Testing* (Google Auth Platform ▸ **Audience**), only the test users listed there can sign in: add each guest's Google address under **Test users** (up to 100). Or press **Publish app** to put it *In production*. The join page asks to edit Google Docs, which Google counts as a sensitive scope, so Google then verifies the app before strangers can sign in, and that can take weeks.
+
 ## Settings worth knowing
 
 - **Model.** **Claude Haiku 5.5** (the default) answers fastest and costs a fraction as much, with thinking off. Claude Sonnet 5.5 is a little slower and a little sharper. Claude Opus 5.5 is the best at reading sarcasm, subtext and messy speech, but it thinks before every line, so replies take longer. Use **Try it** to compare the delay on your own connection. (Updating from 1.2 moves Opus to Haiku once; pick Opus again in Settings ▸ Rewriting ▸ Model if you want it.)
@@ -379,6 +397,7 @@ Claude Opus 5.5 and Sonnet 5.5 requests opt in to Anthropic's server-side refusa
 | *Follow a shared call* keeps waiting for the host | The host's Smile & Wave shares the call only while it is running, with live notes on and *Let the people I share the notes with follow the call* on (Settings ▸ Live notes). Check you pasted the link to the call's notes, and that it was shared with the Google account connected in your Smile & Wave. |
 | Someone on the call isn't in the circles at the top | Only people who can edit the doc show up. People who can comment or view still follow the call. |
 | The comments say to ask for comment access | Google Docs doesn't show comments to people who can only view. The host can share it with you again as *Can comment*. |
+| A guest sees *Access blocked: … has not completed the Google verification process* on the join page | The Google app is in *Testing* and their address isn't a test user. Add it under Google Auth Platform ▸ Audience ▸ **Test users**, or publish the app (see [Join from a browser](#join-from-a-browser-guests-phones)). |
 | The enterprise map stays empty | Check Settings ▸ Enterprise map is on and you have a Claude key. Claude waits for a few lines first, and sketches only when the call is about how a business works. |
 | The popup says *Problem* next to Enterprise map | Claude couldn't update the map (the line says why, e.g. a bad key or a rate limit). It tries again with the next lines; the map so far is kept. |
 | The map has things nobody said | Those are *inferred*, drawn dashed: Claude added them so the sketch hangs together. Delete a whole discussion on the Boundary tab if it shouldn't be on the map. |

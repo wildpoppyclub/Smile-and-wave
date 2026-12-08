@@ -1,0 +1,79 @@
+# Builds the browser join page (scripts/build-web.mjs, into dist-web/) and publishes it
+# on GitHub Pages, so a guest can follow a call from any browser, phones included, at
+# https://wildpoppyclub.github.io/Smile-and-wave/join/#<Google Doc id or link>.
+#
+# Runs on pushes to the default branch that touch the page, and by hand (Actions ▸
+# Join page ▸ Run workflow). Google sign-in on the page uses the OAuth client (type "Web
+# application") in the repository VARIABLE SAW_WEB_CLIENT_ID (Settings ▸ Secrets and
+# variables ▸ Actions ▸ Variables). It is not a secret: the client ID is public in the
+# page anyway. Without it the page is still published, and says sign-in isn't set up.
+#
+# GitHub Pages must be on, with Settings ▸ Pages ▸ Source: GitHub Actions. See README ▸
+# Join from a browser.
+name: Join page
+
+on:
+  push:
+    paths:
+      - 'extension/map/**'
+      - 'extension/lib/**'
+      - 'web/**'
+      - 'scripts/build-web.mjs'
+      - '.github/workflows/web.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: pages
+  cancel-in-progress: false # let a deploy that has started finish
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the join page
+    # Pushes to other branches touch the same files; only the default branch is published.
+    if: github.event_name == 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      - name: Build dist-web
+        env:
+          SAW_WEB_CLIENT_ID: ${{ vars.SAW_WEB_CLIENT_ID }}
+        run: |
+          if [ -z "$SAW_WEB_CLIENT_ID" ]; then
+            echo "::notice::No SAW_WEB_CLIENT_ID repository variable, so the join page is published without Google sign-in. See README ▸ Join from a browser ▸ One-time setup."
+          fi
+          node scripts/build-web.mjs dist-web
+          [ -f dist-web/join/index.html ] || { echo "::error::dist-web/join/index.html is missing"; ls -R dist-web | head -50; exit 1; }
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist-web
+
+  deploy:
+    name: Publish on GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+      contents: read
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}join/
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
+      # deploy-pages fails with "Not Found" (or "Get Pages site failed") while Pages is off.
+      - name: Explain a failed deploy
+        if: failure()
+        run: |
+          echo "::error::Publishing failed. If GitHub Pages isn't on yet: Enable GitHub Pages: Settings ▸ Pages ▸ Source: GitHub Actions. Then run this workflow again (Actions ▸ Join page ▸ Run workflow)."

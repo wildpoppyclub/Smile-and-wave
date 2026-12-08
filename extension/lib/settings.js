@@ -3,6 +3,7 @@
 // (which only receives settings by message) and from Node unit tests.
 
 import { MODELS } from './constants.js';
+import { DEFAULT_JOIN_BASE_URL, normalizeJoinBase } from './join-link.js';
 
 export const SETTINGS_KEY = 'settings';
 
@@ -80,6 +81,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   anthropicBaseUrl: '',
   deepgramBaseUrl: '',
   elevenlabsBaseUrl: '',
+  joinBaseUrl: DEFAULT_JOIN_BASE_URL, // where "Join in the browser" links point (https, ends in '/')
 });
 
 const NUMBER_RANGES = {
@@ -126,6 +128,7 @@ export function normalizeSettings(stored) {
     }
   }
   for (const k of ['anthropicApiKey', 'deepgramApiKey', 'elevenlabsApiKey', 'googleClientId']) out[k] = out[k].trim();
+  out.joinBaseUrl = normalizeJoinBase(out.joinBaseUrl);
   out.myName = out.myName.replace(/[\r\n<>]/g, ' ').trim().slice(0, 40);
   if (!['mellow', 'natural', 'bright'].includes(out.voiceCharacter)) out.voiceCharacter = 'mellow';
   if (!MODELS.some((m) => m.id === out.mapModel)) out.mapModel = DEFAULT_SETTINGS.mapModel;

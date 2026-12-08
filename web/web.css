@@ -1,0 +1,23 @@
+/* The browser join page (web-shim.js): the workspace's own look (../ui/base.css,
+   ../map/map.css), less what only the extension and the desktop app can do. */
+
+/* No settings pages here: Google is signed in on this page itself. */
+html.saw-web [data-settings] { display: none !important; }
+
+/* Sign in with Google. */
+.sign-in .dialog-head { padding-top: 18px; }
+.sign-in .dialog-body { display: grid; justify-items: start; gap: 4px; }
+.sign-in #signInGo { margin-top: 4px; }
+.sign-in .dialog-status:empty { min-height: 0; margin: 0; }
+.sign-in-fine { margin-top: 8px; font-size: 12px; line-height: 1.45; color: var(--text-3); }
+
+/* Who is signed in, at the end of the title bar. */
+.web-account { display: inline-flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; color: var(--text-3); white-space: nowrap; }
+.web-account-email { overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 220px; }
+.web-account .link { font-size: 12px; color: var(--text-2); }
+@media (max-width: 600px) { .web-account-email { display: none; } }
+
+/* The site's front page (index.html): where to go from here. */
+body.landing { display: grid; place-items: center; min-height: 100vh; padding: 24px 16px; }
+body.landing main { max-width: 440px; display: grid; gap: 14px; line-height: 1.5; }
+body.landing h1 { font-size: 20px; }

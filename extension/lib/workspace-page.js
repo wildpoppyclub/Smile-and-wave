@@ -1,6 +1,7 @@
-// Google for the workspace page (the map window), in the Chrome extension and
-// in the desktop app: a Docs client that asks for short-lived access tokens,
-// and who this person is, for presence. Pages never see a refresh token.
+// Google for the workspace page (the map window), in the Chrome extension, in
+// the desktop app and on the browser join page (web/): a Docs client that asks
+// for short-lived access tokens, and who this person is, for presence. Pages
+// never see a refresh token.
 
 import { GoogleDocsClient } from './gdocs.js';
 import { loadSettings } from './settings.js';
@@ -39,12 +40,32 @@ function background(type, extra = {}) {
 
 /**
  * The person's Google access, for the workspace page.
- * @returns {Promise<{client: GoogleDocsClient, me: {id: string, name: string}, email: string, canFollow: boolean, followWhy: string, platform: 'desktop'|'extension'}>}
+ * @returns {Promise<{client: GoogleDocsClient, me: {id: string, name: string}, email: string, canFollow: boolean, followWhy: string, platform: 'desktop'|'extension'|'web'}>}
  * @throws {NotConnectedError} when no Google account is connected
  */
 export async function pageGoogle({ docsBase, driveBase } = {}) {
   const app = globalThis.sawApp;
+  const web = globalThis.sawWeb;
   const bases = { ...(docsBase ? { docsBase } : {}), ...(driveBase ? { driveBase } : {}) };
+  if (web?.google) {
+    // The join page (web/web-shim.js): Google Identity Services in this tab.
+    // status() waits until the person has signed in; it never stores a token.
+    const st = await web.google.status();
+    if (!st?.connected) throw new Error(st?.error || 'Sign in with Google to follow this call.');
+    const getToken = async ({ force = false } = {}) => {
+      const r = await web.google.token({ force });
+      if (!r?.ok) throw new Error(r?.error || 'Google sign-in needed.');
+      return r.token;
+    };
+    return {
+      client: new GoogleDocsClient({ getToken, ...(web.google.bases || {}), ...bases }),
+      me: { id: await presenceId(st.email), name: String(st.name || '').trim().slice(0, 60) || (await myName(st.email)) },
+      email: st.email || '',
+      canFollow: true,
+      followWhy: '',
+      platform: 'web',
+    };
+  }
   if (app?.google) {
     const st = await app.google.status();
     if (!st?.connected) throw new NotConnectedError(st?.configured);

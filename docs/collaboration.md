@@ -106,6 +106,15 @@ minutes). A follower whose snapshot hasn't changed for 150 seconds during a
 live or paused call is told the host's Smile & Wave has gone quiet (`hostQuiet`
 in `collab-view.js`); the heartbeat above makes that mean something.
 
+**Following from a browser.** A follower can also use the web build of the
+page (`dist-web/join/`, built by `scripts/build-web.mjs` and published on
+GitHub Pages), opened with the doc's id or link after `#`. It runs the same
+`WorkspaceLink`, but `pageGoogle()` gets its access tokens from Google Identity
+Services in the browser (`window.sawWeb.google`, `web/web-shim.js`) instead of
+from an extension or app. Those tokens are short-lived and there is no refresh
+token: when one runs out, the page asks Google for another, and shows its
+sign-in dialog again if the browser blocks that.
+
 **Lost access.** When a doc that was readable answers 403 or 404 (the host
 stopped sharing, or deleted it), the link says so once, clears what it showed of
 the call, and stops reading (`lose`). The host keeps the notes doc when only the
@@ -180,6 +189,16 @@ Share dialog (`workspaceShares`). Link sharing and domain sharing are mirrored
 like people. A call without a workspace doc is shared as its notes doc only, and
 the dialog and the invitation say it can't be followed.
 
+A call with a workspace doc also gets a **Join in the browser** link
+(`joinLink` in `extension/lib/join-link.js`): the join page's address, `#`, and
+the call notes doc's id, e.g.
+`https://wildpoppyclub.github.io/Smile-and-wave/join/#<docId>`. Anyone it is
+shared with can follow the call there in any browser, on a phone too, with
+nothing installed. The Share dialog shows it with a Copy button, and the
+invitation email Drive sends carries it (the note stays well under the 1,000
+characters `share()` sends). The page's address is the `joinBaseUrl` setting
+(https only, ending in `/`; anything else falls back to the default).
+
 ## Limits
 
 - Google allows 60 write requests a minute per person, across all their docs.
@@ -203,6 +222,7 @@ the dialog and the invitation say it can't be followed.
 | `extension/lib/workspace-share.js` | the two docs, snapshots, `WorkspacePublisher`, `WorkspaceLink`, comments, sharing |
 | `extension/lib/team-notes.js` | finding *Your notes*, the stretches that changed, rebasing local typing |
 | `extension/lib/workspace-page.js` | Google for the workspace page in both apps, and who this person is |
+| `extension/lib/join-link.js` | the "Join in the browser" link and its base URL |
 | `extension/map/collab.js`, `collab-view.js` | the workspace's presence, Share, comments, team notes and Follow |
 | `extension/map/workspace-source.js` | where the page's call comes from: this computer, or a followed snapshot |
 

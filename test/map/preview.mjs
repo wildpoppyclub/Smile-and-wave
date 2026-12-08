@@ -11,7 +11,8 @@
 // transcript's place and organization map positions hold. Section 6 works
 // together through a stand-in for Google (test/map/fake-collab.mjs): who is
 // here, comments, team notes, Share, and following someone else's call built
-// with the real buildSnapshot. Fails on any console error. Screenshots go to
+// with the real buildSnapshot; 6g is the same at phone width (390 and 360),
+// one pane at a time (PHONE_OUT=dir puts its screenshots there). Fails on any console error. Screenshots go to
 // screenshots-tmp/map/ (ignored by git) unless outDir is given.
 
 import http from 'node:http';
@@ -23,6 +24,7 @@ import { sameWords } from '../../extension/map/call-panel.js';
 import { shareMessage } from '../../extension/map/collab-view.js';
 import { buildSnapshot } from '../../extension/lib/workspace-share.js';
 import { docUrl } from '../../extension/lib/gdocs.js';
+import { joinLink } from '../../extension/lib/join-link.js';
 import { installFakeCollab } from './fake-collab.mjs';
 
 const require = createRequire(import.meta.url);
@@ -248,7 +250,7 @@ async function main() {
     const headings = await page.$$eval('#callNotes .notes-sec h3', (els) => els.map((e) => e.textContent));
     check(headings.join('|') === 'Summary|Decisions|Action items|Open questions|Mood', `notes headings render (${headings.join(', ')})`);
     check((await text('#callNotes .notes-action-items li strong')) === 'Claims desk', 'action items lead with who');
-    check(/^Live · since \d\d:\d\d · meet\.google\.com$/.test(await text('#callMetaText')), `the call shows as live (${await text('#callMetaText')})`);
+    check(/^Live · since (?:[^·]+, )?\d\d:\d\d · meet\.google\.com$/.test(await text('#callMetaText')), `the call shows as live (${await text('#callMetaText')})`);
     check((await text('#liveText')).startsWith('Updated'), 'the live pill still follows the map');
 
     // Transcript: the last line is in view, and the column follows new lines.
@@ -384,7 +386,7 @@ async function main() {
       });
     }, { LIVE_ID, cv: calls.callView });
     await page.waitForFunction(() => document.getElementById('callMetaText').textContent.startsWith('Ended'));
-    check(/^Ended · \d\d:\d\d–\d\d:\d\d · meet\.google\.com$/.test(await text('#callMetaText')), `an ended call shows its times (${await text('#callMetaText')})`);
+    check(/^Ended · (?:[^·]+, )?\d\d:\d\d–\d\d:\d\d · meet\.google\.com$/.test(await text('#callMetaText')), `an ended call shows its times (${await text('#callMetaText')})`);
     check((await text('#liveText')) === 'Call ended', 'the live pill says the call ended');
     check(!(await page.$eval('#openDoc', (b) => b.hidden)), 'the Google Doc stays one click away after the call');
     await context.close();
@@ -600,7 +602,8 @@ async function main() {
       page.on('console', (m) => { if (m.type() === 'error') errors.push(`${tag} ${m.text()}`); });
       page.on('pageerror', (e) => errors.push(`${tag} ${e.message}`));
       await page.goto(base);
-      await page.waitForSelector('#view > *');
+      // At phone width the map waits behind its pane, drawn but not showing.
+      await page.waitForSelector('#view > *', { state: width <= 640 ? 'attached' : 'visible' });
       await page.evaluate(() => document.fonts.ready);
       return { context, page };
     }
@@ -834,6 +837,8 @@ async function main() {
       check(await page.$eval('#shareNotify', (c) => c.checked), 'emailing a note is on by default');
       check((await page.$$eval('#shareRole option', (o) => o.map((x) => x.value))).join() === 'writer,commenter,reader', 'three kinds of access');
       check(await page.evaluate(() => document.activeElement?.id === 'shareEmail'), 'the email box has the focus');
+      check(!(await hidden(page, '#shareJoin')) && (await text(page, '#shareJoinUrl')) === joinLink(NOTES_ID), `Share shows the Join in the browser link (${await text(page, '#shareJoinUrl')})`);
+      check(/any browser, on a phone too: no install/.test(await text(page, '#shareJoin')), 'and says who can use it');
       await page.fill('#shareEmail', 'jordan');
       await page.click('#shareSend');
       check((await text(page, '#shareStatus')) === 'Enter an email address.' && (await page.$eval('#shareStatus', (e) => e.classList.contains('is-error'))), 'a bad address is caught before Google');
@@ -842,7 +847,7 @@ async function main() {
       await page.click('#shareSend');
       await page.waitForFunction(() => document.querySelectorAll('#shareList .share-row').length === 4);
       const shared = (await collabCalls(page)).find((c) => c[0] === 'share');
-      check(shared?.[1] === NOTES_ID && shared?.[2]?.email === 'jordan.wu@example.com' && shared?.[2]?.role === 'commenter' && shared?.[2]?.notify === true && shared?.[2]?.message === shareMessage('Sam Lee'), `sharing shares the call notes doc, with the note (${JSON.stringify(shared?.[2])})`);
+      check(shared?.[1] === NOTES_ID && shared?.[2]?.email === 'jordan.wu@example.com' && shared?.[2]?.role === 'commenter' && shared?.[2]?.notify === true && shared?.[2]?.message === shareMessage('Sam Lee', { join: joinLink(NOTES_ID) }) && shared[2].message.includes(joinLink(NOTES_ID)), `sharing shares the call notes doc, with the note (${JSON.stringify(shared?.[2])})`);
       check((await collabCalls(page)).some((c) => c[0] === 'addPermission' && c[1] === WS_ID && c[2] === 'jordan.wu@example.com'), 'and the workspace doc alike');
       check((await text(page, '#shareStatus')) === 'Shared with jordan.wu@example.com (can comment).', 'and says so');
       await page.screenshot({ path: path.join(OUT, 'together-share-added-light-1280.png') });
@@ -852,6 +857,9 @@ async function main() {
       await page.click('#copyLink');
       await waitText(page, '#shareStatus', 'Link copied. Send it to the people you shared the call with.');
       check((await page.evaluate(() => navigator.clipboard.readText())) === docUrl(NOTES_ID), 'Copy link copies the call notes doc’s link');
+      await page.click('#copyJoin');
+      await waitText(page, '#shareStatus', 'Join link copied. Anyone you shared the call with can open it in a browser.');
+      check((await page.evaluate(() => navigator.clipboard.readText())) === joinLink(NOTES_ID), 'Copy copies the join link');
       await page.click('#shareDialog .dialog-foot [data-close]');
       check(!(await page.$eval('#shareDialog', (d) => d.open)), 'Done closes Share');
       await page.keyboard.press('Escape');
@@ -876,7 +884,7 @@ async function main() {
       const made = (await collabCalls(page)).find((c) => c[0] === 'createLink')?.[1];
       check(made?.notesId === FOLLOW_ID && made?.role === 'guest' && !made?.workspaceId, 'following: the link reads the shared doc, as a guest');
       check((await texts(page, '#callNotes .notes-sec h3')).join('|') === 'Summary|Decisions|Action items|Open questions|Mood', 'following: the host’s AI notes show');
-      check(/^Live · since \d\d:\d\d · meet\.google\.com$/.test(await text(page, '#callMetaText')), 'following: the host’s call shows as live');
+      check(/^Live · since (?:[^·]+, )?\d\d:\d\d · meet\.google\.com$/.test(await text(page, '#callMetaText')), 'following: the host’s call shows as live');
       const opts = await page.$$eval('#discussion option', (o) => o.map((x) => x.value));
       check(opts.length === 1 && opts[0] === LIVE_ID, `following: the map is the followed call’s part only (${opts.length} discussion)`);
       check((await page.$$eval('#presence .face', (els) => els.length)) === 3 && (await page.$eval('#presence .face.is-host', (e) => e.dataset.person)) === 'here-priya', 'following: who is here, the host marked');
@@ -1000,6 +1008,7 @@ async function main() {
       await page.waitForFunction(() => document.querySelectorAll('#shareList .share-row').length === 3);
       const lede = await text(page, '#shareLede');
       check(/can’t be followed live/.test(lede) && !/can follow/.test(lede) && !/Follow a shared call/.test(await text(page, '#shareHint')), `no workspace: Share promises no following (${lede})`);
+      check(await hidden(page, '#shareJoin'), 'no workspace: no Join in the browser link');
       await page.fill('#shareEmail', 'jordan.wu@example.com');
       await page.click('#shareSend');
       await page.waitForFunction(() => document.querySelectorAll('#shareList .share-row').length === 4);
@@ -1109,6 +1118,95 @@ async function main() {
       check((await hidden(page, '#share')) && !(await collabCalls(page)).some((c) => c[0] === 'pageGoogle'), 'no doc: no Share, and Google isn’t asked');
       await page.screenshot({ path: path.join(OUT, 'together-no-doc-light-1280.png') });
       await context.close();
+    }
+
+    // 6g. A phone (guests open the link there): one pane at a time, picked in
+    // the bar at the bottom; nothing scrolls the page sideways.
+    {
+      const PHONE = process.env.PHONE_OUT ? path.resolve(process.env.PHONE_OUT) : OUT;
+      await mkdir(PHONE, { recursive: true });
+      const noSideways = (page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.body.scrollWidth <= innerWidth);
+      const showing = (page, sel) => page.$eval(sel, (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.left >= 0 && r.right <= innerWidth + 0.5; });
+      // Visible controls smaller than 40px either way.
+      const small = (page, sel) => page.$$eval(sel, (els) => els.filter((e) => {
+        const r = e.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden' && (r.height < 40 || r.width < 40);
+      }).map((e) => `${e.id || e.dataset.pane || e.dataset.tab || e.className || e.tagName}:${Math.round(e.getBoundingClientRect().width)}x${Math.round(e.getBoundingClientRect().height)}`));
+      const pane = async (page, name) => { await page.click(`#panes [data-pane="${name}"]`); await page.waitForTimeout(100); };
+      for (const [width, height] of [[390, 844], [360, 740]]) {
+        const tag = `phone ${width}x${height}`;
+        const shot = (name) => path.join(PHONE, `phone-${name}-${width}.png`);
+        const { context, page } = await openCollab({ width, height, session: ownSession(), seed: { states: { [NOTES_ID]: ownState(Date.now()) }, shares: SHARES } });
+        await commentsReady(page, 3);
+        await page.waitForSelector('#callNotes .notes-sec h3');
+        await page.waitForTimeout(80);
+        check(await showing(page, '#panes') && await showing(page, '#callNotes') && !(await showing(page, '#view').catch(() => false)), `${tag}: the bar at the bottom, and the notes alone`);
+        check(await noSideways(page), `${tag}: no sideways scroll (notes)`);
+        check((await small(page, '#panes button, .head .btn, .head select, .head .segmented button')).length === 0, `${tag}: header and bar controls are at least 40px (${await small(page, '#panes button, .head .btn, .head select, .head .segmented button')})`);
+        check((await text(page, '#panes [data-pane="comments"] .pane-count')) === '3', `${tag}: the bar counts open comments`);
+        await page.screenshot({ path: shot('notes') });
+        await page.$eval('#teamNotesSec', (e) => e.scrollIntoView({ block: 'center' }));
+        await page.waitForTimeout(60);
+        await page.screenshot({ path: shot('team-notes') });
+
+        await pane(page, 'transcript');
+        await page.waitForSelector('#callTranscript .tl-row');
+        check(await showing(page, '#callTranscript') && await noSideways(page), `${tag}: Transcript shows, no sideways scroll`);
+        check((await page.getAttribute('#panes [data-pane="transcript"]', 'aria-pressed')) === 'true', `${tag}: the bar marks Transcript`);
+        await page.screenshot({ path: shot('transcript') });
+
+        await pane(page, 'comments');
+        check(await showing(page, '#callComments') && await noSideways(page), `${tag}: Comments shows, no sideways scroll`);
+        check((await small(page, '#callComments .c-target, #callComments .c-actions .link')).length === 0, `${tag}: comment controls are at least 40px (${await small(page, '#callComments .c-target, #callComments .c-actions .link')})`);
+        await page.screenshot({ path: shot('comments') });
+        // A comment's element opens the map with it selected.
+        await page.click(`${T('c1')} .c-target`);
+        await page.waitForTimeout(150);
+        check((await page.evaluate(() => document.body.dataset.pane)) === 'map' && await showing(page, '#view'), `${tag}: a comment’s element opens the map`);
+
+        for (const name of TABS) {
+          if (!(await page.evaluate(() => document.body.dataset.pane === 'map'))) await pane(page, 'map');
+          await page.click(`[role="tab"][data-tab="${name}"]`);
+          await page.waitForSelector(`#view.view-${name}`);
+          await page.waitForTimeout(150);
+          check(await showing(page, '#view') && await noSideways(page), `${tag}: ${name} shows, no sideways scroll`);
+          check((await small(page, '#tabs [role="tab"]')).length === 0, `${tag}: map tabs are at least 40px tall`);
+          await page.screenshot({ path: shot(`map-${name}`) });
+        }
+        // The cross-maps scroll inside their own box (the whole map's are wide).
+        await page.click('[data-scope="whole"]');
+        await page.click('[role="tab"][data-tab="crossmaps"]');
+        await page.waitForSelector('#view.view-crossmaps .matrix-wrap');
+        const wrap = await page.$eval('.matrix-wrap', (w) => ({ fits: w.getBoundingClientRect().right <= innerWidth, scrolls: w.scrollWidth > w.clientWidth }));
+        check(wrap.fits && wrap.scrolls && await noSideways(page), `${tag}: a cross-map scrolls inside its own box, not the page (${JSON.stringify(wrap)})`);
+        await page.screenshot({ path: shot('map-crossmaps-whole') });
+        await page.click('[data-scope="inside"]');
+        await page.click('[role="tab"][data-tab="streams"]');
+        await page.waitForSelector('#view.view-streams');
+
+        await pane(page, 'side');
+        check(await showing(page, '#side') && await noSideways(page), `${tag}: Details shows, no sideways scroll`);
+        await page.screenshot({ path: shot('details') });
+
+        await pane(page, 'notes');
+        check(await showing(page, '#callNotes'), `${tag}: back to Notes`);
+        await page.click('#share');
+        await page.waitForFunction(() => document.querySelectorAll('#shareList .share-row').length === 3);
+        const dlg = await page.$eval('#shareDialog', (d) => { const r = d.getBoundingClientRect(); return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; });
+        check(dlg && await noSideways(page), `${tag}: Share fits the screen`);
+        check((await small(page, '#shareDialog .btn, #shareDialog .icon-btn, #shareDialog input[type="email"], #shareDialog select')).length === 0, `${tag}: Share’s controls are at least 40px (${await small(page, '#shareDialog .btn, #shareDialog .icon-btn, #shareDialog input[type="email"], #shareDialog select')})`);
+        await page.screenshot({ path: shot('share') });
+        await page.click('#shareDialog .dialog-head [data-close]');
+        await context.close();
+      }
+      {
+        const { context, page } = await openCollab({ width: 390, height: 844, local: followLocal(), seed: { states: { [FOLLOW_ID]: followState(Date.now()) } } });
+        await followReady(page);
+        await page.waitForTimeout(80);
+        check(await noSideways(page) && await showing(page, '#followBanner'), 'phone 390: following a call, the banner fits');
+        await page.screenshot({ path: path.join(PHONE, 'phone-following-390.png') });
+        await context.close();
+      }
     }
   }
 

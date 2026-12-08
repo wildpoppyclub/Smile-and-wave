@@ -848,6 +848,7 @@ function scheduleRender() {
 function select(id) {
   state.selected = id;
   render();
+  panes.selected(id);
 }
 
 function pickDiscussion(id) {
@@ -988,11 +989,82 @@ function installEvents() {
   installOrgPointer($('view'));
   call.install();
   collab.install();
+  panes.install();
   window.addEventListener('resize', () => {
     if (state.tab === 'organization' && state.view) applyView(document.querySelector('.org-svg') || document.createElementNS(SVG_NS, 'svg'));
   });
   setInterval(renderLive, 5000);
 }
+
+// ---------- phone width: one pane at a time ----------
+// Below PHONE_MAX (map.css draws the same line) the call, the map and the
+// details take turns, picked in the bar at the bottom (#panes). The call's
+// own tabs pick Notes, Transcript or Comments; the bar mirrors their counts
+// and dots. body[data-pane] says which pane shows: call, map or side.
+
+const PHONE_MAX = 640;
+const panes = (() => {
+  const CALL = ['notes', 'transcript', 'comments'];
+  const phone = () => window.matchMedia(`(max-width: ${PHONE_MAX}px)`).matches;
+  const bar = () => $('panes');
+  let pane = 'call';
+
+  function sync() {
+    const callTab = $('callTabs').querySelector('[aria-selected="true"]')?.dataset.calltab;
+    for (const b of bar().querySelectorAll('[data-pane]')) {
+      const id = b.dataset.pane;
+      const on = CALL.includes(id) ? pane === 'call' && callTab === id : pane === id;
+      b.setAttribute('aria-pressed', String(on));
+      const tab = $(`calltab-${id}`);
+      const count = b.querySelector('.pane-count');
+      if (count) count.textContent = tab?.querySelector('.tab-count')?.textContent || '';
+      const dot = b.querySelector('.pane-dot');
+      if (dot && tab) dot.hidden = on || !!tab.querySelector('.tab-dot')?.hidden;
+      else if (dot && on) dot.hidden = true;
+    }
+  }
+
+  function show(next) {
+    const was = pane;
+    pane = next;
+    document.body.dataset.pane = next;
+    sync();
+    // The organization map measures its box: let it fit the pane it now has.
+    if (next === 'map' && was !== 'map') window.dispatchEvent(new Event('resize'));
+  }
+
+  function go(id) {
+    if (CALL.includes(id)) {
+      if ($('call').hidden) $('toggleCall').click();
+      $(`calltab-${id}`)?.click();
+      show('call');
+    } else {
+      show(id);
+    }
+  }
+
+  function install() {
+    bar().addEventListener('click', (e) => {
+      const b = e.target.closest('[data-pane]');
+      if (b) go(b.dataset.pane);
+    });
+    new MutationObserver(sync).observe($('callTabs'), { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-selected', 'hidden'] });
+    // From the call (a comment's element, “Show its map”) to the map.
+    document.addEventListener('click', (e) => {
+      if (!phone() || !(e.target instanceof Element)) return;
+      if (e.target.closest('#call [data-pick], #call .c-target[data-select]')) show('map');
+    });
+    show($('call').hidden ? 'map' : 'call');
+  }
+
+  /** An element was picked on the map: the Details button says there is something to see. */
+  function selected(id) {
+    const dot = bar()?.querySelector('[data-pane="side"] .pane-dot');
+    if (dot) dot.hidden = !id || pane === 'side';
+  }
+
+  return { install, selected, show };
+})();
 
 function setTab(tab) {
   if (!VIEWS[tab] || tab === state.tab) return;

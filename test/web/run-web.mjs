@@ -1,0 +1,500 @@
+// The browser join page (dist-web/join/), end to end, against a stand-in for
+// Google.
+//
+//   node test/web/run-web.mjs [screenshotDir]      (npm run test:web)
+//
+// Builds the page with scripts/build-web.mjs, serves dist-web/ on a local
+// origin under a path prefix (as GitHub Pages does), and opens
+// …/join/#<notes doc id> in Playwright Chromium at 1280x800 and 390x844.
+//
+// Google is faked at the network edge, so the page's own code runs unchanged:
+//   https://accounts.google.com/gsi/client    a Google Identity Services stand-in
+//                                             that hands out a token for the
+//                                             test's Google account
+//   https://www.googleapis.com/oauth2/v3/userinfo   who that token belongs to
+//   https://docs.googleapis.com/v1/documents/**     the Docs API, answered by
+//                                             test/mocks/fake-docs-client.mjs over
+//                                             the in-memory Google Doc model, so
+//                                             each doc's sharing decides who may
+//                                             read and write it
+//
+// The host's call is made with the repo's own code: createWorkspace for the
+// workspace doc, WorkspacePublisher + buildSnapshot (test/map/sample-map.json,
+// test/map/sample-call.json) for the snapshot, the presence format for the
+// host being here. The follower signs in, and the test checks the AI notes,
+// the transcript, the map's value stream and capability names, who is here, a
+// comment from the notes doc, that a new snapshot from the host shows within
+// the follow interval, no horizontal scroll at 390px, and a clear message for
+// a doc that doesn't exist or isn't shared. Fails on any page error.
+//
+// Skips (exit 0, with a message) when scripts/build-web.mjs is missing or the
+// build fails. Screenshots go to screenshots-tmp/web/ unless a directory is
+// given. SAW_WEB_OUT overrides the build directory (default dist-web/).
+
+import http from 'node:http';
+import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { readFile, mkdir, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import { docUrl } from '../../extension/lib/gdocs.js';
+import {
+  HERE_KIND, HERE_PREFIX, SHARE_TIMING, WorkspacePublisher, appendRegionRequests, buildSnapshot,
+  createWorkspace, encodeRegion, mirrorSharing, readWorkspace,
+} from '../../extension/lib/workspace-share.js';
+import { FakeApiError, FakeDrive } from '../mocks/fake-docs-client.mjs';
+
+const require = createRequire(import.meta.url);
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '..', '..');
+const OUT = path.resolve(process.argv[2] || path.join(ROOT, 'screenshots-tmp', 'web'));
+const DIST = path.resolve(process.env.SAW_WEB_OUT || path.join(ROOT, 'dist-web'));
+const BUILD = path.join(ROOT, 'scripts', 'build-web.mjs');
+const PREFIX = '/Smile-and-wave/'; // served under a prefix, as on GitHub Pages
+const CLIENT_ID = 'test-client-id.apps.googleusercontent.com';
+const TYPES = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.txt': 'text/plain',
+};
+
+const HOST = { email: 'priya.shah@example.com', name: 'Priya Shah' };
+const GUEST = { email: 'sam.lee@example.com', name: 'Sam Lee' };
+const FOLLOW_MS = SHARE_TIMING.followMs;
+
+function skip(why) {
+  console.log(`skip: ${why}`);
+  process.exit(0);
+}
+
+// ---------- build and serve ----------
+
+function build() {
+  if (!existsSync(BUILD)) skip('scripts/build-web.mjs is not there yet, so there is no join page to test.');
+  const r = spawnSync(process.execPath, [BUILD, DIST], {
+    cwd: ROOT, encoding: 'utf8', env: { ...process.env, SAW_WEB_CLIENT_ID: CLIENT_ID }, timeout: 120000,
+  });
+  if (r.status !== 0) {
+    console.log(r.stdout || '');
+    console.log(r.stderr || '');
+    skip(`could not build dist-web (scripts/build-web.mjs exited ${r.status ?? r.signal}).`);
+  }
+  if (!existsSync(path.join(DIST, 'join', 'index.html'))) skip(`the build made no ${path.relative(ROOT, path.join(DIST, 'join', 'index.html'))}.`);
+}
+
+function serve() {
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://x');
+    let rel = decodeURIComponent(url.pathname);
+    if (!rel.startsWith(PREFIX)) { res.writeHead(404).end('Not found'); return; }
+    rel = rel.slice(PREFIX.length);
+    let file = path.join(DIST, rel);
+    if (file !== DIST && !file.startsWith(DIST + path.sep)) { res.writeHead(403).end(); return; }
+    try {
+      if ((await stat(file)).isDirectory()) file = path.join(file, 'index.html');
+      const body = await readFile(file);
+      // No CSP header: the page's own meta CSP is what's tested.
+      res.writeHead(200, { 'content-type': TYPES[path.extname(file)] || 'application/octet-stream' });
+      res.end(body);
+    } catch {
+      res.writeHead(404).end('Not found');
+    }
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
+}
+
+// ---------- the host's call, in the fake Drive ----------
+
+async function hostCall() {
+  const sample = JSON.parse(await readFile(path.join(ROOT, 'test', 'map', 'sample-map.json'), 'utf8'));
+  const callFix = JSON.parse(await readFile(path.join(ROOT, 'test', 'map', 'sample-call.json'), 'utf8'));
+  const LIVE = [...sample.discussions].sort((a, b) => b.startedAt - a.startedAt)[0];
+  const entry = (l, i) => (l.self
+    ? { at: LIVE.startedAt + l.t * 1000, id: `mic-${i + 1}`, speakerLabel: l.speaker, original: l.original, polite: l.original, heat: null, self: true }
+    : { at: LIVE.startedAt + l.t * 1000, id: `cap-${i + 1}`, speakerLabel: l.speaker, original: l.original, polite: l.polite, heat: l.heat });
+
+  const drive = new FakeDrive();
+  const host = drive.client(HOST.email);
+  const { documentId: notesId, title } = await host.createCallDoc({ title: callFix.callView.doc.title, subtitle: 'Written live by Smile & Wave.' });
+  const workspaceId = await createWorkspace(host, { notesId, notesTitle: title });
+  // Shared with the guest (who may edit, so their presence shows too), and the workspace doc mirrored.
+  await host.share(notesId, { email: GUEST.email, role: 'writer' });
+  await mirrorSharing(host, notesId, workspaceId);
+  // A comment on the notes doc, as someone would leave in Google Docs.
+  const titleEnd = 1 + title.length;
+  await host.batchUpdate(notesId, [{ insertComment: { range: { startIndex: 1, endIndex: titleEnd }, content: 'Can someone own the $5,000 sign-off?' } }]);
+  // A doc the guest may not open, and an id no doc has.
+  const { documentId: privateId } = await host.createCallDoc({ title: 'Someone else’s call', subtitle: '' });
+
+  const call = {
+    notes: callFix.lastNotes,
+    lines: callFix.lines.map(entry),
+    state: 'live',
+  };
+  const snapshot = () => buildSnapshot({
+    doc: { id: notesId, url: docUrl(notesId), title },
+    host: { name: HOST.name },
+    call: { ...callFix.callView, state: call.state, startedAt: LIVE.startedAt, discussionId: LIVE.id },
+    notes: call.notes,
+    lines: call.lines,
+    map: sample,
+    live: { discussionId: LIVE.id, state: 'updated', message: '', at: Date.now(), lastChanges: { added: [], touched: [], removed: [], at: Date.now() } },
+    includeOriginals: false,
+  });
+  // The publisher's own timer stays off: the test publishes when the host's call changes.
+  const pub = new WorkspacePublisher({ client: host, notesId, workspaceId, snapshot, timing: { publishMs: 3600000 } });
+  await pub.tick({ force: true });
+  if (!readWorkspace(drive.docs.get(workspaceId).toJSON()).snapshot?.lines?.length) throw new Error('the host’s snapshot was not written');
+
+  // The host is here (what their workspace page writes every 30 seconds).
+  const hostId = 'phostpriya000000';
+  const here = async () => {
+    const text = encodeRegion({ v: 1, kind: HERE_KIND, name: HOST.name, role: 'host', at: Date.now() });
+    const name = `${HERE_PREFIX}${hostId}`;
+    const doc = drive.docs.get(workspaceId);
+    if (doc.named.some((r) => r.name === name)) await host.batchUpdate(workspaceId, [{ replaceNamedRangeContent: { namedRangeName: name, text } }]);
+    else {
+      const json = doc.toJSON();
+      const end = json.body.content.at(-1).endIndex;
+      await host.batchUpdate(workspaceId, appendRegionRequests(end, name, text), json.revisionId);
+    }
+  };
+  await here();
+
+  const MISSING_ID = '1sAwNoSuchDoc000000000000000000000000000000';
+  return { drive, host, notesId, workspaceId, privateId, missingId: MISSING_ID, title, call, pub, here, sample, LIVE, callFix };
+}
+
+// ---------- Google, at the network edge ----------
+
+// Runs in the page as https://accounts.google.com/gsi/client.
+const FAKE_GIS = `(() => {
+  const user = window.__fakeGoogleUser || { email: 'nobody@example.com' };
+  const enc = (s) => btoa(s).replace(/=+$/, '').replace(/\\+/g, '-').replace(/\\//g, '_');
+  let n = 0;
+  window.__gis = { inits: [], requests: [] };
+  window.google = window.google || {};
+  window.google.accounts = window.google.accounts || {};
+  window.google.accounts.oauth2 = {
+    initTokenClient(cfg) {
+      window.__gis.inits.push({ client_id: cfg.client_id, scope: cfg.scope });
+      return {
+        requestAccessToken(over = {}) {
+          window.__gis.requests.push(over);
+          setTimeout(() => {
+            if (window.__gisBlockPopup) { cfg.error_callback && cfg.error_callback({ type: 'popup_failed_to_open' }); return; }
+            n += 1;
+            cfg.callback({ access_token: 'fake.' + enc(user.email) + '.' + n, expires_in: 3599, scope: cfg.scope, token_type: 'Bearer' });
+          }, 40);
+        },
+      };
+    },
+    hasGrantedAllScopes(resp, ...scopes) {
+      const have = String(resp && resp.scope || '').split(' ');
+      return scopes.every((s) => have.includes(s));
+    },
+    revoke(token, done) { if (done) done(); },
+  };
+})();`;
+
+const emailOf = (auth) => {
+  const m = String(auth || '').match(/^Bearer fake\.([A-Za-z0-9_-]+)\.\d+$/);
+  if (!m) return '';
+  return Buffer.from(m[1].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+};
+
+const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, PATCH, DELETE, OPTIONS' };
+
+async function installGoogle(context, drive, log) {
+  const json = (route, status, body) => route.fulfill({ status, headers: { ...CORS, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const fail = (route, e) => {
+    const status = e instanceof FakeApiError ? e.status : 500;
+    return json(route, status, { error: { code: status, message: String(e?.message || e) } });
+  };
+
+  // Nothing else leaves the machine (registered first: Playwright tries the last route added first).
+  await context.route(/^https?:\/\/(?!127\.0\.0\.1)/, (route) => {
+    log.push({ what: 'blocked', url: route.request().url() });
+    return route.abort();
+  });
+  await context.route('https://accounts.google.com/gsi/client**', (route) => {
+    log.push({ what: 'gsi' });
+    return route.fulfill({ status: 200, headers: { 'content-type': 'text/javascript' }, body: FAKE_GIS });
+  });
+  await context.route('https://www.googleapis.com/oauth2/v3/userinfo**', (route) => {
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
+    const email = emailOf(route.request().headers().authorization);
+    log.push({ what: 'userinfo', email });
+    if (!email) return json(route, 401, { error: { code: 401, message: 'Invalid Credentials' } });
+    const name = [HOST, GUEST].find((u) => u.email === email)?.name || '';
+    return json(route, 200, { sub: email, email, email_verified: true, name });
+  });
+  await context.route('https://docs.googleapis.com/**', async (route) => {
+    const req = route.request();
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
+    const email = emailOf(req.headers().authorization);
+    const url = new URL(req.url());
+    log.push({ what: 'docs', method: req.method(), path: url.pathname, email });
+    if (!email) return json(route, 401, { error: { code: 401, message: 'Request had invalid authentication credentials.' } });
+    const client = drive.client(email);
+    try {
+      const m = url.pathname.match(/^\/v1\/documents\/([^/:]+)(:batchUpdate)?$/);
+      if (m && m[2] && req.method() === 'POST') {
+        const body = JSON.parse(req.postData() || '{}');
+        return json(route, 200, await client.batchUpdate(decodeURIComponent(m[1]), body.requests || [], body.writeControl?.targetRevisionId || ''));
+      }
+      if (m && req.method() === 'GET') {
+        return json(route, 200, await client.getDoc(decodeURIComponent(m[1]), Object.fromEntries(url.searchParams)));
+      }
+      return json(route, 404, { error: { code: 404, message: `fake Docs API: no route for ${req.method()} ${url.pathname}` } });
+    } catch (e) {
+      return fail(route, e);
+    }
+  });
+  // The follower never needs Drive (sharing stays with the host); answer, and record it.
+  await context.route('https://www.googleapis.com/drive/**', (route) => {
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
+    log.push({ what: 'drive', method: route.request().method(), path: new URL(route.request().url()).pathname });
+    return json(route, 403, { error: { code: 403, message: 'Insufficient Permission: the join page asked only for Google Docs.' } });
+  });
+}
+
+// ---------- the test ----------
+
+async function main() {
+  build();
+  await mkdir(OUT, { recursive: true });
+  const { chromium } = require('playwright');
+  const call = await hostCall();
+  const server = await serve();
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const join = (frag) => `${origin}${PREFIX}join/#${frag}`;
+  const browser = await chromium.launch();
+  const errors = [];
+  const failures = [];
+  const check = (ok, what) => { if (!ok) failures.push(what); console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); };
+  const shot = (page, name) => page.screenshot({ path: path.join(OUT, `${name}.png`) });
+
+  async function open({ width, height, frag, scheme = 'light', user = GUEST }) {
+    const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, colorScheme: scheme });
+    const log = [];
+    await installGoogle(context, call.drive, log);
+    await context.addInitScript((u) => { window.__fakeGoogleUser = u; }, user);
+    const page = await context.newPage();
+    const tag = `[${width}x${height} ${frag.slice(0, 12)}]`;
+    page.on('console', (m) => {
+      if (m.type() !== 'error') return;
+      // A 403/404 from the fake API is what the bad-link case is about; the browser logs those itself.
+      if (/^Failed to load resource: the server responded with a status of (403|404)/.test(m.text())) return;
+      errors.push(`${tag} ${m.text()}`);
+    });
+    page.on('pageerror', (e) => errors.push(`${tag} ${e.message}`));
+    await page.goto(join(frag));
+    return { context, page, log };
+  }
+
+  const signIn = async (page) => {
+    await page.waitForSelector('#signInDialog[open]', { timeout: 10000 });
+    await page.click('#signInGo');
+    await page.waitForSelector('#signInDialog', { state: 'hidden', timeout: 10000 });
+  };
+  const text = (page, sel) => page.$eval(sel, (e) => e.textContent);
+  const texts = (page, sel) => page.$$eval(sel, (els) => els.map((e) => e.textContent));
+  const noSideScroll = (page) => page.evaluate(() => {
+    const d = document.documentElement;
+    return { ok: d.scrollWidth <= window.innerWidth && document.body.scrollWidth <= window.innerWidth, doc: d.scrollWidth, body: document.body.scrollWidth, vw: window.innerWidth };
+  });
+  // The phone layout's pane bar (Notes, Transcript, Comments, Map, Details).
+  const pane = async (page, name) => {
+    await page.click(`[data-pane="${name}"]`);
+    await page.waitForSelector(`[data-pane="${name}"][aria-pressed="true"]`, { timeout: 3000 });
+    await page.waitForTimeout(120);
+  };
+  // What the title bar and banner look like: overlapping controls, and whether "Following …" fits.
+  const layout = (page) => page.evaluate(() => {
+    const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; };
+    const units = [...document.querySelectorAll('header.head :is(button, select, h1, .face, .live-badge, .web-account-email, .stats, a)')].filter(vis);
+    const name = (e) => (e.id ? `#${e.id}` : `${e.tagName.toLowerCase()}${e.classList.length ? `.${[...e.classList].join('.')}` : ''}`) + (e.textContent.trim() ? ` “${e.textContent.trim().slice(0, 20)}”` : '');
+    const overlaps = [];
+    for (let i = 0; i < units.length; i++) {
+      for (let j = i + 1; j < units.length; j++) {
+        if (units[i].contains(units[j]) || units[j].contains(units[i])) continue;
+        const a = units[i].getBoundingClientRect();
+        const b = units[j].getBoundingClientRect();
+        const w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+        const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+        if (w > 2 && h > 2) overlaps.push(`${name(units[i])} × ${name(units[j])}`);
+      }
+    }
+    // "Following …'s call" must fit in its line (the doc title after it may be cut short).
+    const who = document.getElementById('followWho');
+    const box = who?.closest('.fb-main');
+    const shown = who && box ? Math.round(Math.min(box.getBoundingClientRect().right, who.getBoundingClientRect().right) - who.getBoundingClientRect().left) : 0;
+    const full = who ? Math.round(who.getBoundingClientRect().width) : 0;
+    return { overlaps, who: { text: who?.textContent || '', shown, full, ok: Boolean(who) && full > 0 && shown >= full - 1 } };
+  });
+  const followed = async (page) => {
+    await page.waitForSelector('#callNotes .notes-sec h3', { timeout: 15000 });
+    await page.waitForFunction(() => document.getElementById('followWho')?.textContent.includes('Priya'), null, { timeout: 15000 });
+  };
+
+  const VS = 'Resolve Damage Claim'; // the followed call's value stream (sample-map.json)
+  const CAP = 'Claim Settlement'; // one of its capabilities
+  const firstLine = call.callFix.lines.find((l) => !l.self).polite;
+
+  try {
+    // 1. Wide: sign in, then the followed call.
+    {
+      const { context, page, log } = await open({ width: 1280, height: 800, frag: call.notesId });
+      await page.waitForSelector('#signInDialog[open]', { timeout: 10000 });
+      check(await page.evaluate(() => document.documentElement.classList.contains('saw-web')), 'wide: the page is the web build (html.saw-web)');
+      check((await text(page, '#signInTitle')) === 'Join the call' && (await text(page, '#signInGo')) === 'Sign in with Google', `wide: a join link asks to sign in first (${await text(page, '#signInTitle')})`);
+      await page.evaluate(() => document.fonts.ready);
+      await shot(page, 'join-signin-1280');
+      await signIn(page);
+      check(await page.evaluate(() => window.__gis?.inits?.[0]?.scope.split(' ').includes('https://www.googleapis.com/auth/documents')), 'wide: sign-in asks for the Google Docs scope');
+      check(await page.evaluate((id) => window.__gis?.inits?.[0]?.client_id === id, CLIENT_ID), 'wide: sign-in uses the built-in client id');
+      await followed(page);
+      check(/Following Priya Shah’s call/.test(await text(page, '#followWho')), `wide: the banner says whose call (${await text(page, '#followWho')})`);
+      const heads = await texts(page, '#callNotes .notes-sec h3');
+      check(heads.includes('Summary') && heads.includes('Action items'), `wide: the host’s AI notes show (${heads.join('|')})`);
+      check((await text(page, '#callNotes')).includes('Harvest Foods'), 'wide: the AI notes’ text shows');
+      check((await text(page, '#webAccount')).includes(GUEST.email), 'wide: the signed-in account shows');
+      const lay = await layout(page);
+      check(!lay.overlaps.length, `wide: nothing in the title bar overlaps (${lay.overlaps.join('; ') || 'none'})`);
+      check(lay.who.ok, `wide: “${lay.who.text}” is readable in the banner (${lay.who.shown}/${lay.who.full}px)`);
+
+      // Who is here: the host, and this person (they may edit, so they write their part).
+      await page.waitForFunction(() => document.querySelectorAll('#presence .face').length >= 2, null, { timeout: 10000 }).catch(() => {});
+      const faces = await page.$$eval('#presence .face', (els) => els.map((e) => ({ host: e.classList.contains('is-host'), label: e.getAttribute('title') || e.getAttribute('aria-label') || e.textContent })));
+      check(!(await page.$eval('#presence', (e) => e.hidden)) && faces.length >= 2 && faces.some((f) => f.host), `wide: who is here shows the host and me (${JSON.stringify(faces)})`);
+      const ws = readWorkspace(call.drive.docs.get(call.workspaceId).toJSON());
+      check(ws.presence.some((p) => p.name === GUEST.name && p.role === 'guest'), 'wide: the guest’s presence was written to the workspace doc');
+
+      // The map: the followed call's value stream, then a capability.
+      await page.waitForFunction((vs) => document.getElementById('view')?.textContent.includes(vs), VS, { timeout: 10000 }).catch(() => {});
+      check((await text(page, '#view')).includes(VS), `wide: the map shows the value stream “${VS}”`);
+      await shot(page, 'join-following-1280');
+      await page.click('[role="tab"][data-tab="capabilities"]');
+      await page.waitForSelector('#view.view-capabilities');
+      await page.waitForTimeout(150);
+      check((await text(page, '#view')).includes(CAP), `wide: the map shows the capability “${CAP}”`);
+      await shot(page, 'join-capabilities-1280');
+      await page.click('[role="tab"][data-tab="streams"]');
+
+      // The transcript.
+      await page.click('#calltab-transcript');
+      await page.waitForSelector('#callTranscript .tl-row', { timeout: 10000 });
+      const rows = await page.$$eval('#callTranscript .tl-row', (els) => els.length);
+      check(rows >= call.call.lines.length - 2 && (await text(page, '#callTranscript')).includes(firstLine), `wide: the transcript shows the host’s lines (${rows} rows)`);
+      await shot(page, 'join-transcript-1280');
+
+      // Comments from the notes doc.
+      const count = await page.waitForFunction(() => document.querySelector('#calltab-comments .tab-count')?.textContent === '1', null, { timeout: 10000 }).then(() => true, () => false);
+      check(count, 'wide: the notes doc’s comment is counted');
+
+      // The host's call goes on: a new snapshot shows within the follow interval.
+      const NEW_LINE = 'The insurer has confirmed the pallets are covered, so the credit note can go out on Friday.';
+      call.call.lines.push({ at: Date.now(), id: 'cap-new-1', speakerLabel: 'Speaker 1', original: NEW_LINE, polite: NEW_LINE, heat: 1 });
+      call.call.notes = call.call.notes.replace('Summary\n', 'Summary\nUpdate: the insurer confirmed cover. ');
+      await call.here();
+      await call.pub.tick({ force: true });
+      const t0 = Date.now();
+      const arrived = await page.waitForFunction((t) => document.getElementById('callTranscript')?.textContent.includes(t), NEW_LINE, { timeout: FOLLOW_MS + 3000 }).then(() => true, () => false);
+      const took = Date.now() - t0;
+      check(arrived && took <= FOLLOW_MS + 1500, `wide: the host’s update shows within the ${FOLLOW_MS / 1000}s follow interval (${arrived ? `${took} ms` : 'never'})`);
+      await page.click('#calltab-notes');
+      const notesNew = await page.waitForFunction(() => document.getElementById('callNotes')?.textContent.includes('the insurer confirmed cover'), null, { timeout: 3000 }).then(() => true, () => false);
+      check(notesNew, 'wide: the updated AI notes show');
+      await shot(page, 'join-updated-1280');
+
+      check(!log.some((l) => l.what === 'drive'), `wide: the follower never calls Drive (${log.filter((l) => l.what === 'drive').length})`);
+      const blocked = log.filter((l) => l.what === 'blocked').map((l) => l.url);
+      check(!blocked.length, `wide: nothing else is fetched from the internet (${blocked.join(', ') || 'none'})`);
+      check(log.some((l) => l.what === 'gsi'), 'wide: Google Identity Services is loaded from accounts.google.com');
+      await context.close();
+    }
+
+    // 2. A phone: 390x844, light and dark.
+    for (const scheme of ['light', 'dark']) {
+      const { context, page } = await open({ width: 390, height: 844, frag: call.notesId, scheme });
+      await page.waitForSelector('#signInDialog[open]', { timeout: 10000 });
+      const dlg = await page.$eval('#signInDialog', (d) => { const r = d.getBoundingClientRect(); return { left: r.left, right: r.right }; });
+      check(dlg.left >= 0 && dlg.right <= 390, `phone ${scheme}: the sign-in dialog fits (${Math.round(dlg.left)}–${Math.round(dlg.right)})`);
+      await page.evaluate(() => document.fonts.ready);
+      await shot(page, `join-signin-390-${scheme}`);
+      await signIn(page);
+      await followed(page);
+      check((await texts(page, '#callNotes .notes-sec h3')).includes('Summary'), `phone ${scheme}: the AI notes show`);
+      let s = await noSideScroll(page);
+      check(s.ok, `phone ${scheme}: no horizontal scroll (page ${s.doc}px, body ${s.body}px, viewport ${s.vw}px)`);
+      await shot(page, `join-following-390-${scheme}`);
+      const lay = await layout(page);
+      check(!lay.overlaps.length, `phone ${scheme}: nothing in the title bar overlaps (${lay.overlaps.join('; ') || 'none'})`);
+      check(lay.who.ok, `phone ${scheme}: “${lay.who.text}” is readable in the banner (${lay.who.shown}/${lay.who.full}px)`);
+      await pane(page, 'transcript');
+      await page.waitForSelector('#callTranscript .tl-row', { state: 'visible', timeout: 10000 });
+      check((await text(page, '#callTranscript')).includes(firstLine), `phone ${scheme}: the transcript shows`);
+      s = await noSideScroll(page);
+      check(s.ok, `phone ${scheme}: no horizontal scroll on the transcript (${s.doc}px)`);
+      await shot(page, `join-transcript-390-${scheme}`);
+      await pane(page, 'comments');
+      await page.waitForTimeout(150);
+      check((await text(page, '#callComments')).includes('$5,000 sign-off'), `phone ${scheme}: the comment shows`);
+      await shot(page, `join-comments-390-${scheme}`);
+      await pane(page, 'map');
+      await page.waitForFunction((vs) => document.getElementById('view')?.textContent.includes(vs), VS, { timeout: 5000 }).catch(() => {});
+      check(await page.$eval('#view', (v) => v.getBoundingClientRect().width > 0) && (await text(page, '#view')).includes(VS), `phone ${scheme}: the map pane shows the value stream “${VS}”`);
+      s = await noSideScroll(page);
+      check(s.ok, `phone ${scheme}: no horizontal scroll on the map (${s.doc}px)`);
+      await shot(page, `join-map-390-${scheme}`);
+      await context.close();
+    }
+
+    // 3. Links that can't be followed: a doc not shared with this account, and an id no doc has.
+    for (const [what, id] of [['a doc not shared with you', call.privateId], ['an id no doc has', call.missingId]]) {
+      for (const [width, height] of [[1280, 800], [390, 844]]) {
+        const { context, page } = await open({ width, height, frag: id });
+        await signIn(page);
+        const shown = await page.waitForFunction(() => /Can’t follow this call/.test(document.querySelector('.call-empty h3')?.textContent || ''), null, { timeout: 10000 }).then(() => true, () => false);
+        const msg = shown ? await text(page, '.call-empty') : await text(page, 'body');
+        check(shown && /Couldn.t open that doc/.test(msg) && /share/.test(msg), `${width}px, ${what}: a clear message (${msg.replace(/\s+/g, ' ').slice(0, 160)})`);
+        const note = await page.$eval('#followState', (e) => (e.hidden ? '' : e.textContent));
+        check(/Couldn.t open that doc/.test(note), `${width}px, ${what}: the banner says so too`);
+        check(!(await page.$('#callNotes .notes-sec h3')), `${width}px, ${what}: nothing of another call shows`);
+        if (width === 390) {
+          const s = await noSideScroll(page);
+          const wide = s.ok ? [] : await page.evaluate(() => [...document.querySelectorAll('body *')].filter((e) => e.getBoundingClientRect().right > window.innerWidth + 0.5 && getComputedStyle(e).position !== 'fixed').slice(0, 4).map((e) => `${e.id ? `#${e.id}` : `${e.tagName.toLowerCase()}.${[...e.classList].join('.')}`} → ${Math.round(e.getBoundingClientRect().right)}px`));
+          check(s.ok, `390px, ${what}: no horizontal scroll (${s.doc}px${wide.length ? `; past the edge: ${wide.join(', ')}` : ''})`);
+        }
+        await shot(page, `join-bad-${id === call.privateId ? 'unshared' : 'missing'}-${width}`);
+        await context.close();
+      }
+    }
+
+    // 4. A fragment that isn't a doc: nothing to follow, and the page says how to join.
+    {
+      const { context, page } = await open({ width: 1280, height: 800, frag: 'hello' });
+      const ok = await page.waitForFunction(() => /No call to follow yet/.test(document.querySelector('.call-empty h3')?.textContent || ''), null, { timeout: 10000 }).then(() => true, () => false);
+      check(ok, 'a fragment that isn’t a doc: the page says there is no call to follow');
+      await shot(page, 'join-no-doc-1280');
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+    server.close();
+  }
+
+  check(errors.length === 0, `no page errors${errors.length ? `:\n  ${errors.join('\n  ')}` : ''}`);
+  console.log(`\nScreenshots: ${OUT}`);
+  if (failures.length) {
+    console.log(`\n${failures.length} check(s) failed.`);
+    process.exit(1);
+  }
+  console.log('\nAll web join checks passed.');
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

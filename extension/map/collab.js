@@ -24,6 +24,8 @@ import {
 import { WorkspaceLink, commentsAbout, shareWorkspace, workspaceShares, unshareWorkspace, NO_COMMENTING } from '../lib/workspace-share.js';
 import { pageGoogle } from '../lib/workspace-page.js';
 import { ROLES, docUrl } from '../lib/gdocs.js';
+import { loadSettings } from '../lib/settings.js';
+import { joinLink, DEFAULT_JOIN_BASE_URL } from '../lib/join-link.js';
 
 const $ = (id) => document.getElementById(id);
 const SEEN_PREFIX = 'sawCommentsSeen:';
@@ -627,6 +629,13 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
         h('h3', {}, waiting ? b.note : 'Connecting to the shared call…'),
         h('p', {}, waiting ? 'Its AI notes, transcript and map appear here as soon as the host’s Smile & Wave shares them.' : 'Its AI notes, transcript and map appear here in a moment.'));
     }
+    if (globalThis.sawWeb) {
+      // The browser join page only follows other people's calls.
+      return h('div', { class: 'call-empty' },
+        h('h3', {}, 'No call to follow yet'),
+        h('p', {}, 'Open the join link the host sent you, or paste the link to the call’s Google Doc.'),
+        h('button', { type: 'button', class: 'btn btn-secondary btn-small', 'data-follow': '' }, 'Follow a shared call'));
+    }
     return h('div', { class: 'call-empty' },
       h('h3', {}, 'No call yet'),
       h('p', {}, 'Start Smile & Wave on a call. Its AI notes and transcript appear here, next to the map, as people talk.'),
@@ -761,7 +770,7 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
 
   // ---------- Share ----------
 
-  const share = { rows: [], busy: false };
+  const share = { rows: [], busy: false, joinBase: DEFAULT_JOIN_BASE_URL };
 
   function shareIds() {
     return { notesId: st.plan?.notesId || '', workspaceId: st.ls?.workspace?.id || st.plan?.workspaceId || '' };
@@ -769,6 +778,17 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
 
   // Can the people this call is shared with follow it live (does it have a workspace doc)?
   const followable = () => Boolean(shareIds().workspaceId);
+
+  // "Join in the browser": only for a call people can follow (it has a workspace doc).
+  const joinUrl = () => (followable() ? joinLink(shareIds().notesId, share.joinBase) : '');
+
+  async function loadJoinBase() {
+    try {
+      share.joinBase = (await loadSettings()).joinBaseUrl || DEFAULT_JOIN_BASE_URL;
+    } catch {
+      share.joinBase = DEFAULT_JOIN_BASE_URL; // no settings here (the browser join page)
+    }
+  }
 
   function shareStatus(text, error = false) {
     const el = $('shareStatus');
@@ -822,6 +842,12 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
     }
     $('copyLink').disabled = !notesUrl();
     $('shareSend').disabled = share.busy;
+    const join = joinUrl();
+    const joinRow = $('shareJoin');
+    if (joinRow) {
+      joinRow.hidden = !join;
+      if ($('shareJoinUrl').textContent !== join) $('shareJoinUrl').textContent = join;
+    }
   }
 
   // While a change is on its way, nothing else in the dialog can be sent.
@@ -837,6 +863,7 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
     paintShareDialog();
     $('shareDialog').showModal();
     if (st.google && !st.google.ok) st.google = null; // ask again: they may have connected since
+    await loadJoinBase();
     await ensureGoogle();
     syncLink();
     paintShareDialog();
@@ -857,7 +884,7 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
     paintShare();
     shareStatus('Sharing…');
     try {
-      await shareWorkspace(g.client, shareIds(), { email, role, notify, message: notify ? shareMessage(g.me.name, { follow: followable() }) : '' });
+      await shareWorkspace(g.client, shareIds(), { email, role, notify, message: notify ? shareMessage(g.me.name, { follow: followable(), join: joinUrl() }) : '' });
       $('shareEmail').value = '';
       $('shareEmail').focus(); // ready for the next person
       shareStatus(`Shared with ${email} (${(ROLES[role] || role).toLowerCase()}).`);
@@ -891,7 +918,15 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
 
   async function copyLink() {
     const url = notesUrl();
-    if (!url) return;
+    if (url) await copyText(url, 'Link copied. Send it to the people you shared the call with.');
+  }
+
+  async function copyJoin() {
+    const url = joinUrl();
+    if (url) await copyText(url, 'Join link copied. Anyone you shared the call with can open it in a browser.');
+  }
+
+  async function copyText(url, done) {
     let ok = false;
     try {
       await navigator.clipboard.writeText(url);
@@ -904,7 +939,7 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
       try { ok = document.execCommand('copy'); } catch { ok = false; }
       ta.remove();
     }
-    shareStatus(ok ? 'Link copied. Send it to the people you shared the call with.' : `Copy this link: ${url}`, !ok);
+    shareStatus(ok ? done : `Copy this link: ${url}`, !ok);
   }
 
   // ---------- Follow ----------
@@ -965,6 +1000,7 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
       if (b) removeShare(b.dataset.unshare);
     });
     $('copyLink').addEventListener('click', copyLink);
+    $('copyJoin')?.addEventListener('click', copyJoin);
     $('follow').addEventListener('click', openFollow);
     $('followGo').addEventListener('click', goFollow);
     $('followLink').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); goFollow(); } });

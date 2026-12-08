@@ -7,6 +7,8 @@
 //   SHOTS=dir npm run test:app  (also save screenshots)
 //   SAW_APP_BIN=dist-app/linux-unpacked/smile-and-wave npm run test:app
 //                               (test a packaged build instead of the source tree)
+//   WIZARD_SHOTS=dir npm run test:app
+//                               (also save a screenshot of each setup wizard screen)
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -25,6 +27,9 @@ const electronPath = require('electron');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SHOTS = process.env.SHOTS ? path.resolve(process.env.SHOTS) : null;
+const WIZARD_SHOTS = process.env.WIZARD_SHOTS ? path.resolve(process.env.WIZARD_SHOTS) : null;
+// The speaker the call app is set to, as the wizard names it on each system (no installer here).
+const CABLE_SPEAKER = { darwin: 'BlackHole 2ch', win32: 'CABLE Input' }[process.platform] || 'Virtual_Cable';
 
 // A page screenshot leaves out the window buttons, which the native frame draws over the
 // title bar, so docs shots of a whole window are cut from a grab of the (virtual) display.
@@ -63,6 +68,24 @@ async function waitFor(fn, { timeout = 15000, interval = 100, what = 'condition'
 async function windowByPath(app, suffix) {
   return waitFor(() => app.windows().find((w) => w.url().endsWith(suffix)), { what: `window ${suffix}` });
 }
+
+// The setup wizard shows one screen at a time: wait for this one, and check it is the only one.
+async function onScreen(page, name) {
+  await page.locator(`#wizard .wz-screen[data-screen="${name}"]`).waitFor({ state: 'visible', timeout: 10000 });
+  const shown = await page.locator('#wizard .wz-screen').evaluateAll((els) => els.filter((e) => !e.hidden).map((e) => e.dataset.screen));
+  assert.deepEqual(shown, [name], 'one wizard screen at a time');
+}
+
+let shotCount = 0;
+async function wizardShot(page, name) {
+  if (!WIZARD_SHOTS) return;
+  mkdirSync(WIZARD_SHOTS, { recursive: true });
+  await new Promise((r) => setTimeout(r, 250)); // let the screen's picture settle
+  shotCount += 1;
+  await page.screenshot({ path: path.join(WIZARD_SHOTS, `e2e-${String(shotCount).padStart(2, '0')}-${name}.png`) });
+}
+
+const prefsOf = (page) => page.evaluate(async () => (await chrome.storage.local.get('appDevices')).appDevices || {});
 
 async function main() {
   console.log('Smile & Wave desktop app end-to-end test');
@@ -121,10 +144,18 @@ async function main() {
   try {
     const control = await windowByPath(app, '/app/renderer/index.html');
     const captions = await windowByPath(app, '/app/renderer/captions.html');
-    await control.locator('#setupCard').waitFor({ state: 'visible', timeout: 10000 });
+    // First run: the setup wizard fills the window, one screen at a time, and can't be closed
+    // before the Deepgram key is in.
+    await control.locator('#wizard').waitFor({ state: 'visible', timeout: 10000 });
+    await onScreen(control, 'welcome');
+    assert.equal(await control.locator('#appwin').isVisible(), false, 'the wizard takes the whole window');
+    assert.equal(await control.locator('#openSetup').isVisible(), false);
     assert.equal(await control.locator('#startBtn').isDisabled(), true, 'Start waits for a Deepgram key');
-    assert.equal(await control.locator('#setupHide').isVisible(), false, 'the required key step cannot be skipped');
-    log('app started: main window and (hidden) captions window; the setup checklist asks for keys');
+    assert.equal(await control.locator('#wzBack').isVisible(), false, 'no Back on the first screen');
+    assert.equal(await control.locator('#wzClose').isVisible(), false, 'setup cannot be closed before the Deepgram key');
+    assert.match(await control.locator('#wzCount').textContent(), /^1 of 12$/);
+    await wizardShot(control, 'welcome');
+    log('app started: main window and (hidden) captions window; the setup wizard opens on first run, one screen at a time');
 
     const served = await control.evaluate(async () => ({
       inside: (await fetch('/extension/manifest.json')).status,
@@ -133,19 +164,47 @@ async function main() {
     assert.deepEqual(served, { inside: 200, outside: 404 });
     log('the app serves only its own app/ and extension/ files');
 
-    // Keys can be pasted straight into the checklist; a key in the wrong box is caught.
-    const dgStep = control.locator('#stepDeepgram');
-    await dgStep.locator('input').fill(KEYS.anthropic);
-    await dgStep.locator('button[type="submit"]').click();
-    await dgStep.locator('.step-error', { hasText: 'Claude key' }).waitFor({ timeout: 5000 });
-    await dgStep.locator('input').fill(KEYS.deepgram);
-    await dgStep.locator('input').press('Enter');
-    await control.locator('#stepDeepgram.done').waitFor({ timeout: 5000 });
-    await control.locator('#stepClaude.open input').waitFor({ state: 'visible', timeout: 5000 });
+    // Deepgram key: required (no Skip, no close, Esc does nothing); Back works; a key in the
+    // wrong box is caught; a good key is saved and the next screen comes up by itself.
+    await control.locator('#wzNext').click();
+    await onScreen(control, 'deepgram');
+    assert.match(await control.locator('#wzCount').textContent(), /^2 of 12$/);
+    assert.equal(await control.locator('#wzSkip').isVisible(), false, 'the Deepgram key cannot be skipped');
+    await control.keyboard.press('Escape');
+    await onScreen(control, 'deepgram');
+    await wizardShot(control, 'deepgram');
+    await control.locator('#wzBack').click();
+    await onScreen(control, 'welcome');
+    await control.locator('#wzNext').click();
+    await onScreen(control, 'deepgram');
+    await control.locator('#wzDeepgramKey').fill(KEYS.anthropic);
+    await control.locator('#wzNext').click();
+    await control.locator('#wzDeepgramError', { hasText: 'Claude key' }).waitFor({ timeout: 5000 });
+    await onScreen(control, 'deepgram');
+    await wizardShot(control, 'deepgram-wrong-key');
+    await control.locator('#wzDeepgramKey').fill(KEYS.deepgram);
+    await control.locator('#wzDeepgramKey').press('Enter');
+    await onScreen(control, 'claude');
     assert.equal(await control.locator('#startBtn').isDisabled(), false, 'Start is enabled once Deepgram is set');
+    assert.equal(await control.locator('#wzClose').isVisible(), true, 'setup can be closed once the Deepgram key is in');
     const savedKey = await control.evaluate(async () => (await chrome.storage.local.get('settings')).settings?.deepgramApiKey);
     assert.equal(savedKey, KEYS.deepgram);
-    log('a Deepgram key pasted into the checklist is saved (a Claude key pasted there is caught); the next step opens');
+    log('Deepgram key screen: required, Back works, a Claude key pasted there is caught, a good key is saved and the Claude screen comes up');
+
+    // Claude key: optional (Skip), checked, and pasting a good key is enough to go on.
+    assert.equal(await control.locator('#wzSkip').isVisible(), true, 'the Claude key can be skipped');
+    await wizardShot(control, 'claude');
+    await control.locator('#wzClaudeKey').fill(KEYS.deepgram);
+    await control.locator('#wzNext').click();
+    await control.locator('#wzClaudeError', { hasText: 'sk-ant-' }).waitFor({ timeout: 5000 });
+    await onScreen(control, 'claude');
+    await control.locator('#wzClaudeKey').fill('');
+    await app.evaluate(({ clipboard }, k) => clipboard.writeText(k), KEYS.anthropic);
+    await control.locator('#wzClaudeKey').focus();
+    await control.keyboard.press('Control+V');
+    await onScreen(control, 'cable');
+    assert.equal(await control.evaluate(async () => (await chrome.storage.local.get('settings')).settings?.anthropicApiKey), KEYS.anthropic);
+    log('Claude key screen: a Deepgram key there is caught; pasting a good key saves it and moves on by itself');
 
     // Settings as version 1.2 saved them (no settings version, Opus, original audio on):
     // 1.3 moves them to the fast model and mutes the original, and keeps every key.
@@ -163,29 +222,83 @@ async function main() {
         },
       });
     }, KEYS);
-    await control.locator('#stepClaude.done').waitFor({ timeout: 5000 });
-    await control.locator('#origVolOut', { hasText: 'Off' }).waitFor({ timeout: 5000 });
+    await control.locator('#origVolOut', { hasText: 'Off' }).waitFor({ state: 'attached', timeout: 5000 });
+    await control.locator('#wzBack').click();
+    await onScreen(control, 'claude');
+    await control.locator('#wzClaudeSaved').waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await control.locator('#wzSkip').isVisible(), false, 'nothing to skip once the Claude key is saved');
+    await control.locator('#wzNext').click(); // empty box, key saved: just go on
+    await onScreen(control, 'cable');
     const inputs = await waitFor(async () => {
       const list = await control.locator('#inputDevice option').allTextContents();
       return list.some((t) => /Fake/.test(t)) && list;
     }, { what: 'audio inputs to be listed' });
-    // No virtual cable on a test machine: that step stays open, and can be hidden.
-    assert.equal(await control.locator('#stepCable.done').count(), 0);
-    assert.match(await control.locator('#setupCount').textContent(), /2 of 3/);
-    await control.locator('#setupHide').click();
-    await control.locator('#setupCard').waitFor({ state: 'hidden', timeout: 5000 });
+
+    // No virtual cable on a test machine: the cable screen says how to make one, can't be
+    // passed with Next, and can be skipped for now; so can the screens that need it.
+    assert.equal(await control.locator('#wzNext').isDisabled(), true, 'Next waits for the cable');
+    assert.equal(await control.locator('#wzSkip').textContent(), 'Skip for now');
+    if (process.platform === 'linux') {
+      assert.equal(await control.locator('#wzCableTitle').textContent(), 'Create the virtual cable');
+      assert.equal(await control.locator('#wzCableCopy').isVisible(), true);
+      assert.match(await control.locator('#wzCableCmd').textContent(), /pactl load-module module-null-sink/);
+    }
+    await wizardShot(control, 'cable-missing');
+    await control.locator('#wzSkip').click();
+    await onScreen(control, 'speaker');
+    assert.equal(await control.locator('.wz-screen[data-screen="speaker"] h1 .cable-speaker').textContent(), CABLE_SPEAKER);
+    assert.equal(await control.locator('#wzTab-zoom').getAttribute('aria-selected'), 'true', 'Zoom first');
+    assert.match(await control.locator('#wzSpkPath').textContent(), /Settings.*Audio.*Speaker/);
+    await wizardShot(control, 'speaker-zoom');
+    await control.locator('#wzTab-teams').click();
+    await control.locator('#wzSpkPath', { hasText: 'Devices' }).waitFor({ timeout: 5000 });
+    assert.equal(await control.locator('#wzTab-teams').getAttribute('aria-selected'), 'true');
+    await wizardShot(control, 'speaker-teams');
+    await control.locator('#wzTab-meet').click();
+    await control.locator('#wzMeetHint').waitFor({ state: 'visible', timeout: 5000 });
+    await wizardShot(control, 'speaker-meet');
+    await control.locator('#wzTab-zoom').click();
+    await control.locator('#wzMeetHint').waitFor({ state: 'hidden', timeout: 5000 });
+    assert.equal(await control.locator('#wzSkip').textContent(), 'Not now');
+    await control.locator('#wzSkip').click();
+    await onScreen(control, 'test');
+    assert.equal(await control.locator('#wzTestNoCable').isVisible(), true);
+    assert.equal(await control.locator('#wzNext').isDisabled(), true, 'no tick without the cable');
+    assert.equal(await control.locator('#wzSkip').textContent(), 'Skip test');
+    await wizardShot(control, 'test-no-cable');
+    await control.locator('#wzSkip').click();
+    await onScreen(control, 'output');
+    assert.ok((await control.locator('#wzOutput option').count()) > 0, 'outputs listed');
+    await wizardShot(control, 'output');
+    await control.locator('#wzNext').click();
+    await onScreen(control, 'chrome-open');
+    assert.equal(await control.locator('#wzSkip').textContent(), 'Skip Chrome');
+    await control.locator('#wzSkip').click();
+    await onScreen(control, 'done');
+    assert.equal(await control.locator('#wzNext').textContent(), 'Finish');
+    assert.ok((await control.locator('#wzShortcut').textContent()).trim(), 'the shortcut is shown');
+    await control.locator('#wzBack').click();
+    await onScreen(control, 'chrome-pin');
+    await control.locator('#wzNext').click();
+    await onScreen(control, 'done');
+    await wizardShot(control, 'done');
+    await control.locator('#wzNext').click();
+    await control.locator('#wizard').waitFor({ state: 'hidden', timeout: 5000 });
+    assert.equal(await control.locator('#appwin').isVisible(), true);
+    assert.equal(await control.locator('#openSetup').isVisible(), true, 'Setup in the title bar');
+    assert.equal((await prefsOf(control)).wizard?.finished, true);
+    assert.ok(!(await prefsOf(control)).callDone, 'skipping the speaker screen does not count it as set');
     await waitFor(async () => Number(await control.locator('#wave').getAttribute('data-level')) > 5, { what: 'the waveform to show sound coming in' });
-    log(`keys saved; devices listed (${inputs.length} inputs); the waveform shows sound coming in; setup can be hidden once Deepgram is set`);
+    log(`keys saved; devices listed (${inputs.length} inputs); no cable here, so the cable, speaker and test screens are skipped, Chrome too; Finish shows the main window, where the waveform shows sound coming in`);
 
     await control.locator('#helpToggle').click();
-    const os = { darwin: 'darwin', win32: 'win32' }[process.platform] || 'linux';
-    await control.locator(`#routingHelp .help-os[data-os="${os}"]`).waitFor({ state: 'visible', timeout: 5000 });
-    const shownHelp = await control.locator('#routingHelp .help-os:visible').count();
-    assert.equal(shownHelp, 1, 'only this computer\'s routing steps are shown');
+    await onScreen(control, 'speaker');
+    assert.equal(await control.locator('.wz-screen[data-screen="speaker"] h1 .cable-speaker').textContent(), CABLE_SPEAKER);
     if (SHOTS) mkdirSync(SHOTS, { recursive: true });
-    if (SHOTS) await control.locator('#routingHelp').screenshot({ path: path.join(SHOTS, 'app-routing-help.png') });
-    await control.locator('#helpToggle').click();
-    log(`"Connect Zoom or Teams" shows the ${os} routing steps`);
+    if (SHOTS) await control.screenshot({ path: path.join(SHOTS, 'app-routing-help.png') });
+    await control.keyboard.press('Escape');
+    await control.locator('#wizard').waitFor({ state: 'hidden', timeout: 5000 });
+    log(`"How" (Zoom & Teams) opens the wizard at the speaker screen (${CABLE_SPEAKER} on ${process.platform}); Esc closes it`);
 
     await control.locator('#startBtn').click();
     await control.locator('#statusText', { hasText: 'Listening' }).waitFor({ timeout: 15000 });
@@ -307,15 +420,33 @@ async function main() {
       log('no system keychain in this test machine, so keys are stored unencrypted here (encrypted on macOS/Windows)');
     }
 
+    // Setup was finished: the next open goes straight to the main window, and Setup in the
+    // title bar brings the wizard back (at the start, since it was finished).
+    const { version } = info;
+    await app.close();
+    app = watchApp(await launchApp());
+    const plain = await windowByPath(app, '/app/renderer/index.html');
+    await plain.locator('#startBtn:not([disabled])').waitFor({ state: 'attached', timeout: 10000 });
+    await plain.locator('#appwin').waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await plain.locator('#wizard').isVisible(), false, 'the wizard does not come back once done');
+    await plain.locator('#openSetup').click();
+    await onScreen(plain, 'welcome');
+    assert.equal(await plain.locator('#appwin').isVisible(), false);
+    await plain.locator('#wzNext').click();
+    await onScreen(plain, 'deepgram');
+    await plain.locator('#wzDeepgramSaved').waitFor({ state: 'visible', timeout: 5000 });
+    await wizardShot(plain, 'deepgram-saved');
+    await plain.locator('#wzClose').click();
+    await plain.locator('#wizard').waitFor({ state: 'hidden', timeout: 5000 });
+    assert.equal(await plain.locator('#appwin').isVisible(), true);
+    log('reopened: setup was finished, so the main window opens; Setup in the title bar brings the wizard back, and it closes again');
+
     // An update: the new version opens the same user data. Nothing to re-enter, and on
     // Windows the first open installs VB-CABLE by itself (faked here: no network, no PowerShell).
-    const { version } = info;
     await app.close();
     app = watchApp(await launchApp({ SAW_CABLE_FAKE: '1', SAW_CABLE_FAKE_WAIT_MS: '1500' }));
     const reopened = await windowByPath(app, '/app/renderer/index.html');
-    await reopened.locator('#stepDeepgram.done').waitFor({ timeout: 10000 });
-    await reopened.locator('#stepClaude.done').waitFor({ timeout: 5000 });
-    assert.equal(await reopened.locator('#startBtn').isDisabled(), false, 'Start works without entering keys again');
+    await reopened.locator('#startBtn:not([disabled])').waitFor({ state: 'attached', timeout: 10000 });
     const kept = await reopened.evaluate(async () => (await chrome.storage.local.get('settings')).settings);
     assert.deepEqual(
       [kept.deepgramApiKey, kept.anthropicApiKey, kept.elevenlabsApiKey, kept.settingsVersion, kept.model, kept.originalVolume],
@@ -323,26 +454,34 @@ async function main() {
     );
     log('reopened as after an update: every key kept, nothing to re-enter; settings saved as version 2 (fast model, original muted)');
 
-    await reopened.locator('#setupCard').waitFor({ state: 'visible', timeout: 5000 });
-    await reopened.locator('#cableProgress').waitFor({ state: 'visible', timeout: 5000 });
-    assert.equal(await reopened.locator('#cableCredit').isVisible(), true, 'VB-Audio is credited');
-    await reopened.locator('#cableText', { hasText: 'Restart your PC to finish' }).waitFor({ timeout: 20000 });
+    // The install shows its progress on the wizard's cable screen.
+    await onScreen(reopened, 'cable');
+    await reopened.locator('#wzCableBusy').waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await reopened.locator('#wzCableCredit').isVisible(), true, 'VB-Audio is credited');
+    await wizardShot(reopened, 'cable-installing');
+    await reopened.locator('#wzCableText', { hasText: 'Restart your PC to finish' }).waitFor({ timeout: 20000 });
+    assert.equal(await reopened.locator('#wzCableTitle').textContent(), 'Restart your PC');
+    assert.equal(await reopened.locator('#wzCableBusy').isVisible(), false);
+    await wizardShot(reopened, 'cable-restart');
     const calls = await app.evaluate(() => globalThis.__sawCableCalls);
     assert.deepEqual(calls, [['fetch', 'https://vb-audio.com/Cable/'], ['powershell', 'install', 'VBCABLE_Setup_x64.exe']]);
     const record = await reopened.evaluate(async () => (await sawApp.cable.info()).record);
     assert.equal(record.autoTried, version);
     assert.equal(record.installedPack, 46);
-    log('first open of the new version installs VB-CABLE by itself (checks vb-audio.com, runs the bundled Pack 46 setup), then asks for a restart');
+    log('first open of the new version installs VB-CABLE by itself (checks vb-audio.com, runs the bundled Pack 46 setup), showing it on the wizard\'s cable screen, then asks for a restart');
 
     await app.close();
     app = watchApp(await launchApp({ SAW_CABLE_FAKE: '1', SAW_CABLE_FAKE_DRIVER: '3.3.1.7' }));
     const third = await windowByPath(app, '/app/renderer/index.html');
-    await third.locator('#cableText', { hasText: 'Restart your PC to finish' }).waitFor({ timeout: 10000 });
-    assert.equal(await third.locator('#cableInstall').isVisible(), false);
+    await onScreen(third, 'cable');
+    await third.locator('#wzCableText', { hasText: 'Restart your PC to finish' }).waitFor({ timeout: 10000 });
+    assert.equal(await third.locator('#wzCableInstall').isVisible(), false);
     const check = await third.evaluate(() => sawApp.cable.check());
     assert.deepEqual(check, { latest: 46, installedVersion: '3.3.1.7', updateAvailable: true });
     assert.equal((await app.evaluate(() => globalThis.__sawCableCalls)).filter((c) => c[1] === 'install').length, 0, 'no second permission prompt');
-    log('the next open does not install again (still asks for the restart); an older VB-CABLE driver is offered the update');
+    await third.keyboard.press('Escape');
+    await third.locator('#wizard').waitFor({ state: 'hidden', timeout: 5000 });
+    log('the next open does not install again (the cable screen still asks for the restart; Esc closes it); an older VB-CABLE driver is offered the update');
 
     // A computer with the cable (one fake input stands in for CABLE Output), Google sign-in
     // built in, a browser that is already signed in to Google, and an update waiting.
@@ -356,6 +495,40 @@ async function main() {
       SAW_FAST_MAP: '1',
     }));
     const main = await windowByPath(app, '/app/renderer/index.html');
+    await main.locator('#startBtn:not([disabled])').waitFor({ state: 'attached', timeout: 10000 });
+    await main.locator('#appwin').waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await main.locator('#wizard').isVisible(), false, 'setup was closed: it stays closed');
+    // Through setup with the cable in: it is found, and the test screen ticks when sound arrives on it.
+    await main.locator('#openSetup').click();
+    await onScreen(main, 'welcome');
+    for (const next of ['deepgram', 'claude', 'cable']) {
+      await main.locator('#wzNext').click();
+      await onScreen(main, next);
+    }
+    await main.locator('#wzCableTitle', { hasText: 'The virtual cable is ready' }).waitFor({ timeout: 10000 });
+    assert.equal(await main.locator('#wzCableFound').textContent(), 'Fake Audio Input 1');
+    assert.equal(await main.locator('#wzNext').isDisabled(), false);
+    assert.equal(await main.locator('#wzSkip').isVisible(), false, 'nothing to skip once the cable is found');
+    await wizardShot(main, 'cable-found');
+    await main.locator('#wzNext').click();
+    await onScreen(main, 'speaker');
+    await main.locator('#wzSkip').click(); // "Not now": Zoom/Teams is then found connected by its sound
+    await onScreen(main, 'test');
+    await main.locator('#wzTestOk').waitFor({ state: 'visible', timeout: 15000 });
+    assert.equal(await main.locator('#wzNext').isDisabled(), false, 'Next once sound came through');
+    assert.equal(await main.locator('#wzSkip').isVisible(), false);
+    assert.ok((await main.locator('#wzMeter i').count()) > 0);
+    await wizardShot(main, 'test-heard');
+    await main.locator('#wzNext').click();
+    await onScreen(main, 'output');
+    await main.locator('#wzNext').click();
+    await onScreen(main, 'chrome-open');
+    await main.locator('#wzSkip').click();
+    await onScreen(main, 'done');
+    await main.locator('#wzNext').click();
+    await main.locator('#wizard').waitFor({ state: 'hidden', timeout: 5000 });
+    log('with the cable in: setup stays closed on open; through Setup, the cable screen finds it and the test screen ticks when sound comes through');
+
     await main.locator('#connCall .conn-text small', { hasText: /Connected through Fake Audio Input 1|Last step/ }).waitFor({ timeout: 10000 });
     assert.equal(await main.locator('#connectAll').isVisible(), true);
     assert.match(await main.locator('#connGoogleState').textContent(), /Google Doc/);
@@ -374,6 +547,17 @@ async function main() {
     assert.equal(JSON.stringify(stored.local).includes('refresh'), false, 'the Google sign-in is kept away from page storage');
     assert.equal(await main.locator('#liveNotes').isChecked(), true);
     log('one Connect button: Zoom/Teams counts as connected once call sound arrives on the cable, and Google signs in through the browser (PKCE, refresh token kept by the app)');
+
+    // "How" opens the speaker screen; "I've set it" counts the call app as set up, then the sound test.
+    await main.locator('#helpToggle').click();
+    await onScreen(main, 'speaker');
+    await main.locator('#wzNext', { hasText: "I've set it" }).click();
+    await onScreen(main, 'test');
+    await main.locator('#wzTestOk').waitFor({ state: 'visible', timeout: 15000 });
+    assert.equal((await prefsOf(main)).callDone, true);
+    await main.keyboard.press('Escape');
+    await main.locator('#wizard').waitFor({ state: 'hidden', timeout: 5000 });
+    log('"How" → "I\'ve set it" marks the call app set and goes on to the sound test, which ticks');
 
     assert.equal(await main.locator('#micOn').isChecked(), true, 'your microphone is written down by default');
     assert.equal(await main.locator('#micDevice').inputValue(), 'default');
@@ -536,15 +720,32 @@ async function main() {
     assert.match(txt2, /\] You\n {2}Said: {5}Are you guys completely incompetent\?/);
     log('the transcript export has your own lines too');
 
+    // Chrome extension (optional): its four wizard screens, from the footer link.
     await main.locator('#addChrome').click();
-    await main.locator('#chromeHelp').waitFor({ state: 'visible', timeout: 5000 });
-    const folder = await main.locator('#chromeFolder').textContent();
-    assert.equal(folder, path.join(tmp, 'userdata', 'Chrome extension'));
+    await onScreen(main, 'chrome-open');
+    await wizardShot(main, 'chrome-open');
+    await main.locator('#wzChromeOpen').click();
+    await onScreen(main, 'chrome-dev');
+    assert.equal(await main.locator('#wzChromeError').isVisible(), false);
+    await wizardShot(main, 'chrome-dev');
+    const folder = path.join(tmp, 'userdata', 'Chrome extension');
     assert.match(JSON.parse(readFileSync(path.join(folder, 'manifest.json'), 'utf8')).name, /^Smile & Wave/);
     assert.ok(existsSync(path.join(folder, 'background.js')) && existsSync(path.join(folder, 'lib', 'pipeline.js')));
     assert.ok((await app.evaluate(() => globalThis.__sawOpened)).includes('chrome://extensions/'));
     assert.equal(await app.evaluate(({ clipboard }) => clipboard.readText()), folder);
-    log('Chrome extension (optional): copied to a folder, its path on the clipboard, Chrome\'s extensions page opened');
+    await main.locator('#wzNext').click();
+    await onScreen(main, 'chrome-drag');
+    assert.equal(await main.locator('#wzChromeFolder').textContent(), folder);
+    assert.equal(await main.locator('#wzChromePathBox').isVisible(), true);
+    await wizardShot(main, 'chrome-drag');
+    await main.locator('#wzNext').click();
+    await onScreen(main, 'chrome-pin');
+    await wizardShot(main, 'chrome-pin');
+    await main.locator('#wzNext').click();
+    await onScreen(main, 'done');
+    await main.locator('#wzNext').click();
+    await main.locator('#wizard').waitFor({ state: 'hidden', timeout: 5000 });
+    log('Chrome extension (optional): its wizard screens copy it to a folder, put the path on the clipboard and open Chrome\'s extensions page, then show the path to load');
 
     await main.locator('#googleBtn', { hasText: 'Disconnect' }).click();
     await main.locator('#googleBtn', { hasText: 'Connect' }).waitFor({ timeout: 5000 });

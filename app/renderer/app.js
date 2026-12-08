@@ -49,7 +49,8 @@ let settings = null;
 let info = { platform: '', shortcut: 'Alt+Shift+S', version: '' };
 // micOn: write down your own microphone too; liveNotes: a Google Doc for each call;
 // callDone/callSeen: Zoom or Teams sends its sound to the cable (you said so / we heard it).
-let prefs = { input: '', output: '', captions: true, setupHidden: false, mic: '', micOn: true, liveNotes: true, callDone: false, callSeen: false };
+// wizard: { step, app, closed, finished }, where the setup wizard got to.
+let prefs = { input: '', output: '', captions: true, wizard: null, mic: '', micOn: true, liveNotes: true, callDone: false, callSeen: false };
 let pipeline = null;
 let session = null;
 let transcript = [];
@@ -57,7 +58,6 @@ let busy = false;
 let preview = null;
 let cableLabel = null; // the virtual cable's input label, once one is found
 let timerId = 0;
-let openStep = ''; // the setup step the user opened, if not the next one to do
 let cableInfo = null; // what the main process knows about VB-CABLE (Windows)
 let cableUi = { stage: 'idle', message: '', pack: 0 }; // install progress shown in the cable step
 let cableUpdate = null; // { latest, installedVersion } when a newer VB-CABLE is out
@@ -216,6 +216,7 @@ async function refreshDevices() {
   fillSelect($('inputDevice'), inputs, prefs.input || cable?.deviceId || 'default');
   const headphones = outputs.find((d) => d.deviceId === 'default' && !CABLE.test(d.label)) || outputs.find((d) => !CABLE.test(d.label));
   fillSelect($('outputDevice'), outputs, prefs.output || headphones?.deviceId || 'default');
+  fillSelect($('wzOutput'), outputs, $('outputDevice').value);
   // Your real microphone: never the cable (the system default, unless that is the cable).
   const mics = inputs.filter((d) => !CABLE.test(d.label));
   fillSelect($('micDevice'), mics, prefs.mic || mics.find((d) => d.deviceId === 'default')?.deviceId || mics[0]?.deviceId || '');
@@ -248,7 +249,7 @@ function renderRouting() {
   } else {
     hint.textContent = cableLabel
       ? `This is a microphone, so Smile & Wave would rewrite what you say (a test). To filter Zoom or Teams, listen to ${cableLabel}.`
-      : 'This is a microphone, so Smile & Wave would rewrite what you say (a test). To filter Zoom or Teams, it needs the virtual cable above.';
+      : 'This is a microphone, so Smile & Wave would rewrite what you say (a test). To filter Zoom or Teams, it needs the virtual cable: click Setup at the top.';
     hint.classList.add('warn');
   }
   $('inputName').textContent = input;
@@ -346,6 +347,7 @@ async function startPreview() {
       const level = Math.max(0, Math.min(1, (db + 58) / 52));
       pushLevel(level ** 1.3);
       noticeCallSound(level);
+      wzLevel(level);
       watchCallSound(level);
       preview.raf = requestAnimationFrame(tick);
     };
@@ -356,7 +358,9 @@ async function startPreview() {
 }
 
 // ---------------------------------------------------------------------------
-// Setup checklist (keys can be pasted right here)
+// Setup wizard: full-window screens, one instruction each, with a picture of
+// what to click. Shown on first run and whenever the Deepgram key is missing;
+// where you got to is kept in prefs.wizard, so it picks up where you left it.
 
 function keyProblem(field, key) {
   if (!key) return 'Paste a key first.';
@@ -366,51 +370,399 @@ function keyProblem(field, key) {
   return '';
 }
 
-async function saveKey(form) {
-  const input = form.querySelector('input');
-  const error = form.parentElement.querySelector('.step-error');
-  const key = input.value.trim();
-  const problem = keyProblem(form.dataset.key, key);
-  error.textContent = problem;
-  error.hidden = !problem;
-  if (problem) return;
-  input.value = '';
-  await update({ [form.dataset.key]: key });
+const WZ_STEPS = ['welcome', 'deepgram', 'claude', 'cable', 'speaker', 'test', 'output', 'chrome-open', 'chrome-dev', 'chrome-drag', 'chrome-pin', 'done'];
+const WZ_CHAPTERS = { welcome: 'Welcome', deepgram: 'Your keys', claude: 'Your keys', cable: 'Call sound', speaker: 'Call sound', test: 'Call sound', output: 'Call sound', done: 'All set' };
+const WZ_KEYS = { deepgram: { field: 'deepgramApiKey', id: 'Deepgram' }, claude: { field: 'anthropicApiKey', id: 'Claude' } };
+const CALL_APPS = {
+  zoom: { title: 'Zoom · Settings', side: ['General', 'Video', 'Audio', 'Share screen'], on: 'Audio', path: ['Settings', 'Audio', 'Speaker'] },
+  teams: { title: 'Teams · Settings', side: ['General', 'Accounts', 'Privacy', 'Devices'], on: 'Devices', path: ['Settings', 'Devices', 'Speaker'] },
+  meet: { title: 'Meet · Settings', side: ['Audio', 'Video', 'General'], on: 'Audio', path: ['⋮', 'Settings', 'Audio', 'Speaker'] },
+  other: { title: 'Settings', side: ['General', 'Audio', 'Video'], on: 'Audio', path: ['Settings', 'Audio', 'Speaker'] },
+};
+const OS_SPEAKERS = { win32: 'Speakers (Realtek Audio)', darwin: 'MacBook Speakers', linux: 'Built-in Audio' };
+const METER_BARS = 28;
+
+let wz = { open: false, step: 'welcome', heard: false, frames: 0, lit: -1, chrome: null, poll: 0 };
+let wizardArt = null; // app/renderer/wizard-art.js, when it is there: drawn pictures for some screens
+
+function keyReady() {
+  return Boolean(settings?.deepgramApiKey);
 }
 
-function renderSetup() {
-  if (!settings) return;
+function wzSaved() {
+  return prefs.wizard || {};
+}
+
+function saveWizard(patch) {
+  return savePrefs({ wizard: { ...wzSaved(), ...patch } });
+}
+
+/** Open the wizard at a step: by default where you left it (or the start, once finished). */
+function openWizard(step) {
+  const saved = wzSaved();
+  let s = step || (saved.finished ? 'welcome' : saved.step) || 'welcome';
+  if (!WZ_STEPS.includes(s)) s = 'welcome';
+  if (!keyReady() && WZ_STEPS.indexOf(s) > WZ_STEPS.indexOf('deepgram')) s = 'deepgram';
+  wz.open = true;
+  goStep(s);
+}
+
+function closeWizard({ finished = false } = {}) {
+  if (!keyReady()) return;
+  wz.open = false;
+  saveWizard({ closed: true, ...(finished ? { finished: true } : {}) });
+  render();
+  $('openSetup').focus();
+}
+
+function goStep(step) {
+  wz.step = step;
+  wz.lit = -1;
+  if (step === 'test') {
+    wz.heard = false;
+    wz.frames = 0;
+    useCableInput();
+  }
+  for (const k of Object.values(WZ_KEYS)) $(`wz${k.id}Error`).hidden = true;
+  saveWizard({ step, closed: false });
+  render();
+  const h = document.querySelector(`.wz-screen[data-screen="${step}"] h1`);
+  h?.focus({ preventScroll: true });
+  $('wzBody').scrollTop = 0;
+}
+
+/** The test listens to the cable: pick it as the input if something else is chosen. */
+async function useCableInput() {
+  if (!cableLabel || listeningToCable()) return;
+  const opt = [...$('inputDevice').options].find((o) => o.textContent === cableLabel);
+  if (!opt) return;
+  $('inputDevice').value = opt.value;
+  await savePrefs({ input: opt.value });
+  renderRouting();
+  if (!pipeline) startPreview();
+}
+
+function wzFoot() {
+  switch (wz.step) {
+    case 'welcome': return { next: 'Start' };
+    case 'deepgram': return { next: 'Continue' };
+    case 'claude': return { next: 'Continue', skip: settings?.anthropicApiKey ? '' : 'Skip' };
+    case 'cable': return { next: 'Next', disabled: !cableLabel, skip: cableLabel ? '' : 'Skip for now' };
+    case 'speaker': return { next: "I've set it", skip: 'Not now' };
+    case 'test': return { next: 'Next', disabled: !wz.heard, skip: wz.heard ? '' : 'Skip test' };
+    case 'chrome-pin': return { next: 'Next', skip: '' };
+    case 'done': return { next: 'Finish' };
+    default: return wz.step.startsWith('chrome-') ? { next: 'Next', skip: 'Skip Chrome' } : { next: 'Next' };
+  }
+}
+
+function stepAfter(step) {
+  return WZ_STEPS[Math.min(WZ_STEPS.length - 1, WZ_STEPS.indexOf(step) + 1)];
+}
+
+/** Save the key pasted on this screen (checked as before); true when there is one to go on with. */
+async function wzSaveKey(step) {
+  const { field, id } = WZ_KEYS[step];
+  const input = $(`wz${id}Key`);
+  const error = $(`wz${id}Error`);
+  const key = input.value.trim();
+  if (!key && settings?.[field]) return true;
+  const problem = keyProblem(field, key);
+  error.textContent = problem;
+  error.hidden = !problem;
+  if (problem) {
+    input.focus();
+    return false;
+  }
+  input.value = '';
+  await update({ [field]: key });
+  return true;
+}
+
+let wzBusy = false;
+async function wzNext() {
+  if (wzBusy) return;
+  wzBusy = true;
+  try {
+    const s = wz.step;
+    if (WZ_KEYS[s] && !(await wzSaveKey(s))) return;
+    if (s === 'cable' && !cableLabel) return;
+    if (s === 'test' && !wz.heard) return;
+    if (s === 'speaker') await savePrefs({ callDone: true });
+    if (s === 'done') return closeWizard({ finished: true });
+    goStep(stepAfter(s));
+  } finally {
+    wzBusy = false;
+  }
+}
+
+function wzSkip() {
+  goStep(wz.step.startsWith('chrome-') ? 'done' : stepAfter(wz.step));
+}
+
+function wzBack() {
+  const i = WZ_STEPS.indexOf(wz.step);
+  if (i > 0) goStep(WZ_STEPS[i - 1]);
+}
+
+/** The cable's live level on the test screen (fed by the input preview). */
+function wzLevel(level) {
+  if (!wz.open || wz.step !== 'test') return;
+  const cable = listeningToCable();
+  const lit = cable ? Math.round(Math.min(1, level * 1.15) * METER_BARS) : 0;
+  if (lit !== wz.lit) {
+    wz.lit = lit;
+    $('wzMeter').querySelectorAll('i').forEach((b, i) => b.classList.toggle('on', i < lit));
+  }
+  if (!cable || wz.heard) return;
+  wz.frames = level > 0.25 ? wz.frames + 1 : 0;
+  if (wz.frames > 20) {
+    wz.heard = true;
+    render();
+  }
+}
+
+function renderWizard() {
+  const open = wz.open;
+  $('wizard').hidden = !open;
+  $('appwin').hidden = open;
+  $('openSetup').hidden = open;
+  if (!open) return;
+  const step = wz.step;
+  const i = WZ_STEPS.indexOf(step);
+  for (const el of document.querySelectorAll('.wz-screen')) el.hidden = el.dataset.screen !== step;
+  const bar = $('wzBar');
+  if (bar.children.length !== WZ_STEPS.length) bar.replaceChildren(...WZ_STEPS.map(() => document.createElement('i')));
+  [...bar.children].forEach((b, n) => (b.className = n < i ? 'done' : n === i ? 'now' : ''));
+  bar.setAttribute('aria-valuemax', String(WZ_STEPS.length));
+  bar.setAttribute('aria-valuenow', String(i + 1));
+  $('wzChapter').textContent = WZ_CHAPTERS[step] || 'Chrome extension · optional';
+  $('wzCount').textContent = `${i + 1} of ${WZ_STEPS.length}`;
+  $('wzClose').hidden = !keyReady();
+  const foot = wzFoot();
+  $('wzBack').hidden = i === 0;
+  $('wzNext').textContent = foot.next;
+  $('wzNext').disabled = Boolean(foot.disabled);
+  $('wzSkip').textContent = foot.skip || '';
+  $('wzSkip').hidden = !foot.skip;
+
+  for (const [s, k] of Object.entries(WZ_KEYS)) $(`wz${k.id}Saved`).hidden = !settings?.[k.field] || s !== step;
+  for (const el of document.querySelectorAll('.cable-speaker')) el.textContent = cableHelp().speaker;
+  if (step === 'cable') renderWizardCable();
+  if (step === 'speaker') renderWizardSpeaker();
+  if (step === 'test') {
+    const meter = $('wzMeter');
+    if (!meter.children.length) {
+      meter.replaceChildren(...Array.from({ length: METER_BARS }, (_, n) => {
+        const b = document.createElement('i');
+        b.style.height = `${Math.round(22 + 74 * Math.sin(Math.PI * ((n + 0.5) / METER_BARS)) ** 1.4)}%`;
+        return b;
+      }));
+    }
+    const cable = Boolean(cableLabel);
+    $('wzTestNoCable').hidden = cable;
+    $('wzTestOk').hidden = !wz.heard;
+    $('wzMeterState').textContent = !cable ? 'No virtual cable yet' : wz.heard ? 'Sound is coming through' : `Listening to ${shortCable(cableLabel)}…`;
+    meter.parentElement.classList.toggle('heard', wz.heard);
+    meter.parentElement.classList.toggle('off', !cable);
+  }
+  if (step === 'chrome-dev') $('wzChromeNotOpened').hidden = !wz.chrome || wz.chrome.opened;
+  if (step === 'chrome-drag') {
+    $('wzChromePathBox').hidden = !wz.chrome?.folder;
+    $('wzChromeFolder').textContent = wz.chrome?.folder || '';
+  }
+  pollCable();
+  if (wizardArt) drawWizardArt();
+}
+
+function renderWizardCable() {
   const help = cableHelp();
-  const steps = { stepDeepgram: Boolean(settings.deepgramApiKey), stepClaude: Boolean(settings.anthropicApiKey), stepCable: Boolean(cableLabel) };
-  const next = Object.keys(steps).find((id) => !steps[id]);
-  const open = openStep && !steps[openStep] ? openStep : next;
-  for (const [id, done] of Object.entries(steps)) {
-    $(id).classList.toggle('done', done);
-    $(id).classList.toggle('open', id === open);
-    $(id).querySelector('.step-head').setAttribute('aria-expanded', String(id === open));
-  }
-  const count = Object.values(steps).filter(Boolean).length;
-  $('setupCount').textContent = `${count} of 3`;
   const installer = cableInstallerOn();
-  const busy = ['checking', 'downloading', 'verifying', 'installing', 'waiting'].includes(cableUi.stage);
-  // A hidden checklist comes back while VB-CABLE installs, or when it needs a restart.
-  const cableNews = installer && !steps.stepCable && cableUi.stage !== 'idle';
-  $('setupHide').hidden = !steps.stepDeepgram;
-  $('setupCard').hidden = count === 3 || (steps.stepDeepgram && prefs.setupHidden && !cableNews);
-  $('cableText').textContent = cableStepText();
-  $('cableText').hidden = busy;
-  $('cableProgress').hidden = !busy;
-  $('cableStage').textContent = CABLE_STAGES[cableUi.stage] || '';
-  $('cableInstall').hidden = !installer || busy || Boolean(cableLabel) || cableUi.stage === 'restart';
-  $('cableInstall').textContent = ['declined', 'failed', 'missing'].includes(cableUi.stage) ? 'Try again' : 'Install VB-CABLE';
-  // Manual download stays available on Windows as a fallback after a failure.
-  $('cableLink').hidden = !help.url || (installer && cableUi.stage !== 'failed');
-  if (help.url) {
-    $('cableLink').href = help.url;
-    $('cableLinkLabel').textContent = help.label;
+  const busyNow = CABLE_BUSY.includes(cableUi.stage);
+  const os = installer || info.platform === 'win32' ? 'win' : info.platform === 'darwin' ? 'mac' : 'linux';
+  const restart = !cableLabel && installer && cableUi.stage === 'restart';
+  const pic = cableLabel ? 'found' : restart ? 'restart' : os;
+  for (const v of document.querySelectorAll('.wz-screen[data-screen="cable"] .pic-variant')) v.classList.toggle('on', v.dataset.pic === pic);
+  $('wzCableFound').textContent = cableLabel || '';
+  let title;
+  let text;
+  if (cableLabel) {
+    title = 'The virtual cable is ready';
+    text = `Found ${shortCable(cableLabel)}. Next, your call app sends its sound into it.`;
+  } else if (restart) {
+    title = 'Restart your PC';
+    text = cableStepText();
+  } else if (os === 'win') {
+    title = 'Install VB-CABLE';
+    text = ['declined', 'failed', 'missing'].includes(cableUi.stage)
+      ? cableStepText()
+      : 'A free audio driver that carries your call\'s sound into Smile & Wave. Windows asks for permission: click Yes, then Install.';
+  } else if (os === 'mac') {
+    title = 'Download BlackHole 2ch';
+    text = 'A free audio driver that carries your call\'s sound into Smile & Wave. Download it, open the installer and click Install.';
+  } else {
+    title = 'Create the virtual cable';
+    text = 'Copy this command, paste it in a terminal and press Enter. It makes a Virtual_Cable speaker for your call app.';
   }
-  $('cableCopy').hidden = !help.command;
-  $('cableCredit').hidden = !installer && info.platform !== 'win32';
+  $('wzCableTitle').textContent = title;
+  $('wzCableText').textContent = text;
+  $('wzCableText').hidden = busyNow && !cableLabel;
+  $('wzCableBusy').hidden = !busyNow || Boolean(cableLabel);
+  $('wzCableStage').textContent = CABLE_STAGES[cableUi.stage] || '';
+  $('wzCableInstall').hidden = cableLabel || !installer || busyNow || restart;
+  $('wzCableInstall').textContent = ['declined', 'failed', 'missing'].includes(cableUi.stage) ? 'Try again' : 'Install VB-CABLE';
+  // BlackHole's download page; on Windows, VB-Audio's, as a fallback after a failure.
+  const link = !cableLabel && help.url && (!installer || cableUi.stage === 'failed');
+  $('wzCableLink').hidden = !link;
+  if (help.url) {
+    $('wzCableLink').href = help.url;
+    $('wzCableLinkLabel').textContent = installer ? help.label : os === 'mac' ? 'Download BlackHole 2ch' : help.label;
+  }
+  $('wzCableCopy').hidden = cableLabel || !help.command;
+  $('wzCableCmdBox').hidden = cableLabel || !help.command;
+  $('wzCableCmd').textContent = help.command || '';
+  const waiting = !cableLabel && !busyNow && !restart && (!installer || cableUi.stage !== 'idle');
+  $('wzCableWait').hidden = !waiting || installer;
+  $('wzCableWaitText').textContent = `Waiting for ${help.speaker === 'Virtual_Cable' ? 'Virtual_Cable' : help.speaker}… this screen moves on by itself.`;
+  $('wzCableCredit').hidden = !installer && info.platform !== 'win32';
+}
+
+function renderWizardSpeaker() {
+  const appId = CALL_APPS[wzSaved().app] ? wzSaved().app : 'zoom';
+  const a = CALL_APPS[appId];
+  for (const t of document.querySelectorAll('.wz-tabs [role="tab"]')) {
+    const on = t.dataset.app === appId;
+    t.setAttribute('aria-selected', String(on));
+    t.tabIndex = on ? 0 : -1;
+  }
+  $('wzSpeakerPic').setAttribute('aria-labelledby', `wzTab-${appId}`);
+  const sep = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 6.5 5.5 5.5-5.5 5.5"/></svg>';
+  $('wzSpkPath').innerHTML = a.path.map((p) => `<span class="crumb">${p}</span>`).join(sep);
+  $('wzSpkPath').setAttribute('aria-label', `Click ${a.path.join(', then ')}`);
+  $('wzMeetHint').hidden = appId !== 'meet';
+  if (!$('mkSpkTitle')) return; // wizard-art.js drew this picture
+  $('mkSpkTitle').textContent = a.title;
+  $('mkSpkSide').replaceChildren(...a.side.map((name) => {
+    const li = document.createElement('li');
+    li.textContent = name;
+    if (name === a.on) li.className = 'on';
+    return li;
+  }));
+  const usual = OS_SPEAKERS[info.platform] || OS_SPEAKERS.linux;
+  $('mkSpkNow').textContent = usual;
+  $('mkSpkOther1').textContent = usual;
+}
+
+/** While the cable screen waits (Mac, Linux, after an install), look for the cable now and then. */
+function pollCable() {
+  const want = wz.open && wz.step === 'cable' && !cableLabel && !CABLE_BUSY.includes(cableUi.stage);
+  if (want && !wz.poll) {
+    wz.poll = setInterval(async () => {
+      if (await cablePresent()) refreshDevices();
+    }, 2500);
+  } else if (!want && wz.poll) {
+    clearInterval(wz.poll);
+    wz.poll = 0;
+  }
+}
+
+/** Pictures from wizard-art.js replace the built-in ones where it has them. */
+let artDrawn = '';
+function drawWizardArt() {
+  const a = wizardArt;
+  const device = cableHelp().speaker;
+  const appId = CALL_APPS[wzSaved().app] ? wzSaved().app : 'zoom';
+  const key = `${wz.step}|${appId}|${device}`;
+  if (key === artDrawn) return;
+  artDrawn = key;
+  const put = (id, fn, ...args) => {
+    if (typeof fn !== 'function') return;
+    try {
+      const svg = fn(...args);
+      if (svg) $(id).innerHTML = svg;
+    } catch (e) {
+      console.warn('wizard art:', e);
+    }
+  };
+  if (wz.step === 'speaker') put('wzSpeakerPic', a.speakerArt, { app: appId, device });
+  if (wz.step === 'cable') put('wzArtCable', a.cableInstallArt);
+  if (wz.step === 'chrome-dev') put('wzArtDev', a.devModeArt);
+  if (wz.step === 'chrome-drag') put('wzArtDrag', a.dragFolderArt);
+  if (wz.step === 'chrome-pin') put('wzArtPin', a.pinArt);
+}
+
+/** A short chime on the chosen output, to check you hear the polite voice there. */
+async function playTestSound() {
+  const ctx = new AudioContext();
+  const id = $('outputDevice').value;
+  if (id && id !== 'default' && ctx.setSinkId) await ctx.setSinkId(id).catch(() => {});
+  const t = ctx.currentTime;
+  for (const [i, f] of [660, 880].entries()) {
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.frequency.value = f;
+    g.gain.setValueAtTime(0, t + i * 0.18);
+    g.gain.linearRampToValueAtTime(0.18, t + i * 0.18 + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.001, t + i * 0.18 + 0.5);
+    o.connect(g).connect(ctx.destination);
+    o.start(t + i * 0.18);
+    o.stop(t + i * 0.18 + 0.55);
+  }
+  setTimeout(() => ctx.close().catch(() => {}), 1200);
+}
+
+function wireWizard() {
+  $('openSetup').addEventListener('click', () => openWizard());
+  $('wzNext').addEventListener('click', wzNext);
+  $('wzBack').addEventListener('click', wzBack);
+  $('wzSkip').addEventListener('click', wzSkip);
+  $('wzClose').addEventListener('click', () => closeWizard());
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && wz.open && keyReady() && !e.defaultPrevented) closeWizard();
+  });
+  for (const [step, k] of Object.entries(WZ_KEYS)) {
+    $(`wz${k.id}Form`).addEventListener('submit', (e) => {
+      e.preventDefault();
+      wzNext();
+    });
+    // Pasting the key is enough: it's checked and saved, and the next screen comes up.
+    $(`wz${k.id}Key`).addEventListener('paste', () => setTimeout(() => wz.step === step && $(`wz${k.id}Key`).value.trim() && wzNext(), 0));
+  }
+  $('wzCableInstall').addEventListener('click', () => installCable());
+  $('wzCableCopy').addEventListener('click', async () => {
+    await navigator.clipboard.writeText(cableHelp().command || '').catch(() => {});
+    $('wzCableCopy').textContent = 'Copied';
+    setTimeout(() => ($('wzCableCopy').textContent = 'Copy command'), 1500);
+  });
+  const tabs = [...document.querySelectorAll('.wz-tabs [role="tab"]')];
+  for (const t of tabs) {
+    t.addEventListener('click', async () => {
+      await saveWizard({ app: t.dataset.app });
+      render();
+    });
+    t.addEventListener('keydown', (e) => {
+      const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (!d) return;
+      e.preventDefault();
+      const next = tabs[(tabs.indexOf(t) + d + tabs.length) % tabs.length];
+      next.focus();
+      next.click();
+    });
+  }
+  $('wzOutput').addEventListener('change', async () => {
+    $('outputDevice').value = $('wzOutput').value;
+    await savePrefs({ output: $('wzOutput').value });
+    renderRouting();
+  });
+  $('wzTone').addEventListener('click', () => playTestSound().catch(() => {}));
+  $('wzChromeOpen').addEventListener('click', async () => {
+    if (await addChrome()) goStep('chrome-dev');
+  });
+  $('wzChromeShow').addEventListener('click', () => sawApp.chrome.showFolder());
+  import('./wizard-art.js').then((m) => {
+    wizardArt = m;
+    render();
+  }).catch(() => {});
 }
 
 // ---------------------------------------------------------------------------
@@ -465,7 +817,7 @@ async function waitForCable(ms = 30000) {
 async function installCable() {
   if (!cableInstallerOn() || ['checking', 'downloading', 'verifying', 'installing', 'waiting'].includes(cableUi.stage)) return;
   cableUi = { stage: 'checking', message: '', pack: 0 };
-  openStep = 'stepCable';
+  if (!cableLabel && !(wz.open && wz.step === 'cable')) openWizard('cable'); // show how it's going
   render();
   const updating = Boolean(cableLabel); // the old cable stays in use until the PC restarts
   const r = await sawApp.cable.install();
@@ -496,11 +848,14 @@ async function autoCable() {
   cableInfo = await sawApp.cable.info();
   const rec = cableInfo.record || {};
   if (!cableLabel) {
+    // Mid-setup, the wizard's cable screen installs it when you get there.
+    if (wz.open && wz.step !== 'cable') return;
     if (rec.autoTried !== info.version) {
       await sawApp.cable.remember({ autoTried: info.version });
       installCable();
     } else if (rec.installedAt) {
       cableUi = { stage: rec.installedAt > cableInfo.bootedAt ? 'restart' : 'missing', message: '', pack: rec.installedPack || 0 };
+      if (!wz.open) openWizard('cable');
       render();
     }
     return;
@@ -551,12 +906,6 @@ function showConnectError(message) {
   $('connectError').hidden = !message;
 }
 
-function openHelp(open) {
-  $('routingHelp').hidden = !open;
-  $('helpToggle').setAttribute('aria-expanded', String(open));
-  $('helpToggle').textContent = open ? 'Hide' : 'How';
-}
-
 function connectLabel() {
   const call = !callReady();
   const g = !google.connected;
@@ -576,7 +925,7 @@ async function connectAll() {
       if (google.configured) await connectGoogle();
       else showGoogleSetup = true;
     }
-    if (!callReady()) openHelp(true);
+    if (!callReady() && !(wz.open && wz.step === 'cable')) openWizard(cableLabel ? 'speaker' : 'cable');
   } finally {
     connecting = false;
     render();
@@ -669,7 +1018,6 @@ function renderConnect() {
   $('connectAll').hidden = callOk && google.connected;
   $('connectAll').disabled = connecting || busyCable || google.signingIn;
   $('connectAll').textContent = connecting || google.signingIn ? 'Connecting…' : connectLabel();
-  $('callDone').hidden = !cableLabel || callOk;
 }
 
 // ---------------------------------------------------------------------------
@@ -1051,16 +1399,16 @@ async function checkUpdates() {
 // ---------------------------------------------------------------------------
 // The Chrome extension (optional, added separately)
 
+/** Copies the extension to its folder (path on the clipboard) and opens chrome://extensions. */
 async function addChrome() {
   const r = await sawApp.chrome.add();
+  $('wzChromeError').hidden = Boolean(r?.ok);
   if (!r?.ok) {
-    showNotice(`Couldn't prepare the Chrome extension: ${r?.error || 'unknown error'}`);
-    return;
+    $('wzChromeError').textContent = `Couldn't prepare the Chrome extension: ${r?.error || 'unknown error'}`;
+    return false;
   }
-  $('chromeFolder').textContent = r.folder;
-  $('chromeOpened').textContent = r.opened ? 'opened for you' : 'type chrome://extensions in Chrome’s address bar';
-  $('chromeHelp').hidden = false;
-  $('chromeHelp').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  wz.chrome = { folder: r.folder, opened: r.opened };
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -1302,7 +1650,7 @@ function render() {
   mirrorCall();
   const running = Boolean(pipeline);
   const missing = settings ? missingKeys(settings) : [];
-  renderSetup();
+  renderWizard();
   renderCableBanners();
   renderConnect();
   renderMic();
@@ -1366,25 +1714,7 @@ function wire() {
   $('stopBtn').addEventListener('click', () => stop('user'));
   $('pauseBtn').addEventListener('click', togglePause);
   $('openSettings').addEventListener('click', () => sawApp.openSettings());
-  $('setupHide').addEventListener('click', async () => {
-    await savePrefs({ setupHidden: true });
-    render();
-  });
-  for (const step of document.querySelectorAll('.step')) {
-    step.querySelector('.step-head').addEventListener('click', () => {
-      if (step.classList.contains('done')) return;
-      openStep = step.id;
-      render();
-      step.querySelector('input')?.focus();
-    });
-  }
-  for (const form of document.querySelectorAll('.key-form')) {
-    form.addEventListener('submit', (e) => {
-      e.preventDefault();
-      saveKey(form);
-    });
-  }
-  $('cableInstall').addEventListener('click', () => installCable());
+  wireWizard();
   $('cableUpdateBtn').addEventListener('click', () => installCable());
   $('deviceWarningBtn').addEventListener('click', () => sawApp.openSoundSettings());
   sawApp.cable.onProgress(({ stage, pack }) => {
@@ -1392,20 +1722,10 @@ function wire() {
     cableUi = { stage, message: '', pack: pack || cableUi.pack };
     render();
   });
-  $('cableCopy').addEventListener('click', async () => {
-    await navigator.clipboard.writeText(cableHelp().command || '').catch(() => {});
-    $('cableCopy').textContent = 'Copied';
-    setTimeout(() => ($('cableCopy').textContent = 'Copy command'), 1500);
-  });
-  $('helpToggle').addEventListener('click', () => openHelp($('routingHelp').hidden));
+  $('helpToggle').addEventListener('click', () => openWizard('speaker'));
   $('connectAll').addEventListener('click', connectAll);
   $('googleBtn').addEventListener('click', googleButton);
   $('googleClientForm').addEventListener('submit', saveGoogleClient);
-  $('callDone').addEventListener('click', async () => {
-    await savePrefs({ callDone: true });
-    openHelp(false);
-    render();
-  });
   $('liveNotes').addEventListener('change', async (e) => {
     await savePrefs({ liveNotes: e.target.checked });
     if (e.target.checked) startDoc();
@@ -1422,9 +1742,7 @@ function wire() {
   $('docOpen').addEventListener('click', () => docState?.url && sawApp.openUrl(docState.url));
   $('updateBtn').addEventListener('click', () => sawApp.updates.install());
   $('version').addEventListener('click', checkUpdates);
-  $('addChrome').addEventListener('click', addChrome);
-  $('chromeShow').addEventListener('click', () => sawApp.chrome.showFolder());
-  $('chromeClose').addEventListener('click', () => ($('chromeHelp').hidden = true));
+  $('addChrome').addEventListener('click', () => openWizard('chrome-open'));
   sawApp.google.onChange((g) => {
     google = { ...google, ...g };
     render();
@@ -1471,6 +1789,7 @@ function wire() {
     if (!changes.settings) return;
     settings = normalizeSettings(changes.settings.newValue);
     pipeline?.updateSettings(settings);
+    if (!settings.deepgramApiKey && !wz.open) openWizard('deepgram'); // the key was taken out
     if (liveDoc) liveDoc.keepNotes = Boolean(liveDoc.composer) && settings.liveNotesSummary !== false;
     // The map follows its switch mid-call; a new model applies from the next update.
     if (settings.enterpriseMap && settings.anthropicApiKey) {
@@ -1522,14 +1841,15 @@ async function init() {
   wire();
   info = await sawApp.info();
   if (info.testCable) CABLE = new RegExp(`${CABLE.source}|^${info.testCable.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
-  for (const block of document.querySelectorAll('.help-os')) {
-    block.hidden = ['darwin', 'win32', 'linux'].includes(info.platform) && block.dataset.os !== info.platform;
-  }
   $('shortcutHint').replaceChildren(...shortcutKeys());
+  $('wzShortcut').replaceChildren(...shortcutKeys());
   $('version').textContent = info.version ? `v${info.version}` : '';
   const stored = await chrome.storage.local.get(PREFS_KEY);
   prefs = { ...prefs, ...(stored[PREFS_KEY] || {}) };
   settings = await loadSettings();
+  // First run, a missing Deepgram key, or setup left half way: the wizard, where you left it.
+  const w = wzSaved();
+  if (!settings.deepgramApiKey || (w.step && !w.closed && !w.finished)) openWizard();
   refreshMapSummary().catch(() => {});
   cableInfo = await sawApp.cable.info();
   google = { ...google, ...(await sawApp.google.status()) };

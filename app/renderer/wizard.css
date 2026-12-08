@@ -1,0 +1,224 @@
+/* The setup wizard: full-window screens, one instruction each, with a drawn picture of
+   exactly what to click. Everything uses the tokens in extension/ui/base.css, so it
+   follows light and dark mode. */
+
+.wizard { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.wizard svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Progress: the chapter, "3 of 12" and one segment per screen */
+.wz-top { flex: none; display: flex; align-items: center; gap: 10px; padding: 2px 12px 0 20px; }
+.wz-progress { flex: 1; min-width: 0; display: grid; gap: 7px; }
+.wz-progress-text { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 500; color: var(--text-3); }
+#wzChapter { color: var(--text-2); }
+#wzCount { font-variant-numeric: tabular-nums; }
+.wz-bar { display: flex; gap: 4px; }
+.wz-bar i { flex: 1; height: 4px; border-radius: 99px; background: var(--track); transition: background-color 0.25s ease; }
+.wz-bar i.done { background: var(--accent); }
+.wz-bar i.now { background: var(--text); }
+
+.wz-body { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; padding: 16px 20px 10px; }
+.wz-screen { display: grid; gap: 12px; align-content: start; grid-template-columns: minmax(0, 1fr); animation: wz-in 0.28s ease both; }
+@keyframes wz-in { from { opacity: 0; transform: translateY(6px); } }
+.wz-screen h1 { font-size: 21px; line-height: 1.22; letter-spacing: -0.022em; margin-top: 6px; outline: none; text-wrap: balance; }
+.wz-screen h1 .cable-speaker { color: var(--accent-text); }
+.wz-kicker { margin: 6px 0 -8px; font-size: 12.5px; font-weight: 600; color: var(--accent-text); }
+.wz-text { font-size: 13.5px; line-height: 1.5; color: var(--text-2); text-wrap: pretty; }
+.wz-text a { color: var(--text); font-weight: 550; white-space: nowrap; }
+.wz-meta { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-3); }
+.wz-meta svg { width: 15px; height: 15px; }
+.wz-ok { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 550; color: var(--accent-text); }
+.wz-ok svg { width: 17px; height: 17px; stroke-width: 2.4; flex: none; }
+.wz-error { font-size: 12.5px; color: var(--danger); }
+.wz-note { font-size: 12.5px; line-height: 1.45; color: var(--text-2); background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 9px 11px; user-select: text; }
+.wz-note b { color: var(--text); font-weight: 550; }
+.wz-note code { display: block; margin-top: 6px; font-size: 11px; word-break: break-all; color: var(--text); }
+.wz-key input { height: 44px; padding: 0 14px; font-size: 14px; border-radius: 10px; user-select: text; }
+.wz-actions { display: grid; }
+.btn-big { height: 44px; border-radius: 10px; font-size: 14px; }
+.wz-busy { display: flex; align-items: center; gap: 10px; padding: 11px 12px; font-size: 13px; line-height: 1.4; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.wz-wait { display: flex; align-items: center; gap: 9px; font-size: 12.5px; color: var(--text-2); }
+.wz-term code { display: block; padding: 10px 12px; font-size: 11.5px; line-height: 1.5; word-break: break-all; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; user-select: text; }
+.wz-tabs { display: grid; width: 100%; }
+.wz-tabs button { padding: 8px 6px; font-size: 13px; }
+.wz-tabs button[aria-selected="true"] { background: var(--seg-on); color: var(--text); box-shadow: var(--seg-shadow); }
+.wz-path { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.wz-path .crumb { padding: 4px 10px; border-radius: 99px; font-size: 12.5px; font-weight: 550; background: var(--panel); border: 1px solid var(--line-2); }
+.wz-path .crumb:last-child { background: var(--accent-soft); border-color: transparent; color: var(--accent-text); }
+.wz-path svg { width: 13px; height: 13px; color: var(--text-3); stroke-width: 2.2; }
+.wz-field { display: flex; gap: 8px; }
+.wz-field select { flex: 1; min-width: 0; height: 40px; border-radius: 10px; }
+.wz-field .btn { height: 40px; border-radius: 10px; }
+
+.wz-foot { flex: none; display: flex; align-items: center; gap: 14px; padding: 12px 20px 16px; border-top: 1px solid var(--line); }
+.wz-foot #wzBack { height: 40px; padding: 0 12px 0 6px; gap: 2px; }
+.wz-foot #wzBack svg { width: 18px; height: 18px; }
+.wz-next { height: 40px; min-width: 112px; border-radius: 10px; font-size: 14px; }
+.wz-foot .link { font-size: 13px; }
+
+/* The picture on each screen */
+.wz-pic {
+  position: relative;
+  min-height: 196px;
+  padding: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background:
+    radial-gradient(color-mix(in srgb, var(--text-3) 22%, transparent) 1px, transparent 1.3px) 0 0 / 14px 14px,
+    radial-gradient(120% 90% at 50% 0%, var(--accent-soft), transparent 70%),
+    var(--sunken);
+  user-select: none;
+}
+.pic-variant { display: none; }
+.pic-variant.on { display: flex; align-items: center; justify-content: center; gap: 12px; width: 100%; }
+
+/* What to click: a pulsing ring and a pointer */
+.hl { position: relative; outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; animation: hl-pulse 1.8s ease-out infinite; }
+@keyframes hl-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 50%, transparent); }
+  70%, 100% { box-shadow: 0 0 0 10px transparent; }
+}
+.hl-click::after {
+  content: "";
+  position: absolute;
+  right: -11px;
+  bottom: -16px;
+  width: 17px;
+  height: 21px;
+  z-index: 3;
+  pointer-events: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 17 21'%3E%3Cpath d='M1.5 1.5v15.2l4-3.8 2.9 6.6 2.8-1.2-2.9-6.5 5.6-.2z' fill='%2317171a' stroke='%23fff' stroke-width='1.4' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat center / contain;
+  filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.35));
+}
+.hl-text { padding: 0 2px; border-radius: 3px; background: rgba(61, 220, 151, 0.18); color: #3ddc97; }
+
+/* Drawn windows, kept generic: no logos or copied app artwork */
+.mk-win { position: relative; font-size: 11px; line-height: 1.3; color: var(--text); text-align: left; background: var(--panel); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: var(--shadow-pop); }
+.mk-browser { width: 100%; max-width: 300px; }
+.mk-chrome { display: flex; align-items: center; gap: 5px; padding: 7px 9px; border-bottom: 1px solid var(--line); }
+.mk-chrome > i { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--line-2); }
+.mk-url { flex: 1; min-width: 0; margin-left: 6px; padding: 3px 9px; border-radius: 99px; font-size: 10.5px; color: var(--text-2); background: var(--sunken); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mk-url.hl { overflow: visible; color: var(--text); font-weight: 550; border-radius: 99px; }
+.mk-title { margin-left: 6px; font-size: 11px; font-weight: 600; color: var(--text-2); }
+.mk-page { padding: 11px 12px 13px; }
+.mk-cols { display: flex; gap: 10px; }
+.mk-side { list-style: none; margin: 0; padding: 0; width: 78px; flex: none; display: grid; gap: 2px; align-content: start; color: var(--text-2); }
+.mk-side li { padding: 4px 7px; border-radius: 5px; font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mk-side li.on { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.mk-main { flex: 1; min-width: 0; display: grid; gap: 8px; align-content: start; justify-items: start; }
+.mk-h { font-size: 12.5px; font-weight: 650; }
+.mk-btn { position: relative; display: inline-flex; align-items: center; height: 24px; padding: 0 10px; border-radius: 6px; font-size: 10.5px; font-weight: 550; white-space: nowrap; background: var(--primary); color: var(--on-primary); }
+.mk-btn.ghost { background: var(--sunken); color: var(--text-2); border: 1px solid var(--line-2); }
+.mk-keyrow { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--sunken); }
+.mk-dots { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; font-family: var(--mono); color: var(--text-3); }
+.mk-copy { font-weight: 600; color: var(--text-2); }
+.mk-sub { font-size: 10px; color: var(--text-3); }
+.mk-row { display: flex; gap: 6px; margin-top: 6px; }
+.mk-step { position: absolute; top: -9px; left: -9px; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; font-size: 11px; font-weight: 700; background: var(--text); color: var(--bg); box-shadow: 0 0 0 3px var(--sunken); }
+
+/* Welcome: what you hear instead */
+.pic-welcome { flex-direction: column; align-items: stretch; gap: 4px; padding: 16px 28px; }
+.bubble { max-width: 250px; padding: 8px 12px; border-radius: 14px; font-size: 12.5px; line-height: 1.35; background: var(--panel); border: 1px solid var(--line-2); box-shadow: var(--shadow-xs); }
+.bubble small { display: block; margin-bottom: 1px; font-size: 10.5px; font-weight: 600; color: var(--text-3); }
+.bubble.rude { align-self: flex-start; border-bottom-left-radius: 4px; color: var(--text-3); }
+.bubble.rude s { text-decoration-color: color-mix(in srgb, var(--danger) 55%, transparent); }
+.bubble.kind { align-self: flex-end; border-bottom-right-radius: 4px; background: color-mix(in srgb, var(--accent) 14%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+.bubble.kind small { color: var(--accent-text); }
+.bubble.small { font-size: 12px; }
+.pic-arrow { align-self: center; width: 22px; height: 22px; color: var(--accent); stroke-width: 2.2 !important; }
+
+/* Windows: the two prompts; Mac: download, then install */
+.mk-dialog { width: 148px; padding: 22px 11px 12px; display: grid; gap: 5px; align-content: start; justify-items: start; }
+.mk-dialog b { font-size: 11px; line-height: 1.3; }
+.mk-file { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 8px; background: var(--accent-soft); color: var(--accent-text); }
+.mk-file svg { width: 18px; height: 18px; }
+
+/* Linux: the terminal (dark in both themes, as terminals are) */
+.mk-term { width: 100%; max-width: 310px; background: #141417; border-color: #2a2a30; color: #e8e8ea; }
+.mk-term .mk-chrome { border-color: #2a2a30; }
+.mk-term .mk-chrome > i { background: #3a3a42; }
+.mk-term .mk-title { color: #a0a0a9; }
+.mk-term-body { min-height: 84px; padding: 12px; font: 10.5px/1.55 var(--mono); }
+.mk-prompt { color: #3ddc97; }
+.mk-caret { display: inline-block; width: 6px; height: 12px; margin-left: 2px; vertical-align: -2px; background: #e8e8ea; animation: caret 1s steps(1) infinite; }
+@keyframes caret { 50% { opacity: 0; } }
+
+/* Found, and restart */
+.pic-found { flex-direction: column; gap: 12px !important; }
+.big-tick { width: 58px; height: 58px; display: grid; place-items: center; border-radius: 50%; background: var(--accent); color: #fff; box-shadow: 0 0 0 8px var(--accent-soft); }
+.big-tick svg { width: 30px; height: 30px; stroke-width: 2.6; }
+@media (prefers-color-scheme: dark) { .big-tick { color: #0b0b0c; } }
+.mk-chip { max-width: 100%; padding: 5px 12px; border-radius: 99px; font: 500 12px/1.3 var(--mono); background: var(--panel); border: 1px solid var(--line-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mk-menu { width: 180px; padding: 6px; display: grid; gap: 2px; }
+.mk-item { position: relative; display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 6px; font-size: 11.5px; color: var(--text-2); }
+.mk-item svg { width: 14px; height: 14px; }
+.mk-item.hl { color: var(--text); font-weight: 600; background: var(--accent-soft); }
+
+/* The call app's audio settings */
+.pic-speaker { padding: 14px 12px; }
+.mk-settings { width: 100%; max-width: 320px; }
+.mk-settings .mk-cols { padding: 10px; }
+.mk-label { margin-bottom: -5px; font-size: 10px; font-weight: 600; color: var(--text-3); }
+.mk-select { position: relative; width: 100%; border: 1px solid var(--line-2); border-radius: 6px; background: var(--field); }
+.mk-select.open { box-shadow: var(--shadow-pop); }
+.mk-val { display: block; padding: 5px 24px 5px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: var(--chevron) no-repeat right 5px center / 12px; }
+.mk-list { list-style: none; margin: 0; padding: 3px; display: grid; gap: 1px; border-top: 1px solid var(--line); }
+.mk-list li { padding: 4px 6px; border-radius: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); }
+.mk-list li.hl { overflow: visible; outline-offset: 1px; background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+
+/* Test: the cable's live level */
+.pic-test { flex-direction: column; gap: 14px; }
+.meter-big { display: flex; align-items: center; gap: 4px; height: 96px; }
+.meter-big i { width: 7px; border-radius: 4px; background: var(--track); transition: background-color 0.08s linear; }
+.meter-big i.on { background: var(--accent); }
+.meter-state { font-size: 12.5px; font-weight: 550; color: var(--text-2); }
+.pic-test.heard .meter-state { color: var(--accent-text); }
+.pic-test.off .meter-big { opacity: 0.4; }
+
+/* Headphones */
+.pic-output { gap: 16px; }
+.pic-phones { width: 92px; height: 92px; color: var(--text); stroke-width: 3.2 !important; }
+.pic-phones rect { fill: var(--accent-soft); }
+
+/* Chrome's extensions page */
+.mk-ext { display: grid; gap: 8px; }
+.mk-card { height: 26px; border-radius: 6px; background: var(--sunken); border: 1px solid var(--line); }
+.mk-exthead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mk-dev { display: inline-flex; align-items: center; gap: 6px; padding: 3px 5px; font-size: 10.5px; font-weight: 550; }
+.mk-toggle { position: relative; width: 24px; height: 14px; border-radius: 99px; background: var(--accent); }
+.mk-toggle::after { content: ""; position: absolute; top: 2px; right: 2px; width: 10px; height: 10px; border-radius: 50%; background: #fff; }
+
+/* Drag the folder onto the page */
+.pic-drag { justify-content: space-between; padding: 22px 14px 16px; }
+.mk-folderwin { width: 128px; padding-bottom: 12px; }
+.mk-folder { margin: 12px auto 0; width: 96px; padding: 6px 4px; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 10.5px; font-weight: 600; text-align: center; }
+.mk-folder svg { width: 40px; height: 40px; fill: #f5c451; stroke: #c99a2e; stroke-width: 1; }
+.mk-drop { width: 150px; }
+.mk-drop .mk-page { padding: 8px; }
+.mk-dropzone { height: 80px; display: grid; place-items: center; border: 2px dashed color-mix(in srgb, var(--accent) 60%, transparent); border-radius: 8px; color: var(--accent-text); font-weight: 600; background: var(--accent-soft); }
+.pic-drag-arrow { position: absolute; top: 12px; left: 50%; width: 76px; height: 38px; transform: translateX(-46%); z-index: 4; color: var(--accent); stroke-width: 2.4 !important; }
+.pic-drag-arrow path:first-child { stroke-dasharray: 4 5; }
+
+/* Pin it */
+.mk-pin { height: 150px; }
+.mk-puzzle { width: 22px; height: 22px; flex: none; display: grid; place-items: center; border-radius: 50%; color: var(--text-2); }
+.mk-puzzle svg { width: 15px; height: 15px; }
+.mk-pinmenu { position: absolute; top: 40px; right: 8px; width: 196px; padding: 8px; display: grid; gap: 6px; background: var(--panel); border: 1px solid var(--line-2); border-radius: 8px; box-shadow: var(--shadow-pop); }
+.mk-pinrow { display: flex; align-items: center; gap: 7px; padding: 5px 6px; border-radius: 6px; font-weight: 550; background: var(--sunken); }
+.mk-mark { width: 16px; height: 16px; flex: none; stroke: none !important; }
+.mk-mark path { stroke: #18181b; }
+.mk-pinbtn { margin-left: auto; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; color: var(--accent-text); }
+.mk-pinbtn svg { width: 13px; height: 13px; }
+
+/* Done */
+.mk-start { display: inline-flex; align-items: center; gap: 9px; height: 46px; padding: 0 24px; border-radius: 12px; font-size: 14px; font-weight: 600; background: var(--primary); color: var(--on-primary); }
+.mk-start svg { width: 14px; height: 14px; fill: currentColor; stroke: none; }
+
+@media (max-height: 640px) {
+  .wz-pic { min-height: 150px; }
+  .wz-screen h1 { font-size: 19px; }
+}

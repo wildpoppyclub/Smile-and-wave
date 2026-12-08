@@ -6,6 +6,7 @@
     <title>Smile &amp; Wave</title>
     <link rel="stylesheet" href="/extension/ui/base.css" />
     <link rel="stylesheet" href="app.css" />
+    <link rel="stylesheet" href="wizard.css" />
     <script src="chrome-bridge.js"></script>
   </head>
   <body>
@@ -13,78 +14,302 @@
       <svg class="mark" viewBox="10 12 108 108" aria-hidden="true"><defs><clipPath id="saw-mark-b"><path d="M14 120 V119 C14 98 36 87 64 87 C92 87 114 98 114 119 V120 Z"/></clipPath></defs> <path d="M14 120 V119 C14 98 36 87 64 87 C92 87 114 98 114 119 V120 Z" fill="#8e929b"/> <g clip-path="url(#saw-mark-b)"> <path d="M50.5 87 L64 115 L77.5 87 Z" fill="#f4f4f6"/> <path d="M60.2 88 H67.8 L69.4 106 L64 112 L58.6 106 Z" fill="#3ddc97"/> </g> <circle cx="64" cy="48" r="31" fill="#ffd23f"/> <ellipse cx="53" cy="41" rx="4.6" ry="7.4" fill="#18181b"/> <ellipse cx="75" cy="41" rx="4.6" ry="7.4" fill="#18181b"/> <path d="M44 54 Q64 79 84 54" fill="none" stroke="#18181b" stroke-width="6.4" stroke-linecap="round"/></svg>
       <span class="appname">Smile &amp; Wave</span>
       <span class="spacer"></span>
+      <button id="openSetup" class="title-btn" type="button" title="Go through setup again, step by step">Setup</button>
       <button id="openSettings" class="icon-btn" title="Settings" aria-label="Settings">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
       </button>
     </header>
 
-    <main class="appwin">
-      <section id="setupCard" class="setup card" aria-labelledby="setupTitle" hidden>
-        <div class="setup-head">
-          <h2 id="setupTitle">Set up</h2>
-          <span id="setupCount" class="count"></span>
-          <span class="spacer"></span>
-          <button id="setupHide" class="icon-btn" title="Hide" aria-label="Hide setup" hidden>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg>
-          </button>
+    <!-- First-run setup: full-window screens, one instruction each (see "Setup wizard" in app.js).
+         The pictures are drawn here, not screenshots: they follow light/dark mode and the OS. -->
+    <section id="wizard" class="wizard" aria-labelledby="wzChapter" hidden>
+      <div class="wz-top">
+        <div class="wz-progress">
+          <div class="wz-progress-text"><span id="wzChapter"></span><span id="wzCount"></span></div>
+          <div id="wzBar" class="wz-bar" role="progressbar" aria-label="Setup progress" aria-valuemin="1"></div>
         </div>
-        <ol class="steps">
-          <li class="step" id="stepDeepgram">
-            <button class="step-head" type="button" aria-expanded="false">
-              <span class="tick" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 12.5l4 4 8-9"/></svg></span>
-              <strong>Transcription key</strong>
-              <span class="tag">Required</span>
-              <span class="state">Saved</span>
-            </button>
-            <div class="step-body">
-              <p class="step-text">Deepgram turns the call into text as people talk. <a href="https://console.deepgram.com/" target="_blank" rel="noopener">Get a key</a></p>
-              <form class="key-form" data-key="deepgramApiKey">
-                <input type="password" placeholder="Paste your Deepgram key" autocomplete="off" spellcheck="false" aria-label="Deepgram API key" />
-                <button class="btn btn-primary btn-small" type="submit">Save</button>
-              </form>
-              <p class="step-error" role="alert" hidden></p>
-            </div>
-          </li>
-          <li class="step" id="stepClaude">
-            <button class="step-head" type="button" aria-expanded="false">
-              <span class="tick" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 12.5l4 4 8-9"/></svg></span>
-              <strong>Rewriting key</strong>
-              <span class="tag">Recommended</span>
-              <span class="state">Saved</span>
-            </button>
-            <div class="step-body">
-              <p class="step-text">Claude rewrites each line politely. Without it, only swearing is filtered out. <a href="https://platform.claude.com/" target="_blank" rel="noopener">Get a key</a></p>
-              <form class="key-form" data-key="anthropicApiKey">
-                <input type="password" placeholder="sk-ant-…" autocomplete="off" spellcheck="false" aria-label="Claude API key" />
-                <button class="btn btn-primary btn-small" type="submit">Save</button>
-              </form>
-              <p class="step-error" role="alert" hidden></p>
-            </div>
-          </li>
-          <li class="step" id="stepCable">
-            <button class="step-head" type="button" aria-expanded="false">
-              <span class="tick" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 12.5l4 4 8-9"/></svg></span>
-              <strong>Virtual audio cable</strong>
-              <span class="tag">Free driver</span>
-              <span class="state">Found</span>
-            </button>
-            <div class="step-body">
-              <p class="step-text" id="cableText"></p>
-              <p class="cable-progress" id="cableProgress" role="status" hidden><span class="spinner" aria-hidden="true"></span><span id="cableStage"></span></p>
-              <div class="step-actions">
-                <button id="cableInstall" class="btn btn-primary btn-small" type="button" hidden>Install VB-CABLE</button>
-                <a id="cableLink" class="btn btn-primary btn-small" href="https://vb-audio.com/Cable/" target="_blank" rel="noopener">
-                  <span id="cableLinkLabel">Download VB-CABLE</span>
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 16 16 8M9.5 8H16v6.5"/></svg>
-                </a>
-                <button id="cableCopy" class="btn btn-primary btn-small" type="button" hidden>Copy command</button>
-              </div>
-              <p class="credit" id="cableCredit" hidden>VB-CABLE is made by VB-Audio, <a href="https://vb-cable.com/" target="_blank" rel="noopener">www.vb-cable.com</a>. It is donationware: all participations are welcome.</p>
-            </div>
-          </li>
-        </ol>
-      </section>
+        <button id="wzClose" class="icon-btn" type="button" title="Close setup (Esc)" aria-label="Close setup">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg>
+        </button>
+      </div>
 
+      <div id="wzBody" class="wz-body">
+        <!-- 1. Welcome -->
+        <div class="wz-screen" data-screen="welcome">
+          <div class="wz-pic pic-welcome" aria-hidden="true">
+            <div class="bubble rude"><small>They say</small><s>This is useless. Fix it, NOW!</s></div>
+            <svg class="pic-arrow" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></svg>
+            <div class="bubble kind"><small>You hear</small>I'm not happy with this yet. Could you fix it soon?</div>
+          </div>
+          <h1 tabindex="-1">Welcome to Smile &amp; Wave</h1>
+          <p class="wz-text">It listens to your call and says what the other side says again, in calm and polite words, as they speak.</p>
+          <p class="wz-meta"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>Takes about 3 minutes</p>
+        </div>
+
+        <!-- 2. Deepgram key -->
+        <div class="wz-screen" data-screen="deepgram">
+          <div class="wz-pic" aria-hidden="true">
+            <div class="mk-win mk-browser">
+              <div class="mk-chrome"><i></i><i></i><i></i><span class="mk-url">console.deepgram.com</span></div>
+              <div class="mk-page mk-cols">
+                <ul class="mk-side"><li>Overview</li><li class="on">API Keys</li><li>Usage</li><li>Billing</li></ul>
+                <div class="mk-main">
+                  <b class="mk-h">API Keys</b>
+                  <span class="mk-btn hl hl-click">Create a new API key</span>
+                  <span class="mk-keyrow"><span class="mk-dots">••••••••••••••</span><span class="mk-copy">Copy</span></span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <h1 tabindex="-1">Paste your Deepgram key</h1>
+          <p class="wz-text">Deepgram writes down what people say. <a href="https://console.deepgram.com/" target="_blank" rel="noopener">Get a free key</a>, copy it and paste it here.</p>
+          <form id="wzDeepgramForm" class="wz-key" data-key="deepgramApiKey">
+            <input id="wzDeepgramKey" type="password" placeholder="Paste your Deepgram key" autocomplete="off" spellcheck="false" aria-label="Deepgram key" aria-describedby="wzDeepgramError" />
+          </form>
+          <p id="wzDeepgramSaved" class="wz-ok" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12.5l4 4 8-9"/></svg>Key saved. Paste a new one to replace it.</p>
+          <p id="wzDeepgramError" class="wz-error" role="alert" hidden></p>
+        </div>
+
+        <!-- 3. Claude key -->
+        <div class="wz-screen" data-screen="claude">
+          <div class="wz-pic" aria-hidden="true">
+            <div class="mk-win mk-browser">
+              <div class="mk-chrome"><i></i><i></i><i></i><span class="mk-url">platform.claude.com</span></div>
+              <div class="mk-page mk-cols">
+                <ul class="mk-side"><li>Dashboard</li><li>Workbench</li><li class="on">API keys</li><li>Billing</li></ul>
+                <div class="mk-main">
+                  <b class="mk-h">API keys</b>
+                  <span class="mk-btn hl hl-click">Create key</span>
+                  <span class="mk-keyrow"><span class="mk-dots">sk-ant-••••••••</span><span class="mk-copy">Copy</span></span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <h1 tabindex="-1">Paste your Claude key</h1>
+          <p class="wz-text">Recommended. Claude rewrites each line politely; without it, only swearing is filtered out. <a href="https://platform.claude.com/" target="_blank" rel="noopener">Get a key</a></p>
+          <form id="wzClaudeForm" class="wz-key" data-key="anthropicApiKey">
+            <input id="wzClaudeKey" type="password" placeholder="sk-ant-…" autocomplete="off" spellcheck="false" aria-label="Claude key" aria-describedby="wzClaudeError" />
+          </form>
+          <p id="wzClaudeSaved" class="wz-ok" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12.5l4 4 8-9"/></svg>Key saved. Paste a new one to replace it.</p>
+          <p id="wzClaudeError" class="wz-error" role="alert" hidden></p>
+        </div>
+
+        <!-- 4. The virtual cable (per OS; Windows installs it for you) -->
+        <div class="wz-screen" data-screen="cable">
+          <div class="wz-pic" aria-hidden="true">
+            <div class="pic-variant pic-two" data-pic="win" id="wzArtCable">
+              <div class="mk-win mk-dialog">
+                <span class="mk-step">1</span>
+                <b>Allow this app to make changes to your device?</b>
+                <span class="mk-sub">VB-Audio Virtual Cable</span>
+                <span class="mk-row"><span class="mk-btn hl hl-click">Yes</span><span class="mk-btn ghost">No</span></span>
+              </div>
+              <div class="mk-win mk-dialog">
+                <span class="mk-step">2</span>
+                <b>Install this device software?</b>
+                <span class="mk-sub">VB-Audio Software</span>
+                <span class="mk-row"><span class="mk-btn hl hl-click">Install</span><span class="mk-btn ghost">Don't</span></span>
+              </div>
+            </div>
+            <div class="pic-variant pic-two" data-pic="mac">
+              <div class="mk-win mk-dialog">
+                <span class="mk-step">1</span>
+                <span class="mk-file"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 19h14"/></svg></span>
+                <b>BlackHole 2ch</b>
+                <span class="mk-sub">Free download</span>
+              </div>
+              <div class="mk-win mk-dialog">
+                <span class="mk-step">2</span>
+                <span class="mk-file pkg"><svg viewBox="0 0 24 24"><path d="M4 8l8-4 8 4v8l-8 4-8-4z M4 8l8 4 8-4M12 12v8"/></svg></span>
+                <b>BlackHole2ch.pkg</b>
+                <span class="mk-row"><span class="mk-btn hl hl-click">Install</span></span>
+              </div>
+            </div>
+            <div class="pic-variant" data-pic="linux">
+              <div class="mk-win mk-term">
+                <div class="mk-chrome"><i></i><i></i><i></i><span class="mk-title">Terminal</span></div>
+                <div class="mk-term-body"><span class="mk-prompt">$</span> <span class="hl-text">pactl load-module module-null-sink sink_name=virtual_cable …</span><span class="mk-caret"></span></div>
+              </div>
+            </div>
+            <div class="pic-variant pic-found" data-pic="found">
+              <span class="big-tick"><svg viewBox="0 0 24 24"><path d="M6 12.5l4 4 8-9"/></svg></span>
+              <span class="mk-chip" id="wzCableFound"></span>
+            </div>
+            <div class="pic-variant" data-pic="restart">
+              <div class="mk-win mk-menu">
+                <span class="mk-item"><svg viewBox="0 0 24 24"><path d="M6 6.5a8 8 0 1 0 12 0M12 3v8"/></svg>Sleep</span>
+                <span class="mk-item"><svg viewBox="0 0 24 24"><path d="M6 6.5a8 8 0 1 0 12 0M12 3v8"/></svg>Shut down</span>
+                <span class="mk-item hl hl-click"><svg viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.1-5M19 4v4h-4"/></svg>Restart</span>
+              </div>
+            </div>
+          </div>
+          <h1 tabindex="-1" id="wzCableTitle">Install the virtual cable</h1>
+          <p class="wz-text" id="wzCableText"></p>
+          <div class="wz-term" id="wzCableCmdBox" hidden><code id="wzCableCmd"></code></div>
+          <p class="wz-busy" id="wzCableBusy" role="status" hidden><span class="spinner" aria-hidden="true"></span><span id="wzCableStage"></span></p>
+          <div class="wz-actions">
+            <button id="wzCableInstall" class="btn btn-primary btn-big" type="button" hidden>Install VB-CABLE</button>
+            <a id="wzCableLink" class="btn btn-primary btn-big" href="https://existential.audio/blackhole/" target="_blank" rel="noopener" hidden>
+              <span id="wzCableLinkLabel">Download BlackHole 2ch</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 16 16 8M9.5 8H16v6.5"/></svg>
+            </a>
+            <button id="wzCableCopy" class="btn btn-primary btn-big" type="button" hidden>Copy command</button>
+          </div>
+          <p class="wz-wait" id="wzCableWait" hidden><span class="dot live" aria-hidden="true"></span><span id="wzCableWaitText"></span></p>
+          <p class="credit" id="wzCableCredit" hidden>VB-CABLE is made by VB-Audio, <a href="https://vb-cable.com/" target="_blank" rel="noopener">www.vb-cable.com</a>. It is donationware: all participations are welcome.</p>
+        </div>
+
+        <!-- 5. The call app's speaker → the cable, one app at a time -->
+        <div class="wz-screen" data-screen="speaker">
+          <div class="wz-tabs segmented" role="tablist" aria-label="Your call app">
+            <button role="tab" data-app="zoom" id="wzTab-zoom" aria-controls="wzSpeakerPic">Zoom</button>
+            <button role="tab" data-app="teams" id="wzTab-teams" aria-controls="wzSpeakerPic">Teams</button>
+            <button role="tab" data-app="meet" id="wzTab-meet" aria-controls="wzSpeakerPic">Meet</button>
+            <button role="tab" data-app="other" id="wzTab-other" aria-controls="wzSpeakerPic">Other</button>
+          </div>
+          <div class="wz-pic pic-speaker" id="wzSpeakerPic" role="tabpanel">
+            <div class="mk-win mk-settings" aria-hidden="true">
+              <div class="mk-chrome"><i></i><i></i><i></i><span class="mk-title" id="mkSpkTitle">Settings</span></div>
+              <div class="mk-cols">
+                <ul class="mk-side" id="mkSpkSide"></ul>
+                <div class="mk-main">
+                  <span class="mk-label">Speaker</span>
+                  <div class="mk-select open">
+                    <span class="mk-val" id="mkSpkNow"></span>
+                    <ul class="mk-list">
+                      <li id="mkSpkOther1"></li>
+                      <li class="hl hl-click"><span class="cable-speaker"></span></li>
+                      <li>Headphones</li>
+                    </ul>
+                  </div>
+                  <span class="mk-label">Microphone</span>
+                  <div class="mk-select"><span class="mk-val">Your microphone</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <h1 tabindex="-1">Set the speaker to <span class="cable-speaker"></span></h1>
+          <p class="wz-path" id="wzSpkPath" aria-label="Where to click"></p>
+          <p class="wz-text">Leave the microphone on your real microphone. The other side hears you as normal.</p>
+          <p class="wz-note" id="wzMeetHint" hidden>In Chrome, the Chrome extension (a few steps on) handles Google Meet without the cable.</p>
+        </div>
+
+        <!-- 6. Test: the live level of the cable -->
+        <div class="wz-screen" data-screen="test">
+          <div class="wz-pic pic-test" aria-hidden="true">
+            <div class="meter-big" id="wzMeter"></div>
+            <span class="meter-state" id="wzMeterState">Waiting for sound…</span>
+          </div>
+          <h1 tabindex="-1">Play any sound in your call app</h1>
+          <p class="wz-text">For example, Zoom's “Test speaker” (Settings ▸ Audio). The bars move when the sound gets here.</p>
+          <p id="wzTestOk" class="wz-ok" role="status" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12.5l4 4 8-9"/></svg>Sound is coming through. It works!</p>
+          <p id="wzTestNoCable" class="wz-note" hidden>The virtual cable isn't set up yet. Go back to set it up, or skip the test for now.</p>
+        </div>
+
+        <!-- 7. Where the polite voice plays -->
+        <div class="wz-screen" data-screen="output">
+          <div class="wz-pic pic-output" aria-hidden="true">
+            <svg class="pic-phones" viewBox="0 0 64 64"><path d="M12 38v-6a20 20 0 0 1 40 0v6"/><rect x="8" y="36" width="11" height="18" rx="4"/><rect x="45" y="36" width="11" height="18" rx="4"/></svg>
+            <div class="bubble kind small">“Could you fix it soon?”</div>
+          </div>
+          <h1 tabindex="-1">Choose where you hear the polite voice</h1>
+          <p class="wz-text">Headphones are best: then the people on the call never hear it.</p>
+          <div class="wz-field">
+            <select id="wzOutput" aria-label="Play the polite voice to"></select>
+            <button id="wzTone" class="btn btn-secondary" type="button">Play a test sound</button>
+          </div>
+        </div>
+
+        <!-- 8a. Chrome: open the extensions page -->
+        <div class="wz-screen" data-screen="chrome-open">
+          <div class="wz-pic" aria-hidden="true">
+            <div class="mk-win mk-browser">
+              <div class="mk-chrome"><i></i><i></i><i></i><span class="mk-url hl">chrome://extensions</span></div>
+              <div class="mk-page mk-ext">
+                <b class="mk-h">Extensions</b>
+                <span class="mk-card"></span><span class="mk-card"></span>
+              </div>
+            </div>
+          </div>
+          <h1 tabindex="-1">Open Chrome's extensions page</h1>
+          <p class="wz-text">Optional. The Chrome extension does the same for Google Meet and other calls in Chrome, with no cable.</p>
+          <div class="wz-actions"><button id="wzChromeOpen" class="btn btn-primary btn-big" type="button">Open Chrome's extensions page</button></div>
+          <p id="wzChromeError" class="wz-error" role="alert" hidden></p>
+        </div>
+
+        <!-- 8b. Developer mode -->
+        <div class="wz-screen" data-screen="chrome-dev">
+          <div class="wz-pic" id="wzArtDev" aria-hidden="true">
+            <div class="mk-win mk-browser">
+              <div class="mk-chrome"><i></i><i></i><i></i><span class="mk-url">chrome://extensions</span></div>
+              <div class="mk-page mk-ext">
+                <div class="mk-exthead"><b class="mk-h">Extensions</b><span class="mk-dev hl hl-click">Developer mode <span class="mk-toggle"></span></span></div>
+                <span class="mk-card"></span><span class="mk-card"></span>
+              </div>
+            </div>
+          </div>
+          <h1 tabindex="-1">Turn on Developer mode, top right</h1>
+          <p class="wz-text">It's the switch at the top right of Chrome's extensions page.</p>
+          <p class="wz-note" id="wzChromeNotOpened" hidden>Page not open? Type <b>chrome://extensions</b> in Chrome's address bar.</p>
+        </div>
+
+        <!-- 8c. Drag the folder in -->
+        <div class="wz-screen" data-screen="chrome-drag">
+          <div class="wz-pic pic-drag" id="wzArtDrag" aria-hidden="true">
+            <div class="mk-win mk-folderwin">
+              <div class="mk-chrome"><i></i><i></i><i></i></div>
+              <span class="mk-folder hl"><svg viewBox="0 0 24 24"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4l2 2h9A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>Chrome extension</span>
+            </div>
+            <svg class="pic-drag-arrow" viewBox="0 0 80 40"><path d="M4 30 C 26 4, 52 4, 74 22"/><path d="M64 22h10v-10"/></svg>
+            <div class="mk-win mk-browser mk-drop">
+              <div class="mk-chrome"><i></i><i></i><i></i><span class="mk-url">chrome://extensions</span></div>
+              <div class="mk-page"><span class="mk-dropzone">Drop here</span></div>
+            </div>
+          </div>
+          <h1 tabindex="-1">Drag the “Chrome extension” folder onto that page</h1>
+          <div class="wz-actions"><button id="wzChromeShow" class="btn btn-primary btn-big" type="button">Show folder</button></div>
+          <p class="wz-note">Chrome says “Manifest file is missing”? The “Smile &amp; Wave” folder was picked: drag the <b>Chrome extension</b> folder inside it.</p>
+          <p class="wz-note" id="wzChromePathBox" hidden>Or click <b>Load unpacked</b> in Chrome and paste this path (it's copied): <code id="wzChromeFolder"></code></p>
+        </div>
+
+        <!-- 8d. Pin it -->
+        <div class="wz-screen" data-screen="chrome-pin">
+          <div class="wz-pic" id="wzArtPin" aria-hidden="true">
+            <div class="mk-win mk-browser mk-pin">
+              <div class="mk-chrome"><i></i><i></i><i></i><span class="mk-url">meet.google.com</span>
+                <span class="mk-puzzle hl"><svg viewBox="0 0 24 24"><path d="M9 4.5a2 2 0 0 1 4 0V6h4v4h-1.5a2 2 0 0 0 0 4H17v4h-4v-1.5a2 2 0 0 0-4 0V18H5v-4h1.5a2 2 0 0 0 0-4H5V6h4z"/></svg></span>
+              </div>
+              <div class="mk-pinmenu">
+                <span class="mk-sub">Extensions</span>
+                <span class="mk-pinrow"><svg class="mk-mark" viewBox="10 12 108 108"><circle cx="64" cy="60" r="44" fill="#ffd23f"/><ellipse cx="50" cy="52" rx="5" ry="8" fill="#18181b"/><ellipse cx="78" cy="52" rx="5" ry="8" fill="#18181b"/><path d="M42 70 Q64 96 86 70" fill="none" stroke="#18181b" stroke-width="7" stroke-linecap="round"/></svg>Smile &amp; Wave<span class="mk-pinbtn hl hl-click"><svg viewBox="0 0 24 24"><path d="M9 4h6l-1 5 3 3v2H7v-2l3-3zM12 14v6"/></svg></span></span>
+              </div>
+            </div>
+          </div>
+          <h1 tabindex="-1">Pin it to Chrome's toolbar</h1>
+          <p class="wz-text">Click the puzzle piece at the top right of Chrome, then the pin next to Smile &amp; Wave.</p>
+        </div>
+
+        <!-- 9. Done -->
+        <div class="wz-screen" data-screen="done">
+          <div class="wz-pic pic-done" aria-hidden="true">
+            <span class="mk-start hl hl-click"><svg viewBox="0 0 24 24"><path d="M8 5.8v12.4c0 .8.9 1.3 1.6.8l9.4-6.2c.6-.4.6-1.2 0-1.6L9.6 5c-.7-.5-1.6 0-1.6.8Z"/></svg>Start listening</span>
+          </div>
+          <p class="wz-kicker">You're all set</p>
+          <h1 tabindex="-1">When your call starts, press Start listening</h1>
+          <p class="wz-text">Or press <span id="wzShortcut" class="shortcut"></span> from any app.</p>
+        </div>
+      </div>
+
+      <div class="wz-foot">
+        <button id="wzBack" class="btn btn-ghost" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6.5 9 12l5.5 5.5"/></svg>Back
+        </button>
+        <span class="spacer"></span>
+        <button id="wzSkip" class="link" type="button">Skip</button>
+        <button id="wzNext" class="btn btn-primary wz-next" type="button">Next</button>
+      </div>
+    </section>
+    <main id="appwin" class="appwin">
       <section id="stage" class="stage card" data-state="idle" aria-label="Status">
         <div class="stage-top">
           <span class="dot" id="statusDot"></span>
@@ -142,7 +367,7 @@
           <div class="row conn" id="connCall">
             <span class="conn-dot" aria-hidden="true"></span>
             <span class="conn-text"><strong>Zoom &amp; Teams</strong><small id="connCallState"></small></span>
-            <button id="helpToggle" class="btn btn-secondary btn-small" type="button" aria-expanded="false" aria-controls="routingHelp">How</button>
+            <button id="helpToggle" class="btn btn-secondary btn-small" type="button" title="Set the call app's speaker, step by step">How</button>
           </div>
           <div class="row conn" id="connGoogle">
             <span class="conn-dot" aria-hidden="true"></span>
@@ -156,31 +381,6 @@
         </div>
         <button id="connectAll" class="btn btn-primary btn-block" type="button" hidden>Connect Zoom, Teams &amp; Google</button>
         <p id="connectError" class="msg error" role="alert" hidden></p>
-        <div id="routingHelp" class="help card" hidden>
-          <div class="help-os" data-os="darwin">
-            <ol>
-              <li>Install <a href="https://existential.audio/blackhole/" target="_blank" rel="noopener">BlackHole 2ch</a> (free).</li>
-              <li>In Zoom: Settings ▸ Audio ▸ Speaker <b>BlackHole 2ch</b>. In Teams: Settings ▸ Devices ▸ Speaker <b>BlackHole 2ch</b>. Leave the microphone on your real microphone.</li>
-              <li>Here: listen to <b>BlackHole 2ch</b>, play to <b>your headphones</b>.</li>
-            </ol>
-          </div>
-          <div class="help-os" data-os="win32">
-            <ol>
-              <li>VB-CABLE: Smile &amp; Wave installs it for you (Windows asks for permission). Restart your PC if the CABLE devices don't show up.</li>
-              <li>In Zoom (Settings ▸ Audio) or Teams (Settings ▸ Devices), set the <b>Speaker</b> to <b>CABLE Input</b>. Leave the <b>Microphone</b> on your real microphone, not CABLE Output.</li>
-              <li>Here: listen to <b>CABLE Output</b>, play to <b>your headphones</b>.</li>
-            </ol>
-          </div>
-          <div class="help-os" data-os="linux">
-            <ol>
-              <li>Create a virtual cable in a terminal:<code>pactl load-module module-null-sink sink_name=virtual_cable sink_properties=device.description=Virtual_Cable</code></li>
-              <li>In the call app, set the speaker to <b>Virtual_Cable</b>. Leave the microphone on your real microphone.</li>
-              <li>Here: listen to <b>Monitor of Virtual_Cable</b>, play to <b>your headphones</b>.</li>
-            </ol>
-          </div>
-          <p class="hint">Zoom and Teams don't let other apps change their speaker, so this one setting is yours to change, once. The other side hears your microphone as normal.</p>
-          <div class="step-actions"><button id="callDone" class="btn btn-primary btn-small" type="button">Done, the speaker is set</button></div>
-        </div>
         <div id="googleSetup" class="help card" hidden>
           <p class="step-text">Google sign-in isn't built into this copy of Smile &amp; Wave yet. Whoever builds it sets it up once (free, about 5 minutes): <a href="https://github.com/wildpoppyclub/Smile-and-wave#google-sign-in-one-time-setup" target="_blank" rel="noopener">how to set it up</a>. Or paste a Google "Desktop app" client here:</p>
           <form id="googleClientForm" class="client-form">
@@ -288,18 +488,6 @@
         <button id="addChrome" class="link" type="button">Chrome extension</button>
         <button id="version" class="link version mono" type="button" title="Check for updates"></button>
       </footer>
-      <div id="chromeHelp" class="help card" hidden>
-        <p class="step-text"><b>Optional:</b> the Chrome extension does the same for Google Meet and other calls in Chrome, no cable needed. Chrome only adds extensions you pick yourself, so:</p>
-        <ol>
-          <li>In Chrome's extensions page (<span id="chromeOpened">opened for you</span>), turn on <b>Developer mode</b>, top right.</li>
-          <li>Click <b>Show folder</b> below and <b>drag the selected “Chrome extension” folder onto Chrome's extensions page</b>. Or click <b>Load unpacked</b>, paste this path (it's copied) into the <i>Folder</i> box and press <i>Select Folder</i>:<code id="chromeFolder"></code></li>
-        </ol>
-        <p class="hint">“Manifest file is missing” means the folder above it, “Smile &amp; Wave”, was picked: choose the <b>Chrome extension</b> folder inside it.</p>
-        <div class="step-actions">
-          <button id="chromeShow" class="btn btn-secondary btn-small" type="button">Show folder</button>
-          <button id="chromeClose" class="btn btn-secondary btn-small" type="button">Close</button>
-        </div>
-      </div>
     </main>
     <script type="module" src="app.js"></script>
   </body>

@@ -43,8 +43,10 @@ try {
     targets,
     publish: 'never',
     // The AppImage launcher only accepts letters, digits and a few symbols in the
-    // app name, so Linux builds are called "Smile and Wave".
-    config: os === 'linux' ? { productName: 'Smile and Wave' } : undefined,
+    // app name, so Linux builds are called "Smile and Wave". On macOS, scripts/mac-sign.cjs
+    // checks the signed universal app before it goes into the .dmg.
+    config:
+      os === 'linux' ? { productName: 'Smile and Wave' } : os === 'mac' ? { afterSign: path.join(root, 'scripts/mac-sign.cjs') } : undefined,
   });
 } catch (e) {
   console.error(e.message || e);

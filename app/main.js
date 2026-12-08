@@ -671,7 +671,11 @@ async function addToChrome() {
   const chrome = findChrome();
   let opened = false;
   if (FAKE_BROWSER) (globalThis.__sawOpened ||= []).push('chrome://extensions/');
-  else if (chrome && process.platform !== 'darwin') {
+  else if (chrome && process.platform === 'darwin') {
+    // On a Mac, Chrome's binary would start a second copy; `open -a` hands the page to the running one.
+    spawn('open', ['-a', 'Google Chrome', 'chrome://extensions/'], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
+    opened = true;
+  } else if (chrome) {
     // A running Chrome opens the page in a new tab.
     spawn(chrome, ['chrome://extensions/'], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
     opened = true;

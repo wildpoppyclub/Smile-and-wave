@@ -2,7 +2,7 @@
   "name": "smile-and-wave",
   "productName": "Smile & Wave",
   "desktopName": "smile-and-wave.desktop",
-  "version": "1.6.4",
+  "version": "1.6.5",
   "private": true,
   "description": "Listens to calls and re-voices what the other side says in calm, polite language, in real time. Chrome extension and desktop app.",
   "author": "Wild Poppy Club",
@@ -16,7 +16,9 @@
     "app": "electron .",
     "app:dist": "node scripts/dist-app.mjs",
     "pack:chrome": "node scripts/pack-extension.mjs",
-    "test:app": "node test/app/run-app-e2e.mjs"
+    "build:web": "node scripts/build-web.mjs",
+    "test:app": "node test/app/run-app-e2e.mjs",
+    "test:web": "node test/web/run-web.mjs"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "1.4.0",

@@ -7,7 +7,7 @@
 // window (the extension's overlay) and the settings window (the extension's
 // settings page). Extension pages get a small chrome.* bridge from preload.cjs.
 
-import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, safeStorage, screen, session, shell, systemPreferences, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, protocol, safeStorage, screen, session, shell, systemPreferences, Tray } from 'electron';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
@@ -448,12 +448,13 @@ function sendCommand(type) {
 function updateTray() {
   if (!tray) return;
   const running = Boolean(sessionState?.running);
-  tray.setToolTip(running ? `Smile & Wave: ${sessionState.paused ? 'paused' : 'listening'}` : 'Smile & Wave');
+  tray.setToolTip(running ? `Smile & Wave: ${sessionState.paused ? 'paused' : 'listening'}` : updates.state === 'ready' ? 'Smile & Wave: update ready' : 'Smile & Wave');
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: running ? 'Stop' : 'Start', accelerator: SHORTCUT, click: () => sendCommand('toggle') },
       ...(running ? [{ label: sessionState.paused ? 'Resume' : 'Pause', click: () => sendCommand(sessionState.paused ? 'resume' : 'pause') }] : []),
       { type: 'separator' },
+      ...(updates.state === 'ready' ? [{ label: `Restart to update${updates.version ? ` to ${updates.version}` : ''}`, click: () => installUpdate() }, { type: 'separator' }] : []),
       { label: 'Show Smile & Wave', click: showControl },
       { label: 'Workspace', click: openMap },
       { label: 'Settings…', click: () => openSettings() },
@@ -734,8 +735,38 @@ const updates = { state: 'idle', version: '', percent: 0, error: '' }; // idle|c
 let updater = null;
 
 function setUpdates(patch) {
+  const before = updates.state;
   Object.assign(updates, patch);
   broadcast('update:state', { ...updates });
+  if (updates.state === 'ready' && before !== 'ready') notifyUpdate();
+}
+
+function installUpdate() {
+  if (updates.state !== 'ready' || !updater) return false;
+  quitting = true;
+  // Silent install, then Smile & Wave opens again on the new version.
+  setImmediate(() => updater.quitAndInstall(true, true));
+  return true;
+}
+
+let updateNote = null; // kept, or the click is lost when it's collected
+/** A system notification once a new version is downloaded: clicking it restarts into it. */
+function notifyUpdate() {
+  const title = `Smile & Wave ${updates.version || ''} is ready`.replace(/\s+is/, ' is');
+  const body = 'Click to restart and update. It takes a few seconds; your settings stay.';
+  (globalThis.__sawNotified ||= []).push({ title, body }); // tests
+  updateTray();
+  if (!Notification.isSupported() || process.env.SAW_UPDATE_FAKE) return;
+  try {
+    updateNote = new Notification({ title, body, silent: false });
+    updateNote.on('click', () => {
+      if (sessionState?.running) showControl(); // mid-call: the banner, not a restart
+      else installUpdate();
+    });
+    updateNote.show();
+  } catch {
+    /* the in-app banner still says so */
+  }
 }
 
 async function setUpUpdates() {
@@ -924,13 +955,7 @@ function registerIpc() {
     checkForUpdates();
     return { ...updates };
   });
-  ipcMain.handle('update:install', () => {
-    if (updates.state !== 'ready' || !updater) return { ok: false };
-    quitting = true;
-    // Silent install, then Smile & Wave opens again on the new version.
-    setImmediate(() => updater.quitAndInstall(true, true));
-    return { ok: true };
-  });
+  ipcMain.handle('update:install', () => ({ ok: installUpdate() }));
 }
 
 // ---------------------------------------------------------------------------

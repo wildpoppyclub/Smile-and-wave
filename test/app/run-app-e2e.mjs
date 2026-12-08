@@ -768,7 +768,11 @@ async function main() {
     assert.deepEqual(mock.google.revoked, ['1//mock-refresh-1']);
     await main.locator('#updateBtn:not([disabled])').click();
     await waitFor(() => app.evaluate(() => globalThis.__sawInstalled === true), { what: 'the update to install' });
-    log('Disconnect revokes the Google sign-in; after the call, Restart to update installs the new version');
+    const notes = await app.evaluate(() => globalThis.__sawNotified || []);
+    assert.equal(notes.length, 1, 'one system notification per downloaded update');
+    assert.match(notes[0].title, /Smile & Wave 9\.9\.9 is ready/);
+    assert.match(notes[0].body, /restart/i);
+    log('Disconnect revokes the Google sign-in; a system notification says the update is ready; after the call, Restart to update installs it');
 
     assert.deepEqual(pageErrors, [], 'no page errors');
     console.log(`\nAll checks passed (${step} steps).`);

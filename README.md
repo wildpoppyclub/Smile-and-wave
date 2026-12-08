@@ -60,6 +60,8 @@ call tab audio ──► offscreen document (Web Audio)
 
 Chrome or another Chromium browser (Edge, Brave, Arc), version 116 or newer.
 
+Once it is in the Chrome Web Store, install it from there with one click; until then (and for development) load it unpacked. Publishing it: [docs/chrome-web-store.md](docs/chrome-web-store.md). Privacy policy: [docs/privacy.md](docs/privacy.md).
+
 1. Download this repository (Code ▸ Download ZIP) and unzip it, or `git clone` it.
 2. Open `chrome://extensions`, switch on **Developer mode** (top right).
 3. Click **Load unpacked** and choose the **`extension`** folder inside the repository.
@@ -67,7 +69,7 @@ Chrome or another Chromium browser (Edge, Brave, Arc), version 116 or newer.
 
 No build step is needed: the Anthropic SDK is already bundled in `extension/vendor/`. For the Zoom or Teams apps, use the [desktop app](#desktop-app-zoom-teams-and-any-other-call-app) instead.
 
-**Already have the desktop app?** The extension is inside it, and adding it is optional. Click **Chrome extension** at the bottom of the app's main window: it puts the extension folder in a fixed place (`%APPDATA%\Smile & Wave\Chrome extension` on Windows), copies the folder's path and opens `chrome://extensions` in Chrome. Switch on **Developer mode**, click **Load unpacked** and paste the path. Chrome doesn't let apps add extensions by themselves, except from the Chrome Web Store.
+**Already have the desktop app?** The extension is inside it, and adding it is optional. Click **Chrome extension** at the bottom of the app's main window: it puts the extension folder in a fixed place (`%APPDATA%\Smile & Wave\Chrome extension` on Windows), copies the folder's path and opens `chrome://extensions` in Chrome. Switch on **Developer mode**, then click **Show folder** in the app and drag the selected *Chrome extension* folder onto Chrome's extensions page (or click **Load unpacked**, paste the path into the *Folder* box and press *Select Folder*). Chrome doesn't let apps add extensions by themselves, except from the Chrome Web Store.
 
 ## Set up your keys
 
@@ -110,7 +112,7 @@ The Chrome extension can only hear calls inside Chrome. The desktop app hears an
 
 ### Install it
 
-**Windows:** download `Smile-and-Wave-Setup-1.6.3.exe` from the [latest release](https://github.com/wildpoppyclub/Smile-and-wave/releases/latest) and run it. (GitHub also builds the installer on every push: the repository's **Actions** tab ▸ the latest **Desktop builds** run ▸ **Artifacts** ▸ **Smile-and-Wave-Setup**, a zip with the .exe inside. While the repository is private, you need to be signed in to GitHub with access to it for either.) It installs in a few seconds for your Windows account, with no administrator prompt, adds Smile & Wave to the Start menu and the desktop, and opens it. Everything the app needs is inside the installer (the engine, its fonts and icons, the Chrome extension and the VB-CABLE virtual audio cable), so there is nothing else to download: no Node.js, no browser, no driver. From 1.4.0 on it [updates itself](#updates), and your keys and settings stay where they are, so there is nothing to enter again. (From 1.3.0 or earlier, run the new installer over it once; your keys stay then too.) The installer isn't signed with a paid code-signing certificate, so Windows SmartScreen may say *Windows protected your PC*: click **More info** ▸ **Run anyway**. Uninstall it from Settings ▸ Apps like any other app; your keys and settings are kept in `%APPDATA%\Smile & Wave` in case you reinstall.
+**Windows:** download `Smile-and-Wave-Setup-1.6.4.exe` from the [latest release](https://github.com/wildpoppyclub/Smile-and-wave/releases/latest) and run it. (GitHub also builds the installer on every push: the repository's **Actions** tab ▸ the latest **Desktop builds** run ▸ **Artifacts** ▸ **Smile-and-Wave-Setup**, a zip with the .exe inside. While the repository is private, you need to be signed in to GitHub with access to it for either.) It installs in a few seconds for your Windows account, with no administrator prompt, adds Smile & Wave to the Start menu and the desktop, and opens it. Everything the app needs is inside the installer (the engine, its fonts and icons, the Chrome extension and the VB-CABLE virtual audio cable), so there is nothing else to download: no Node.js, no browser, no driver. From 1.4.0 on it [updates itself](#updates), and your keys and settings stay where they are, so there is nothing to enter again. (From 1.3.0 or earlier, run the new installer over it once; your keys stay then too.) The installer isn't signed with a paid code-signing certificate, so Windows SmartScreen may say *Windows protected your PC*: click **More info** ▸ **Run anyway**. Uninstall it from Settings ▸ Apps like any other app; your keys and settings are kept in `%APPDATA%\Smile & Wave` in case you reinstall.
 
 **Build the installer yourself** on Windows, macOS or Linux, with [Node.js](https://nodejs.org/) (the LTS version):
 
@@ -118,7 +120,7 @@ The Chrome extension can only hear calls inside Chrome. The desktop app hears an
 git clone https://github.com/wildpoppyclub/Smile-and-wave.git
 cd Smile-and-wave
 npm install                  # downloads Electron (about 100 MB) the first time
-npm run app:dist -- --win    # makes dist-app/Smile-and-Wave-Setup-1.6.3.exe
+npm run app:dist -- --win    # makes dist-app/Smile-and-Wave-Setup-1.6.4.exe
 ```
 
 `npm run app:dist` on its own builds for the computer you're on: a `.dmg` on a Mac (Intel and Apple Silicon), an `.AppImage` on Linux. A Mac asks you to confirm an app from an unidentified developer once, in System Settings ▸ Privacy & Security ▸ **Open Anyway**, and to allow microphone access, because macOS counts the virtual cable as a microphone. `npm run app` runs it from source instead.
@@ -349,6 +351,7 @@ Claude Opus 5.5 and Sonnet 5.5 requests opt in to Anthropic's server-side refusa
 
 | Problem | Fix |
 | --- | --- |
+| Chrome: "Manifest file is missing or unreadable" for `…\Smile & Wave` | That is the app's own folder. Pick the **Chrome extension** folder inside it, or drag that folder onto `chrome://extensions`. |
 | The others still hear your real voice with *Soften my voice for others* on | Meet took the microphone before the setting was on. Switch the microphone off and on in Meet's settings, or rejoin. The extension also needs the microphone allowed (Settings ▸ Live notes ▸ *Allow microphone*) and a Deepgram key. |
 | Desktop app: "Nothing is coming in from the call" | The call app's speaker isn't set to the cable. In Zoom, Teams or Meet, set the speaker to **CABLE Input** (Google Meet: ⋮ ▸ Settings ▸ Audio ▸ Speaker). For Google Meet in Chrome, the Chrome extension needs no cable. |
 | "Click the Smile & Wave icon while you are on the call tab" | Chrome only lets an extension capture the tab you invoked it on. Switch to the call tab, click the icon, press Start. |

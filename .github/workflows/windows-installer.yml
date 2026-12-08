@@ -106,6 +106,8 @@ jobs:
         with:
           path: dist-app
           merge-multiple: true
+      - name: Pack the Chrome extension for the Chrome Web Store
+        run: node scripts/pack-extension.mjs dist-app
       - name: Create or complete the draft release (only people who can push see it)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -123,7 +125,8 @@ jobs:
           cp "$exe" Smile-and-Wave-Setup.exe
           cp "$dmg" Smile-and-Wave-mac.dmg
           cp "$appimage" Smile-and-Wave-linux.AppImage
-          files=("$exe" latest.yml "$dmg" "$appimage" Smile-and-Wave-Setup.exe Smile-and-Wave-mac.dmg Smile-and-Wave-linux.AppImage)
+          crx="Smile-and-Wave-chrome-$version.zip"
+          files=("$exe" latest.yml "$dmg" "$appimage" Smile-and-Wave-Setup.exe Smile-and-Wave-mac.dmg Smile-and-Wave-linux.AppImage "$crx")
           [ -f "$exe.blockmap" ] && files+=("$exe.blockmap")
 
           # gh finds a draft by its tag name too (the releases/tags API doesn't), so a later
@@ -150,6 +153,60 @@ jobs:
             --notes "**Windows:** download **Smile-and-Wave-Setup-$version.exe** and run it. If you already have Smile & Wave 1.4.0 or later, it updates itself: a *Restart to update* bar appears in the main window.
           **Mac:** download **Smile-and-Wave-$version-mac-universal.dmg** (Intel and Apple Silicon) and drag the app to Applications.
           **Linux:** download **Smile-and-Wave-$version-linux-x86_64.AppImage**, make it executable and run it.
+          **Chrome Web Store:** **Smile-and-Wave-chrome-$version.zip** is the extension packed for the store (docs/chrome-web-store.md).
 
           Your keys and settings stay when you install over an older version. Free for personal, noncommercial use under the PolyForm Noncommercial License 1.0.0."
           echo "::notice::Made the draft release $tag. Only people who can push to the repository see it; publish it on GitHub to let everyone download it."
+
+  # Uploads the extension to the Chrome Web Store and submits it for review, once the
+  # item exists there and the CWS_* secrets are set (docs/chrome-web-store.md).
+  chrome-store:
+    name: Chrome Web Store upload
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Upload and submit for review
+        env:
+          CWS_ITEM_ID: ${{ secrets.CWS_ITEM_ID }}
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+        run: |
+          set -euo pipefail
+          for v in CWS_ITEM_ID CWS_PUBLISHER_ID CWS_CLIENT_ID CWS_CLIENT_SECRET CWS_REFRESH_TOKEN; do
+            if [ -z "${!v}" ]; then
+              echo "::notice::No $v secret, so the extension isn't uploaded to the Chrome Web Store. See docs/chrome-web-store.md."
+              exit 0
+            fi
+          done
+          zip=$(node scripts/pack-extension.mjs "$RUNNER_TEMP")
+          token=$(curl -sS --fail-with-body https://oauth2.googleapis.com/token \
+            --data-urlencode "client_id=$CWS_CLIENT_ID" \
+            --data-urlencode "client_secret=$CWS_CLIENT_SECRET" \
+            --data-urlencode "refresh_token=$CWS_REFRESH_TOKEN" \
+            --data-urlencode grant_type=refresh_token | jq -r .access_token)
+          echo "::add-mask::$token"
+          item="publishers/$CWS_PUBLISHER_ID/items/$CWS_ITEM_ID"
+          up=$(curl -sS -X POST -H "Authorization: Bearer $token" -H "Content-Type: application/zip" \
+            --data-binary "@$zip" "https://chromewebstore.googleapis.com/upload/v2/$item:upload")
+          echo "$up"
+          if grep -qiE 'version.*(already|greater|higher)|must be greater' <<<"$up"; then
+            echo "::notice::This version is already in the Chrome Web Store. Bump the version to ship an update."
+            exit 0
+          fi
+          state=$(jq -r '.uploadState // empty' <<<"$up")
+          for i in $(seq 1 30); do
+            [ "$state" = "IN_PROGRESS" ] || break
+            sleep 10
+            state=$(curl -sS -H "Authorization: Bearer $token" "https://chromewebstore.googleapis.com/v2/$item:fetchStatus" | jq -r '.lastAsyncUploadState // empty')
+          done
+          if [ "$state" != "SUCCEEDED" ]; then
+            echo "::error::Chrome Web Store upload: ${state:-failed}"; exit 1
+          fi
+          pub=$(curl -sS -X POST -H "Authorization: Bearer $token" -H "Content-Type: application/json" -d '{}' \
+            "https://chromewebstore.googleapis.com/v2/$item:publish")
+          echo "$pub"
+          jq -e '.state // .status' <<<"$pub" >/dev/null || { echo "::error::Chrome Web Store submit failed"; exit 1; }
+          echo "::notice::Uploaded to the Chrome Web Store and submitted for review."

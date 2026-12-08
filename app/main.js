@@ -863,7 +863,8 @@ function registerIpc() {
       return { ok: false, error: e.message };
     }
   });
-  ipcMain.handle('chrome:show-folder', async () => shell.openPath(await prepareExtension()));
+  // Shows the folder selected in its parent, ready to drag onto Chrome's extensions page.
+  ipcMain.handle('chrome:show-folder', async () => shell.showItemInFolder(await prepareExtension()));
   ipcMain.handle('update:state', () => ({ ...updates }));
   ipcMain.handle('update:check', () => {
     checkForUpdates();

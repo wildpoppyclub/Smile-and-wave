@@ -31,8 +31,11 @@ const STT_SETTING_KEYS = ['deepgramApiKey', 'deepgramBaseUrl', 'sttModel', 'sttL
 export { moodLabel, speakerLabel, temperature };
 
 export class Pipeline {
-  constructor({ stream, settings, host, monitorOriginal = true, halfDuplex = false }) {
+  constructor({ stream, settings, host, monitorOriginal = true, halfDuplex = false, onVoice = null }) {
     this.stream = stream;
+    // Your own voice, softened for the others: the polite voice goes to onVoice (PCM), not the speakers.
+    this.onVoice = onVoice;
+    this.held = false;
     this.settings = settings;
     this.host = host;
     this.monitorOriginal = monitorOriginal;
@@ -73,6 +76,7 @@ export class Pipeline {
       monitor: this.monitorOriginal,
       character: s.voiceCharacter,
       sinkId: this.host.sinkId || '',
+      onVoice: this.onVoice,
     });
     await this.audio.init(this.host.workletUrl);
 
@@ -145,7 +149,7 @@ export class Pipeline {
   onAudioChunk({ pcm, startSample, features }) {
     if (this.stopped) return;
     this.tone.addFrames(features);
-    if (this.paused || (this.halfDuplex && this.speech?.speaking)) return;
+    if (this.paused || this.held || (this.halfDuplex && this.speech?.speaking)) return;
     this.stt.sendAudio(pcm, startSample);
   }
 
@@ -286,6 +290,11 @@ export class Pipeline {
     if (this.mood <= 0.2 || Date.now() - (this.lastMoodAt || 0) < 8000) return;
     this.mood = Math.round(this.mood * 0.85 * 10) / 10;
     this.emit({ kind: 'mood', value: this.mood, label: moodLabel(this.mood) });
+  }
+
+  /** Stop listening for a while without pausing (e.g. while another voice plays nearby). */
+  hold(on) {
+    this.held = Boolean(on);
   }
 
   pause() {

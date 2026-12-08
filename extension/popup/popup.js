@@ -111,6 +111,7 @@ function render() {
   if (settings) {
     for (const b of $('tone').querySelectorAll('button')) b.setAttribute('aria-checked', String(b.dataset.value === settings.softening));
     $('speak').checked = settings.speak;
+    $('voiceOut').checked = Boolean(settings.voiceOut);
     $('origVol').value = String(Math.round(settings.originalVolume * 100));
     $('origVolOut').textContent = volumeLabel(settings.originalVolume * 100);
   }
@@ -341,6 +342,7 @@ function wire() {
     if (b) update({ softening: b.dataset.value });
   });
   $('speak').addEventListener('change', (e) => update({ speak: e.target.checked }));
+  $('voiceOut').addEventListener('change', (e) => update({ voiceOut: e.target.checked }));
   $('origVol').addEventListener('input', (e) => {
     $('origVolOut').textContent = volumeLabel(e.target.value);
   });

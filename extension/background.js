@@ -207,7 +207,7 @@ async function startSession(tabId, streamId, pageHost = '') {
   await ensureOffscreen();
   let resp;
   try {
-    resp = await toOffscreen('start', { streamId, settings: s, tabId, startedAt, host });
+    resp = await toOffscreen('start', { streamId, settings: s, tabId, startedAt, host, url: tab?.url || '' });
   } catch (e) {
     resp = { ok: false, error: e.message };
   }
@@ -230,6 +230,7 @@ async function startSession(tabId, streamId, pageHost = '') {
     doc: null,
     map: null,
   };
+  notifyTab(tabId, { type: 'saw:voice-connect' }); // Meet's page links up for "Soften my voice for others"
   transcript = [];
   lastNotes = '';
   lastMeta = { host: session.host, startedAt: session.startedAt };
@@ -327,6 +328,19 @@ async function onPipelineEvent(event) {
       break;
     case 'notice':
       broadcast({ type: 'saw:event', event });
+      break;
+    case 'mine':
+      // What you said, as the others heard it (Soften my voice for others).
+      if (s.keepTranscript) {
+        transcript.push({ at: Date.now(), id: `me-${Date.now()}`, speakerLabel: s.myName || 'Me', original: event.original || '', polite: event.text || '', heat: 0, self: true });
+        if (transcript.length > MAX_TRANSCRIPT) transcript.splice(0, transcript.length - MAX_TRANSCRIPT);
+        persist();
+      }
+      break;
+    case 'voice-out':
+      session.voiceOut = Boolean(event.on);
+      persist();
+      broadcast({ type: 'saw:event', event: { kind: 'notice', level: 'info', message: event.on ? 'The others now hear your words softened, in Smile & Wave’s voice.' : 'The others hear your own voice again.' } });
       break;
     case 'doc': {
       if (event.state === 'stopped') {

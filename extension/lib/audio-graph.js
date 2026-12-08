@@ -6,11 +6,19 @@
 //
 // Capturing a tab mutes it for the user, so the original audio is only heard
 // through originalGain, at whatever level the user picked.
+//
+// Capture mode (your own voice, softened for the others in the call): the
+// polite voice goes nowhere audible; it is tapped as 24 kHz 16-bit PCM and
+// handed to onVoice, which sends it into the call as your microphone.
 
 import { createVoiceChain } from './voice-tone.js';
 
+/** Sample rate of the softened voice sent into the call. */
+export const VOICE_RATE = 24000;
+
 export class AudioGraph {
-  constructor(stream, { originalVolume = 0.1, monitor = true, character = 'mellow', sinkId = '' } = {}) {
+  constructor(stream, { originalVolume = 0.1, monitor = true, character = 'mellow', sinkId = '', onVoice = null } = {}) {
+    this.onVoice = onVoice;
     this.stream = stream;
     this.originalVolume = originalVolume;
     this.monitor = monitor;
@@ -22,7 +30,7 @@ export class AudioGraph {
   }
 
   async init(workletUrl) {
-    this.playCtx = new AudioContext({ latencyHint: 'interactive' });
+    this.playCtx = new AudioContext(this.onVoice ? { sampleRate: VOICE_RATE, latencyHint: 'interactive' } : { latencyHint: 'interactive' });
     this.sttCtx = new AudioContext({ sampleRate: 16000, latencyHint: 'interactive' });
 
     this.originalGain = this.playCtx.createGain();
@@ -31,9 +39,27 @@ export class AudioGraph {
     if (this.sinkId && typeof this.playCtx.setSinkId === 'function') {
       await this.playCtx.setSinkId(this.sinkId).catch(() => {});
     }
-    this.voiceChain = createVoiceChain(this.playCtx, this.playCtx.destination, this.character);
+    let voiceDest = this.playCtx.destination;
+    if (this.onVoice) {
+      await this.playCtx.audioWorklet.addModule(workletUrl);
+      this.voiceTap = new AudioWorkletNode(this.playCtx, 'pcm-tap', {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [1],
+        processorOptions: { chunkSize: VOICE_RATE / 25, frameSize: 480 }, // 40 ms chunks
+      });
+      this.voiceTap.port.onmessage = (e) => {
+        if (e.data?.type === 'chunk') this.onVoice?.(e.data.pcm);
+      };
+      const quiet = this.playCtx.createGain();
+      quiet.gain.value = 0; // in the graph, but nothing is heard here
+      this.voiceTap.connect(quiet);
+      quiet.connect(this.playCtx.destination);
+      voiceDest = this.voiceTap;
+    }
+    this.voiceChain = createVoiceChain(this.playCtx, voiceDest, this.character);
     this.ttsOut = this.voiceChain.input;
-    this.originalGain.connect(this.playCtx.destination);
+    if (!this.onVoice) this.originalGain.connect(this.playCtx.destination);
     this.playSource = this.playCtx.createMediaStreamSource(this.stream);
     this.playSource.connect(this.originalGain);
 
@@ -99,7 +125,12 @@ export class AudioGraph {
       /* ignore */
     }
     this.voiceChain?.disconnect();
-    for (const n of [this.playSource, this.sttSource, this.tap, this.originalGain]) {
+    try {
+      this.voiceTap?.port.postMessage('stop');
+    } catch {
+      /* ignore */
+    }
+    for (const n of [this.playSource, this.sttSource, this.tap, this.voiceTap, this.originalGain]) {
       try {
         n?.disconnect();
       } catch {

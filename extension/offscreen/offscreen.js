@@ -11,6 +11,7 @@ import { MapSession } from '../lib/map-session.js';
 import { MicScribe } from '../lib/mic-scribe.js';
 import { NotesComposer } from '../lib/notes-composer.js';
 import { Pipeline } from '../lib/pipeline.js';
+import { VOICE_OUT_PORT, pcmToBase64, voiceOutProblem, voiceOutSettings } from '../lib/voice-out.js';
 import { WorkspacePublisher, buildSnapshot } from '../lib/workspace-share.js';
 
 let pipeline = null;
@@ -26,6 +27,13 @@ let publisher = null; // the owner's shared workspace (WorkspacePublisher)
 // What followers of the call see, kept up to date as the call goes on.
 let shared = null; // { state, endedAt, map, live, discussionId, notes, lines }
 let ttsSeq = 0;
+// Your own voice, softened for the others (Google Meet): a second Pipeline on your microphone.
+let voiceOut = null;
+let voiceOutStarting = null;
+let callTabId = null;
+const voicePorts = new Set(); // ports from the call tab's content script (content/voice.js)
+let meetMuted = false;
+let incomingSpeaking = false;
 const pendingTts = new Map();
 
 function send(type, extra = {}) {
@@ -47,6 +55,10 @@ function captionToLine(c) {
 }
 
 function emit(event) {
+  if (event.kind === 'speaking') {
+    incomingSpeaking = Boolean(event.on);
+    holdVoiceOut();
+  }
   if (event.kind === 'caption' && event.final) {
     finals.push(event.caption);
     if (finals.length > 2000) finals.splice(0, finals.length - 2000);
@@ -193,7 +205,7 @@ async function googleToken({ force = false } = {}) {
 // Live doc + microphone scribe
 
 async function startMic() {
-  if (mic || !settings?.liveNotesMic || !liveDoc) return;
+  if (mic || voiceOut || voiceOutStarting || !settings?.liveNotesMic || !liveDoc) return; // the softened voice writes your lines itself
   const m = new MicScribe({
     settings,
     workletUrl: host.workletUrl,
@@ -307,13 +319,132 @@ async function stopLiveDoc({ finish = true } = {}) {
 }
 
 // ---------------------------------------------------------------------------
+// Your own voice, softened for the others (see content/voice-main.js)
+
+function voicePortsOfCall() {
+  return [...voicePorts].filter((p) => p.sender?.tab?.id === callTabId);
+}
+
+function tellVoiceMode() {
+  for (const p of voicePortsOfCall()) {
+    try { p.postMessage({ type: 'mode', on: Boolean(voiceOut) && !voiceOut.paused }); } catch { /* gone */ }
+  }
+}
+
+function holdVoiceOut() {
+  voiceOut?.hold(meetMuted || incomingSpeaking);
+}
+
+function sendVoice(pcm) {
+  const ports = voicePortsOfCall();
+  if (!ports.length) return;
+  const data = pcmToBase64(pcm);
+  for (const p of ports) {
+    try { p.postMessage({ type: 'pcm', data }); } catch { /* gone */ }
+  }
+}
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== VOICE_OUT_PORT) return;
+  voicePorts.add(port);
+  port.onDisconnect.addListener(() => voicePorts.delete(port));
+  port.onMessage.addListener((m) => {
+    if (m?.type !== 'page' || port.sender?.tab?.id !== callTabId) return;
+    meetMuted = Boolean(m.muted);
+    holdVoiceOut();
+    if (voiceOut && !m.wrapped) {
+      emitRaw({ kind: 'notice', level: 'warn', message: 'To send your softened voice, Meet needs to pick up the microphone again: switch the microphone off and on in Meet’s settings, or rejoin the call.' });
+    }
+  });
+  tellVoiceMode();
+});
+
+const voiceHost = {
+  emit(event) {
+    if (event.kind === 'notice') emitRaw({ ...event, message: `Your softened voice: ${event.message}` });
+    if (event.kind === 'fatal') {
+      emitRaw({ kind: 'notice', level: 'error', message: `Your softened voice stopped: ${event.message}` });
+      stopVoiceOut();
+    }
+    if (event.kind === 'caption' && event.final) {
+      const c = event.caption;
+      const me = settings?.myName || 'Me';
+      liveDoc?.addLine({ at: c.startedAt || Date.now(), speaker: me, text: c.polite || c.original, original: settings?.liveNotesOriginals ? c.original : undefined });
+      mapSession?.addLine({ at: c.startedAt || Date.now(), speaker: me, text: c.original });
+      shareLine({ at: c.startedAt || Date.now(), id: `me-${c.id}`, speakerLabel: me, original: c.original, polite: c.polite, heat: c.heat, self: true });
+      emitRaw({ kind: 'mine', text: c.polite || c.original, original: c.original });
+    }
+  },
+  speakBrowser: null, // never Chrome's voices: they can't go into the call
+  stopBrowser: null,
+  workletUrl: chrome.runtime.getURL('lib/pcm-worklet.js'),
+};
+
+async function startVoiceOut() {
+  if (voiceOut || voiceOutStarting || !pipeline || !settings) return;
+  const problem = voiceOutProblem(settings, call?.url || '');
+  if (problem) {
+    if (problem !== 'off') emitRaw({ kind: 'notice', level: 'warn', message: problem });
+    return;
+  }
+  voiceOutStarting = (async () => {
+    let stream = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+    } catch (e) {
+      const blocked = e?.name === 'NotAllowedError' || e?.name === 'NotFoundError';
+      emitRaw({ kind: 'notice', level: 'warn', message: blocked
+        ? 'Your voice isn’t softened: allow the microphone in Settings ▸ Live notes first.'
+        : `Could not open your microphone to soften your voice: ${e.message}` });
+      return;
+    }
+    const p = new Pipeline({ stream, settings: voiceOutSettings(settings), host: voiceHost, monitorOriginal: false, onVoice: sendVoice });
+    try {
+      await p.start();
+    } catch (e) {
+      await p.stop().catch(() => {});
+      for (const t of stream.getTracks()) t.stop();
+      emitRaw({ kind: 'notice', level: 'warn', message: `Could not soften your voice: ${e.message}` });
+      return;
+    }
+    if (!pipeline || !settings?.voiceOut) {
+      await p.stop().catch(() => {});
+      for (const t of stream.getTracks()) t.stop();
+      return;
+    }
+    p.micStream = stream;
+    voiceOut = p;
+    await stopMic(); // the softened voice writes your lines in the notes now
+    if (pipeline.paused) p.pause();
+    holdVoiceOut();
+    tellVoiceMode();
+    emitRaw({ kind: 'voice-out', on: true });
+  })().finally(() => { voiceOutStarting = null; });
+  return voiceOutStarting;
+}
+
+async function stopVoiceOut() {
+  const p = voiceOut;
+  voiceOut = null;
+  tellVoiceMode(); // Meet gets your real microphone back first
+  if (!p) return;
+  await p.stop().catch(() => {});
+  for (const t of p.micStream?.getTracks() || []) t.stop();
+  emitRaw({ kind: 'voice-out', on: false });
+  if (pipeline && liveDoc) startMic();
+}
+
+// ---------------------------------------------------------------------------
 // Session
 
 async function start(msg) {
   if (pipeline) await stop();
   settings = msg.settings;
   finals = [];
-  call = { startedAt: Number(msg.startedAt) || Date.now(), host: typeof msg.host === 'string' ? msg.host : '' };
+  call = { startedAt: Number(msg.startedAt) || Date.now(), host: typeof msg.host === 'string' ? msg.host : '', url: typeof msg.url === 'string' ? msg.url : '' };
+  callTabId = Number.isInteger(msg.tabId) ? msg.tabId : null;
   shared = { state: 'live', endedAt: 0, map: null, live: null, discussionId: '', notes: '', lines: [] };
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { mandatory: { chromeMediaSource: 'tab', chromeMediaSourceId: msg.streamId } },
@@ -330,12 +461,14 @@ async function start(msg) {
   }
   pipeline = p;
   startMap();
+  startVoiceOut();
 }
 
 async function stop() {
   const p = pipeline;
   pipeline = null;
   if (shared) Object.assign(shared, { state: 'ended', endedAt: Date.now() });
+  await stopVoiceOut();
   if (p) await p.stop();
   await stopMic(); // its last lines reach the map before the map's last update
   // The map's last update goes into the doc before the doc finishes.
@@ -351,6 +484,11 @@ function applySettings(next) {
   pipeline?.updateSettings(next);
   if (liveDoc && liveDoc.role === 'owner' && prev?.liveNotesSummary !== next.liveNotesSummary) {
     liveDoc.keepNotes = Boolean(liveDoc.composer) && next.liveNotesSummary;
+  }
+  voiceOut?.updateSettings(voiceOutSettings(next));
+  if (Boolean(prev?.voiceOut) !== Boolean(next.voiceOut)) {
+    if (next.voiceOut) startVoiceOut();
+    else stopVoiceOut();
   }
   if (prev?.liveNotesMic !== next.liveNotesMic) {
     if (next.liveNotesMic) startMic();
@@ -381,12 +519,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       return reply(stop());
     case 'pause':
       pipeline?.pause();
+      voiceOut?.pause();
+      tellVoiceMode();
       mic?.pause(true);
       if (shared) shared.state = 'paused';
       publisher?.tick();
       return done();
     case 'resume':
       pipeline?.resume();
+      voiceOut?.resume();
+      tellVoiceMode();
       mic?.pause(false);
       if (shared) shared.state = 'live';
       publisher?.tick();

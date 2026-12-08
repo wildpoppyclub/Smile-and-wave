@@ -69,6 +69,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   liveNotesWorkspace: true, // a second doc lets the people the notes are shared with follow the call in Smile & Wave
   myName: '', // how your own lines are labelled, e.g. "Sam"
 
+  // Your own voice: in Google Meet, what you say is rewritten and spoken into the call instead of your microphone
+  voiceOut: false,
+
   // Enterprise map: sketch value streams, capabilities and the organization map while listening
   enterpriseMap: true,
   mapModel: 'claude-sonnet-5-5', // one of MODELS
@@ -173,5 +176,5 @@ export const LIVE_KEYS = new Set([
   'voicePerSpeaker', 'speechRate', 'maxBacklogSec', 'originalVolume',
   'showCaptions', 'captionSize', 'captionCount', 'showMood', 'allowReveal', 'softenVideo', 'keepTranscript',
   'googleClientId', 'liveNotesAuto', 'liveNotesSummary', 'liveNotesOriginals', 'liveNotesWorkspace', 'myName',
-  'enterpriseMap', 'mapModel',
+  'enterpriseMap', 'mapModel', 'voiceOut',
 ]);

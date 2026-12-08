@@ -283,6 +283,29 @@ function noticeCallSound(level) {
   }
 }
 
+/**
+ * During a call: if nothing comes in through the cable for a while, the call
+ * app isn't playing into it (its speaker is still your speakers or headset),
+ * so nothing can be rewritten, voiced, written down or mapped. Say so.
+ */
+const SILENT_CALL_MS = 20000;
+function watchCallSound(level) {
+  if (!session || session.paused || !listeningToCable()) return;
+  const now = Date.now();
+  if (level > 0.12) {
+    session.callHeardAt = now;
+    if (session.callSilent) {
+      session.callSilent = false;
+      render();
+    }
+    return;
+  }
+  if (session.callSilent || now - Math.max(session.startedAt, session.callHeardAt || 0) < SILENT_CALL_MS) return;
+  session.callSilent = true;
+  showNotice(`Nothing is coming in from the call, so nothing can be rewritten or mapped. In your call app, set the speaker to ${cableHelp().speaker} (Google Meet: ⋮ ▸ Settings ▸ Audio ▸ Speaker), and wear headphones. For Google Meet in Chrome, the Chrome extension needs no cable.`, 30000);
+  render();
+}
+
 function stopPreview() {
   if (!preview) return;
   cancelAnimationFrame(preview.raf);
@@ -323,6 +346,7 @@ async function startPreview() {
       const level = Math.max(0, Math.min(1, (db + 58) / 52));
       pushLevel(level ** 1.3);
       noticeCallSound(level);
+      watchCallSound(level);
       preview.raf = requestAnimationFrame(tick);
     };
     tick();
@@ -1288,9 +1312,11 @@ function render() {
 
   const status = !running ? (busy ? 'starting' : 'idle') : session?.paused ? 'paused' : session?.status || 'listening';
   $('stage').dataset.state = running ? (status === 'paused' ? 'paused' : 'running') : 'idle';
-  $('statusDot').className = `dot ${status === 'paused' ? 'paused' : status === 'reconnecting' ? 'warn' : running ? 'live' : ''}`;
-  $('statusText').textContent =
-    { idle: 'Ready', starting: 'Starting…', paused: 'Paused', reconnecting: 'Reconnecting…' }[status] || 'Listening';
+  const silent = running && session?.callSilent && status !== 'paused';
+  $('statusDot').className = `dot ${status === 'paused' ? 'paused' : status === 'reconnecting' || silent ? 'warn' : running ? 'live' : ''}`;
+  $('statusText').textContent = silent
+    ? `No sound from the call: set its speaker to ${cableHelp().speaker}`
+    : { idle: 'Ready', starting: 'Starting…', paused: 'Paused', reconnecting: 'Reconnecting…' }[status] || 'Listening';
   $('timer').hidden = !running;
   $('inputName').hidden = running;
   $('moodBox').hidden = !running;

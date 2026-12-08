@@ -89,6 +89,15 @@ Paste them into **Settings ▸ API keys** and press **Test**. (In the desktop ap
 4. Captions appear on the page; drag the panel by its top bar. The toolbar badge shows **ON**, coloured by mood.
 5. **Pause** lets you hear the call as-is (for a colleague you don't need filtered). **Stop**, or closing the tab, ends it.
 
+### Soften your own voice for the others (Google Meet)
+
+Turn on **Soften my voice for others** in the popup (or Settings ▸ Live notes) *before you join* the Meet call. Then, while Smile & Wave runs on the call tab, the others no longer hear your microphone: they hear what you said, rewritten politely by Claude and spoken by Smile & Wave's voice (Deepgram Aura with your Deepgram key, or ElevenLabs if you set it up; Chrome's built-in voices can't be sent into a call). Your lines also go into the live notes, the transcript and the map, as you said them in the map and as they were heard in the notes.
+
+- It works in Google Meet in Chrome. Meet's own microphone picker, mute button and noise cancellation keep working; while you're muted nothing is transcribed or spoken.
+- Turned on after you joined: switch the microphone off and on in Meet (⋮ ▸ Settings ▸ Audio), or rejoin, so Meet picks it up. Turning it off, pausing, or stopping Smile & Wave gives Meet your real voice back at once.
+- The others hear you about a second or two late (transcribe, rewrite, speak), and while the other side's polite voice is playing, what you say is held back, so headphones are still best.
+- Allow the microphone once: Settings ▸ Live notes ▸ *Allow microphone*.
+
 <img src="docs/popup.png" alt="Popup" width="300">
 
 ## Desktop app: Zoom, Teams and any other call app
@@ -101,7 +110,7 @@ The Chrome extension can only hear calls inside Chrome. The desktop app hears an
 
 ### Install it
 
-**Windows:** download `Smile-and-Wave-Setup-1.6.2.exe` from the [latest release](https://github.com/wildpoppyclub/Smile-and-wave/releases/latest) and run it. (GitHub also builds the installer on every push: the repository's **Actions** tab ▸ the latest **Desktop builds** run ▸ **Artifacts** ▸ **Smile-and-Wave-Setup**, a zip with the .exe inside. While the repository is private, you need to be signed in to GitHub with access to it for either.) It installs in a few seconds for your Windows account, with no administrator prompt, adds Smile & Wave to the Start menu and the desktop, and opens it. Everything the app needs is inside the installer (the engine, its fonts and icons, the Chrome extension and the VB-CABLE virtual audio cable), so there is nothing else to download: no Node.js, no browser, no driver. From 1.4.0 on it [updates itself](#updates), and your keys and settings stay where they are, so there is nothing to enter again. (From 1.3.0 or earlier, run the new installer over it once; your keys stay then too.) The installer isn't signed with a paid code-signing certificate, so Windows SmartScreen may say *Windows protected your PC*: click **More info** ▸ **Run anyway**. Uninstall it from Settings ▸ Apps like any other app; your keys and settings are kept in `%APPDATA%\Smile & Wave` in case you reinstall.
+**Windows:** download `Smile-and-Wave-Setup-1.6.3.exe` from the [latest release](https://github.com/wildpoppyclub/Smile-and-wave/releases/latest) and run it. (GitHub also builds the installer on every push: the repository's **Actions** tab ▸ the latest **Desktop builds** run ▸ **Artifacts** ▸ **Smile-and-Wave-Setup**, a zip with the .exe inside. While the repository is private, you need to be signed in to GitHub with access to it for either.) It installs in a few seconds for your Windows account, with no administrator prompt, adds Smile & Wave to the Start menu and the desktop, and opens it. Everything the app needs is inside the installer (the engine, its fonts and icons, the Chrome extension and the VB-CABLE virtual audio cable), so there is nothing else to download: no Node.js, no browser, no driver. From 1.4.0 on it [updates itself](#updates), and your keys and settings stay where they are, so there is nothing to enter again. (From 1.3.0 or earlier, run the new installer over it once; your keys stay then too.) The installer isn't signed with a paid code-signing certificate, so Windows SmartScreen may say *Windows protected your PC*: click **More info** ▸ **Run anyway**. Uninstall it from Settings ▸ Apps like any other app; your keys and settings are kept in `%APPDATA%\Smile & Wave` in case you reinstall.
 
 **Build the installer yourself** on Windows, macOS or Linux, with [Node.js](https://nodejs.org/) (the LTS version):
 
@@ -109,7 +118,7 @@ The Chrome extension can only hear calls inside Chrome. The desktop app hears an
 git clone https://github.com/wildpoppyclub/Smile-and-wave.git
 cd Smile-and-wave
 npm install                  # downloads Electron (about 100 MB) the first time
-npm run app:dist -- --win    # makes dist-app/Smile-and-Wave-Setup-1.6.2.exe
+npm run app:dist -- --win    # makes dist-app/Smile-and-Wave-Setup-1.6.3.exe
 ```
 
 `npm run app:dist` on its own builds for the computer you're on: a `.dmg` on a Mac (Intel and Apple Silicon), an `.AppImage` on Linux. A Mac asks you to confirm an app from an unidentified developer once, in System Settings ▸ Privacy & Security ▸ **Open Anyway**, and to allow microphone access, because macOS counts the virtual cable as a microphone. `npm run app` runs it from source instead.
@@ -340,6 +349,8 @@ Claude Opus 5.5 and Sonnet 5.5 requests opt in to Anthropic's server-side refusa
 
 | Problem | Fix |
 | --- | --- |
+| The others still hear your real voice with *Soften my voice for others* on | Meet took the microphone before the setting was on. Switch the microphone off and on in Meet's settings, or rejoin. The extension also needs the microphone allowed (Settings ▸ Live notes ▸ *Allow microphone*) and a Deepgram key. |
+| Desktop app: "Nothing is coming in from the call" | The call app's speaker isn't set to the cable. In Zoom, Teams or Meet, set the speaker to **CABLE Input** (Google Meet: ⋮ ▸ Settings ▸ Audio ▸ Speaker). For Google Meet in Chrome, the Chrome extension needs no cable. |
 | "Click the Smile & Wave icon while you are on the call tab" | Chrome only lets an extension capture the tab you invoked it on. Switch to the call tab, click the icon, press Start. |
 | "Could not connect to Deepgram" | Check the key with **Settings ▸ API keys ▸ Test**, and that your network allows `wss://api.deepgram.com`. |
 | Captions say "basic softening" | No Claude key, or Claude failed for that line. The panel shows why. Test the key in Settings. |

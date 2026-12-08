@@ -646,6 +646,89 @@ print(json.dumps({"first": first.filename, "stored": first.compress_type == 0, "
     assert.ok(micLines.some((t) => t.startsWith('Are you guys completely incompetent')), JSON.stringify(micLines));
     log('microphone scribe transcribes your own voice for the notes (written as said, not rewritten)');
 
+    // "Soften my voice for others": your microphone through the pipeline, spoken
+    // by Deepgram's voice, into Meet's page in place of your microphone. The
+    // settings page stands in for the offscreen document (tab capture doesn't
+    // work in a browser with the fake microphone).
+    await sw2.evaluate(async (keys) => {
+      await chrome.storage.local.set({ settings: { deepgramApiKey: keys.deepgram, anthropicApiKey: keys.anthropic, ttsProvider: 'browser', voiceOut: true } });
+    }, KEYS);
+    const meet2 = await context.newPage();
+    await meet2.goto('https://meet.google.com/abc-defg-hij');
+    const wrapped = await meet2.evaluate(async () => {
+      window.__meetStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      return window.__meetStream.getAudioTracks().length;
+    });
+    assert.equal(wrapped, 1);
+    await meet2.mouse.click(5, 5); // like "Join now": Chrome starts page audio after a click
+    const meetLevel = () => meet2.evaluate(() => new Promise((resolve) => {
+      const a = new AudioContext();
+      const an = a.createAnalyser();
+      a.createMediaStreamSource(window.__meetStream).connect(an);
+      const buf = new Float32Array(an.fftSize);
+      let peak = 0;
+      const t0 = performance.now();
+      (function tick() {
+        an.getFloatTimeDomainData(buf);
+        for (const v of buf) peak = Math.max(peak, Math.abs(v));
+        if (performance.now() - t0 < 500) setTimeout(tick, 25);
+        else { a.close(); resolve(peak); }
+      })();
+    }));
+    await meet2.waitForTimeout(300);
+    const lv = await meetLevel();
+    assert.ok(lv > 0.01, 'before a session, Meet hears the real microphone');
+    const speakBefore = mock.log.speak.length;
+    await meet2.bringToFront();
+    const meetTab = await opts2.evaluate(async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.id);
+    const voiceRun = opts2.evaluate(async ({ key, anthropic, tabId }) => {
+      const { Pipeline } = await import(chrome.runtime.getURL('lib/pipeline.js'));
+      const vo = await import(chrome.runtime.getURL('lib/voice-out.js'));
+      const ports = [];
+      chrome.runtime.onConnect.addListener((p) => {
+        if (p.name !== vo.VOICE_OUT_PORT) return;
+        ports.push(p);
+        p.postMessage({ type: 'mode', on: true });
+      });
+      await chrome.tabs.sendMessage(tabId, { type: 'saw:voice-connect' });
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const lines = [];
+      let chunks = 0;
+      let loud = 0;
+      const settings = vo.voiceOutSettings({ deepgramApiKey: key, anthropicApiKey: anthropic, ttsProvider: 'browser', voiceOut: true, sttModel: 'nova-3', sttLanguage: 'en', endpointingMs: 300, softening: 'polite' });
+      const p = new Pipeline({
+        stream,
+        settings,
+        monitorOriginal: false,
+        host: { emit: (e) => { if (e.kind === 'caption' && e.final) lines.push(e.caption.polite); }, workletUrl: chrome.runtime.getURL('lib/pcm-worklet.js') },
+        onVoice: (pcm) => {
+          chunks += 1;
+          const v = new Int16Array(pcm);
+          for (const x of v) if (Math.abs(x) > 2000) { loud += 1; break; }
+          for (const port of ports) port.postMessage({ type: 'pcm', data: vo.pcmToBase64(pcm) });
+        },
+      });
+      await p.start();
+      await new Promise((r) => setTimeout(r, 9000));
+      await p.stop();
+      for (const t of stream.getTracks()) t.stop();
+      for (const port of ports) port.postMessage({ type: 'mode', on: false });
+      return { lines, chunks, loud, ports: ports.length };
+    }, { key: KEYS.deepgram, anthropic: KEYS.anthropic, tabId: meetTab });
+    // While it runs, Meet hears the softened voice (the mock's TTS is a tone), not the microphone.
+    await waitFor(() => mock.log.speak.length > speakBefore, { what: 'the softened voice to be spoken', timeout: 15000 });
+    let heard = 0;
+    for (let i = 0; i < 8 && heard < 0.05; i++) heard = Math.max(heard, await meetLevel());
+    const vr = await voiceRun;
+    assert.equal(vr.ports, 1, 'Meet’s page linked up');
+    assert.ok(vr.lines.some((t) => t.startsWith("I've mentioned three times")), JSON.stringify(vr.lines));
+    assert.ok(vr.loud > 0, `the spoken voice came out as audio (${vr.chunks} chunks)`);
+    // (mock.log.speak only holds Deepgram's TTS: Chrome's own voice, set above, was replaced by it, since only real audio can go into the call)
+    assert.ok(heard > 0.05, `Meet heard the softened voice (peak ${heard})`);
+    await meet2.waitForTimeout(300);
+    assert.ok(await meetLevel() > 0.01, 'afterwards Meet hears the real microphone again');
+    log('your own voice, rewritten and spoken, goes into Meet in place of your microphone, and back');
+
     console.log(`\nAll checks passed (${step} steps).`);
   } finally {
     await context.close().catch(() => {});

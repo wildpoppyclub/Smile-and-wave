@@ -45,13 +45,13 @@ function fakeApi(existing) {
 
 test('deploy creates a new deployment, then installs it', async () => {
   const api = fakeApi(false);
-  const r = await deploy({ project: '1021267606448', id: 'smile-and-wave-meet', deployment, token: 'tok', fetch: api.fetch });
+  const r = await deploy({ project: '1021267606448', id: 'smile_and_wave_meet', deployment, token: 'tok', fetch: api.fetch });
   assert.deepEqual(api.calls.map((c) => `${c.method} ${c.url}`), [
-    `GET ${API}/projects/1021267606448/deployments/smile-and-wave-meet`,
-    `POST ${API}/projects/1021267606448/deployments?deploymentId=smile-and-wave-meet`,
-    `POST ${API}/projects/1021267606448/deployments/smile-and-wave-meet:install`,
+    `GET ${API}/projects/1021267606448/deployments/smile_and_wave_meet`,
+    `POST ${API}/projects/1021267606448/deployments?deploymentId=smile_and_wave_meet`,
+    `POST ${API}/projects/1021267606448/deployments/smile_and_wave_meet:install`,
   ]);
-  assert.equal(api.calls[1].body.name, 'projects/1021267606448/deployments/smile-and-wave-meet');
+  assert.equal(api.calls[1].body.name, 'projects/1021267606448/deployments/smile_and_wave_meet');
   assert.deepEqual(api.calls[1].body.addOns, deployment.addOns);
   assert.equal(api.calls[2].body, undefined, 'install has an empty body');
   assert.ok(api.calls.every((c) => c.headers.Authorization === 'Bearer tok' && c.headers['x-goog-user-project'] === '1021267606448'));
@@ -60,9 +60,9 @@ test('deploy creates a new deployment, then installs it', async () => {
 
 test('deploy replaces an existing deployment with its etag; --no-install skips the install', async () => {
   const api = fakeApi(true);
-  const r = await deploy({ project: '1021267606448', id: 'smile-and-wave-meet', deployment, token: 'tok', install: false, fetch: api.fetch });
+  const r = await deploy({ project: '1021267606448', id: 'smile_and_wave_meet', deployment, token: 'tok', install: false, fetch: api.fetch });
   assert.deepEqual(api.calls.map((c) => c.method), ['GET', 'PUT']);
-  assert.equal(api.calls[1].url, `${API}/projects/1021267606448/deployments/smile-and-wave-meet`);
+  assert.equal(api.calls[1].url, `${API}/projects/1021267606448/deployments/smile_and_wave_meet`);
   assert.equal(api.calls[1].body.etag, 'e1');
   assert.equal(r.created, false);
   assert.deepEqual(plan({ project: '1', id: 'd', deployment, exists: true }).map((s) => s.what), ['replaceDeployment', 'install']);

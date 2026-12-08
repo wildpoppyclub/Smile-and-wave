@@ -11,7 +11,7 @@
 //                 OAuth client ID in web/config.json starts with: 1021267606448).
 //                 It must be the number the pages pass to createAddonSession,
 //                 i.e. the one scripts/build-web.mjs built in.
-//   --id          the deployment id (default: smile-and-wave-meet)
+//   --id          the deployment id (default: smile_and_wave_meet)
 //   --manifest    the deployment (default: meet/deployment.json)
 //   --no-install  create or update it only
 //   --dry-run     print the requests, send nothing
@@ -34,7 +34,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const API = 'https://gsuiteaddons.googleapis.com/v1';
-export const DEFAULT_ID = 'smile-and-wave-meet';
+export const DEFAULT_ID = 'smile_and_wave_meet';
 
 /** What is wrong with a Meet deployment, as sentences (none: it looks right). */
 export function checkManifest(dep) {
@@ -97,7 +97,12 @@ async function call(fetchFn, token, project, { method, url, body }) {
   return { status: res.status, ok: res.ok, json };
 }
 
-const apiError = (what, r) => new Error(`${what}: HTTP ${r.status} ${r.json?.error?.status || ''} ${r.json?.error?.message || r.json?.raw || ''}`.trim());
+const apiError = (what, r) => {
+  const details = (r.json?.error?.details || [])
+    .flatMap((d) => [...(d.fieldViolations || []).map((v) => `${v.field || ''}: ${v.description || ''}`), ...(d.violations || []).map((v) => `${v.subject || v.type || ''}: ${v.description || ''}`), d.reason ? `${d.reason}${d.metadata ? ` ${JSON.stringify(d.metadata)}` : ''}` : ''])
+    .filter(Boolean);
+  return new Error(`${what}: HTTP ${r.status} ${r.json?.error?.status || ''} ${r.json?.error?.message || r.json?.raw || ''}`.trim() + (details.length ? `\n  ${details.join('\n  ')}` : ''));
+};
 
 /** Create or replace the deployment, then install it. Returns what was done. */
 export async function deploy({ project, id = DEFAULT_ID, deployment, token, install = true, fetch: fetchFn = globalThis.fetch, log = () => {} }) {

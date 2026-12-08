@@ -51,7 +51,7 @@ test('deploy creates a new deployment, then installs it', async () => {
     `POST ${API}/projects/1021267606448/deployments?deploymentId=smile_and_wave_meet`,
     `POST ${API}/projects/1021267606448/deployments/smile_and_wave_meet:install`,
   ]);
-  assert.equal(api.calls[1].body.name, 'projects/1021267606448/deployments/smile_and_wave_meet');
+  assert.equal(api.calls[1].body.name, undefined, 'create sends no name: Google refuses one');
   assert.deepEqual(api.calls[1].body.addOns, deployment.addOns);
   assert.equal(api.calls[2].body, undefined, 'install has an empty body');
   assert.ok(api.calls.every((c) => c.headers.Authorization === 'Bearer tok' && c.headers['x-goog-user-project'] === '1021267606448'));

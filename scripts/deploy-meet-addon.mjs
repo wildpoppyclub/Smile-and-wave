@@ -72,7 +72,8 @@ export function projectNumber({ flag = '', env = process.env, config = {} } = {}
 /** The requests deploy() sends, for a deployment that does or doesn't exist yet. */
 export function plan({ project, id, deployment, exists, etag = '', install = true }) {
   const name = `projects/${project}/deployments/${id}`;
-  const body = { ...deployment, name, ...(exists && etag ? { etag } : {}) };
+  // Google refuses a create whose body names the deployment (INVALID_ARGUMENT): the id goes in the URL only.
+  const body = exists ? { ...deployment, name, ...(etag ? { etag } : {}) } : { ...deployment };
   const steps = exists
     ? [{ what: 'replaceDeployment', method: 'PUT', url: `${API}/${name}`, body }]
     : [{ what: 'create', method: 'POST', url: `${API}/projects/${project}/deployments?deploymentId=${encodeURIComponent(id)}`, body }];

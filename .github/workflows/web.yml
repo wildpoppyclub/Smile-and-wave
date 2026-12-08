@@ -48,9 +48,7 @@ jobs:
         env:
           SAW_WEB_CLIENT_ID: ${{ vars.SAW_WEB_CLIENT_ID }}
         run: |
-          if [ -z "$SAW_WEB_CLIENT_ID" ]; then
-            echo "::notice::No SAW_WEB_CLIENT_ID repository variable, so the join page is published without Google sign-in. See README ▸ Join from a browser ▸ One-time setup."
-          fi
+          # The client ID (not a secret) is in web/config.json; the variable, when set, overrides it.
           node scripts/build-web.mjs dist-web
           [ -f dist-web/join/index.html ] || { echo "::error::dist-web/join/index.html is missing"; ls -R dist-web | head -50; exit 1; }
 

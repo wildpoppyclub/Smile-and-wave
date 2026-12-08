@@ -734,3 +734,23 @@ button.c-target:focus-visible { outline: 2px solid var(--text-3); outline-offset
   .pane-dot { position: absolute; top: 7px; left: calc(50% + 10px); width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
   .pane-count:not(:empty) + .pane-dot { display: none; }
 }
+
+/* Ask the map */
+.ask { flex: none; padding: 8px 12px; background: var(--panel); box-shadow: inset 0 -1px 0 var(--line); }
+.ask-form { display: flex; align-items: center; gap: 8px; }
+.ask-icon { width: 18px; height: 18px; flex: none; fill: none; stroke: var(--accent); stroke-width: 1.6; stroke-linejoin: round; }
+.ask-form input { flex: 1; min-width: 0; }
+.ask-note { margin: 6px 0 0 26px; font-size: 12px; color: var(--hot); }
+.ask-list { list-style: none; margin: 6px 0 0 26px; padding: 0; display: grid; gap: 3px; }
+.ask-item { display: flex; align-items: baseline; gap: 8px; font-size: 12px; line-height: 1.4; min-width: 0; }
+.ask-who { flex: none; font-weight: 600; color: var(--text-2); max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-text { flex: 1; min-width: 0; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-status { flex: none; color: var(--text-3); white-space: nowrap; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
+.ask-item.is-working .ask-status, .ask-item.is-done .ask-status { color: var(--accent-text); }
+.ask-item.is-failed .ask-status { color: var(--hot); }
+@media (max-width: 640px) {
+  .ask { padding: 8px 10px; }
+  .ask-note, .ask-list { margin-left: 0; }
+  .ask-who { max-width: 25%; }
+  .ask-status { max-width: 40%; }
+}

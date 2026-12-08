@@ -32,7 +32,7 @@ export const HERE_KIND = 'saw-here';
 export const SHARE_TIMING = {
   publishMs: 6000, // the host's snapshot, at most this often and only when it changed
   followMs: 5000, // a follower reads the workspace doc this often while it is on screen
-  hostMs: 15000, // the host's own page reads it (for who is here) this often
+  hostMs: 6000, // the host's own page reads it (who is here, what they ask the map) this often
   hiddenMs: 30000, // either, while the page is hidden
   notesMs: 5000, // the call notes doc (comments and team notes) while the page is on screen
   notesIdleMs: 700, // team notes are saved once typing pauses this long
@@ -298,6 +298,22 @@ export function buildSnapshot({ doc = {}, host = {}, call = {}, notes = '', line
   return snap;
 }
 
+export const ASK_STATUSES = ['sending', 'queued', 'working', 'done', 'failed'];
+export const MAX_ASK_CHARS = 500;
+const MAX_ASKS = 20;
+
+/** Requests to the map ("Ask the map") and how they went, cleaned. */
+export function cleanAsks(list, max = MAX_ASKS) {
+  return (Array.isArray(list) ? list : []).filter((a) => a && typeof a === 'object' && a.id && a.text).slice(-max).map((a) => ({
+    id: clean(a.id, 120),
+    who: clean(a.who, 60) || 'Someone',
+    text: clean(a.text, MAX_ASK_CHARS),
+    at: Number(a.at) || 0,
+    status: ASK_STATUSES.includes(a.status) ? a.status : 'queued',
+    note: clean(a.note, 200),
+  }));
+}
+
 // The map's live state (MAP_LIVE_KEY's shape), as much as followers need.
 function liveOf(live) {
   const ids = (a) => (Array.isArray(a) ? a.slice(0, 60).map((x) => clean(x, 120)) : []);
@@ -307,7 +323,27 @@ function liveOf(live) {
     message: clean(live.message, 300),
     at: Number(live.at) || 0,
     lastChanges: { added: ids(ch.added), touched: ids(ch.touched), removed: ids(ch.removed), at: Number(ch.at) || 0 },
+    asks: cleanAsks(live.asks),
   };
+}
+
+/**
+ * What the people following a call asked the map, from their presence: each
+ * person's own requests, under their own name. An ask's id starts with its
+ * writer's presence id, so nobody can stand in for someone else's.
+ */
+export function asksIn(presence) {
+  const out = [];
+  for (const p of presence || []) {
+    if (!p?.id || p.role === 'host' || !Array.isArray(p.asks)) continue;
+    for (const a of p.asks.slice(-10)) {
+      const id = clean(a?.id, 120);
+      const text = clean(a?.text, MAX_ASK_CHARS);
+      if (!text || !id.startsWith(`${p.id}:`)) continue;
+      out.push({ id, who: clean(p.name, 60) || 'Someone', text, at: Number(a.at) || 0 });
+    }
+  }
+  return out.sort((a, b) => a.at - b.at);
 }
 
 /** The map a follower shows: the snapshot's, cleaned like any stored map. */
@@ -699,6 +735,7 @@ export class WorkspaceLink {
       snapshot: null, // the host's latest snapshot (buildSnapshot), or null
       seenAt: 0, // when this page last saw the snapshot change (its own clock)
       people: [], // who has the workspace open: { id, name, role, me }
+      asks: [], // what the people following asked the map (asksIn), for the host to pass on
       comments: [], // readComments(...)
       canEdit: false, // may say it is here (edit access to the workspace doc)
       canComment: true, // until Google says otherwise
@@ -904,7 +941,7 @@ export class WorkspaceLink {
         const at = Number(snapshot?.at) || 0;
         const seenAt = at !== this.snapAt ? this.now() : this.state.seenAt;
         this.snapAt = at;
-        this.set({ status: 'live', snapshot, seenAt, people: this.peopleIn(ws.presence), canEdit: ws.canEdit, error: '', at: this.now() });
+        this.set({ status: 'live', snapshot, seenAt, people: this.peopleIn(ws.presence), asks: this.role === 'host' ? asksIn(ws.presence) : [], canEdit: ws.canEdit, error: '', at: this.now() });
       } catch (e) {
         if (lostAccess(e) && (this.state.snapshot || this.state.status === 'live')) {
           await this.lose('ws');
@@ -1124,14 +1161,36 @@ export class WorkspaceLink {
   }
 
   hereText(left) {
-    return encodeRegion({ v: 1, kind: HERE_KIND, name: this.me.name, role: this.role, at: this.now(), ...(left ? { left: true } : {}) });
+    const asks = left || !this.myAsks?.length ? {} : { asks: this.myAsks };
+    return encodeRegion({ v: 1, kind: HERE_KIND, name: this.me.name, role: this.role, at: this.now(), ...asks, ...(left ? { left: true } : {}) });
+  }
+
+  /**
+   * Ask the host's map something (a follower): the request goes in this
+   * person's presence, which the host's page reads every few seconds and
+   * passes to its map. Needs edit access to the workspace doc, like presence.
+   * @returns {Promise<{ok: boolean, id?: string, error?: string}>}
+   */
+  async ask(text) {
+    const t = clean(text, MAX_ASK_CHARS);
+    if (!t) return { ok: false, error: 'Type what the map should do.' };
+    if (this.role === 'host') return { ok: false, error: 'The host asks its own map.' };
+    if (!this.workspaceId || !this.lastRead) return { ok: false, error: 'Still connecting to the call. Try again in a moment.' };
+    if (!this.lastRead.canEdit) return { ok: false, error: 'Asking the map needs edit access to this call. Ask the host to share it with you as an editor.' };
+    const id = `${this.me.id}:${this.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    this.myAsks = [...(this.myAsks || []), { id, text: t, at: this.now() }].slice(-10);
+    if (!(await this.here())) {
+      this.myAsks = this.myAsks.filter((a) => a.id !== id);
+      return { ok: false, id, error: "Couldn't send that to the call. Try again." };
+    }
+    return { ok: true, id };
   }
 
   /** Renew this person's presence (when they may edit the workspace doc). */
   async here({ left = false } = {}) {
-    if ((this.stopped && !left) || this.off.has('here')) return;
+    if ((this.stopped && !left) || this.off.has('here')) return false;
     const ws = this.lastRead;
-    if (!ws?.canEdit || !this.workspaceId) return;
+    if (!ws?.canEdit || !this.workspaceId) return false;
     const name = `${HERE_PREFIX}${this.me.id}`;
     const at = this.now();
     const text = this.hereText(left);
@@ -1144,9 +1203,11 @@ export class WorkspaceLink {
       }
       this.hereAt = left ? 0 : at;
       if (!left) this.set({ people: this.peopleIn(ws.presence) });
+      return true;
     } catch (e) {
       if (e?.status === 400) this.regions.delete(name); // its range is gone: made again next time
       /* presence is best effort; the next read shows how things stand */
+      return false;
     }
   }
 

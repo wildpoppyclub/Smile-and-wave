@@ -11,6 +11,8 @@
 
 export const MAP_KEY = 'enterpriseMap';
 export const MAP_LIVE_KEY = 'enterpriseMapLive';
+// chrome.storage.session: requests to the live map ("Ask the map"), for whoever runs it: [{ id, who, text, at, discussionId }]
+export const MAP_ASKS_KEY = 'enterpriseMapAsks';
 export const MAP_VERSION = 1;
 
 export const ORG_KINDS = ['business_unit', 'team', 'role', 'customer', 'partner', 'supplier', 'regulator', 'other_external'];

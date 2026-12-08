@@ -18,7 +18,7 @@
 // shows: this device's own storage, or (while following someone else's call)
 // the host's snapshot of it, read from Google Docs by a WorkspaceLink.
 
-import { MAP_KEY, MAP_LIVE_KEY } from '../lib/enterprise-map.js';
+import { MAP_ASKS_KEY, MAP_KEY, MAP_LIVE_KEY } from '../lib/enterprise-map.js';
 import { snapshotMap } from '../lib/workspace-share.js';
 import { docIdFromLink, docUrl } from '../lib/gdocs.js';
 
@@ -75,7 +75,23 @@ export function localSource(storage = globalThis.chrome?.storage) {
       if (!storage?.local) throw new Error('No storage here');
       await storage.local.set({ [MAP_KEY]: map });
     },
+    /** A request for the live map: whoever runs it (offscreen, or the app's main window) picks it up. */
+    async ask(a) {
+      await postAsks(storage, [a]);
+    },
   };
+}
+
+/** Adds requests for the live map (MAP_ASKS_KEY), skipping ids already there; keeps the last 30. */
+export async function postAsks(storage, asks) {
+  if (!storage?.session?.set) throw new Error('No storage here');
+  const got = await storage.session.get(MAP_ASKS_KEY).catch(() => ({}));
+  const list = Array.isArray(got?.[MAP_ASKS_KEY]) ? got[MAP_ASKS_KEY] : [];
+  const have = new Set(list.map((a) => a?.id));
+  const fresh = asks.filter((a) => a?.id && !have.has(a.id));
+  if (!fresh.length) return false;
+  await storage.session.set({ [MAP_ASKS_KEY]: [...list, ...fresh].slice(-30) });
+  return true;
 }
 
 const EMPTY_PARTS = () => ({ map: null, live: null, callView: null, lastNotes: '', transcript: [] });

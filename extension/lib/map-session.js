@@ -4,7 +4,7 @@
 // app and by the extension's offscreen document; storage is up to the caller.
 
 import { applyUpdate, docText, endDiscussion, mapStats, normalizeMap, removeDiscussion, startDiscussion } from './enterprise-map.js';
-import { buildMapUserMessage } from './enterprise-mapper.js';
+import { buildMapUserMessage, MAX_REQUEST_CHARS } from './enterprise-mapper.js';
 
 export const MAP_TIMING = {
   minLines: 3, // new lines that make an update worth sending
@@ -14,6 +14,12 @@ export const MAP_TIMING = {
   maxBatch: 80, // lines per request
   earlier: 12, // lines already mapped, sent again for context
   partialGapMs: 300, // while a reply streams in, the map is saved at most this often
+  maxAsks: 20, // requests kept (with how they went) for the workspace to show
+};
+
+const quote = (t, max = 80) => {
+  const s = String(t || '').replace(/\s+/g, ' ').trim();
+  return `“${s.length > max ? `${s.slice(0, max - 1)}…` : s}”`;
 };
 
 export class MapSession {
@@ -47,6 +53,49 @@ export class MapSession {
     this.state = 'listening';
     this.message = '';
     this.lastChanges = { added: [], touched: [], removed: [], at: 0 };
+    // Requests people typed to the map ("Ask the map"), newest last:
+    // { id, who, text, at, status: queued|working|done|failed, note, tries }
+    this.asks = [];
+  }
+
+  /**
+   * A request someone typed to the map. It goes to Claude with the next update,
+   * which starts at once (or right after the one in flight), lines or not.
+   * @returns {boolean} false when it was already asked (same id) or is empty
+   */
+  ask({ id, who, text, at } = {}) {
+    const t = String(text || '').replace(/\s+/g, ' ').trim().slice(0, MAX_REQUEST_CHARS);
+    const key = String(id || '').slice(0, 80) || `a${this.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    if (!t || this.asks.some((a) => a.id === key)) return false;
+    // Left over from before this map started (passed on again after a reload, or the map was switched off and on).
+    if (Number(at) && this.discussion.startedAt && Number(at) < this.discussion.startedAt - 5000) return false;
+    const a = { id: key, who: String(who || 'Someone').slice(0, 60), text: t, at: Number(at) || this.now(), status: 'queued', note: '', tries: 0 };
+    this.asks.push(a);
+    if (this.asks.length > this.t.maxAsks) this.asks.splice(0, this.asks.length - this.t.maxAsks);
+    if (this.stopped || this.fatal) {
+      this.settle([a], 'failed', this.fatal ? this.message || 'The map stopped.' : 'The call has ended.');
+      this.report(this.state, this.message);
+      return true;
+    }
+    this.report(this.state, this.message);
+    this.schedule();
+    return true;
+  }
+
+  /** The requests and how they went, for the workspace (newest last). */
+  asksState() {
+    return this.asks.map(({ id, who, text, at, status, note }) => ({ id, who, text, at, status, note }));
+  }
+
+  pendingAsks() {
+    return this.asks.filter((a) => a.status === 'queued');
+  }
+
+  settle(asks, status, note = '') {
+    for (const a of asks) {
+      a.status = status;
+      a.note = note;
+    }
   }
 
   async start() {
@@ -79,9 +128,14 @@ export class MapSession {
   }
 
   schedule() {
-    if (this.stopped || this.fatal || this.running || !this.fresh.length) return;
+    const asked = this.pendingAsks().length > 0;
+    if (this.stopped || this.fatal || this.running || (!this.fresh.length && !asked)) return;
     clearTimeout(this.timer);
     this.timer = null;
+    if (asked) {
+      this.run();
+      return;
+    }
     const gap = this.failures ? Math.max(this.t.retryMs, this.t.minIntervalMs) : this.t.minIntervalMs;
     const due = this.fresh.length >= this.t.minLines
       ? this.lastRun + gap
@@ -96,7 +150,7 @@ export class MapSession {
     if (this.running) return this.running;
     clearTimeout(this.timer);
     this.timer = null;
-    if (this.stopped || this.fatal || !this.fresh.length) return Promise.resolve();
+    if (this.stopped || this.fatal || (!this.fresh.length && !this.pendingAsks().length)) return Promise.resolve();
     this.running = this.update(final).finally(() => {
       this.running = null;
       if (!final) this.schedule();
@@ -106,37 +160,54 @@ export class MapSession {
 
   async update(final) {
     const batch = this.fresh.splice(0, this.t.maxBatch);
-    const firstNew = this.seen.indexOf(batch[0]);
+    const firstNew = batch.length ? this.seen.indexOf(batch[0]) : this.seen.length;
     const earlier = this.seen.slice(Math.max(0, firstNew - this.t.earlier), Math.max(0, firstNew));
+    const asks = this.pendingAsks().slice(0, 10);
+    this.settle(asks, 'working');
     this.lastRun = this.now();
-    this.report('updating');
+    this.working = asks.length ? `Working on: ${asks.map((a) => quote(a.text)).join(', ')}` : '';
+    this.report('updating', this.working);
     this.abort = new AbortController();
-    const userContent = buildMapUserMessage({ map: this.map, discussionId: this.id, earlier, lines: batch, final });
+    const userContent = buildMapUserMessage({ map: this.map, discussionId: this.id, earlier, lines: batch, requests: asks, final });
     const streaming = this.streamIn();
     const { update, refusal, error } = await this.mapper.update({
       userContent, signal: this.abort.signal, effort: final ? 'medium' : 'low', onPartial: streaming.take,
     });
     this.abort = null;
     const part = await streaming.close();
-    if (this.stopped) return;
+    this.working = '';
+    if (this.stopped) {
+      this.settle(asks.filter((a) => a.status === 'working'), 'failed', 'The call ended first.');
+      return;
+    }
     // What streamed in before an error or a refusal stays: each element in it was complete.
     if (error) {
-      if (error.kind === 'aborted') return;
+      if (error.kind === 'aborted') {
+        this.settle(asks, 'failed', 'Stopped.');
+        return;
+      }
       if (error.fatal) {
         this.fatal = true;
+        this.settle(asks, 'failed', error.message);
         this.report('error', error.message);
         return;
       }
       this.failures += 1;
-      // Passing trouble: try these lines once more, then let them go.
+      // Passing trouble: try these lines once more, then let them go. The same for requests.
       const again = error.kind === 'too-long' ? [] : batch.filter((l) => (l.tries += 1) < 2);
       this.fresh.unshift(...again);
+      for (const a of asks) {
+        a.tries += 1;
+        if (a.tries < 2 && error.kind !== 'too-long') this.settle([a], 'queued');
+        else this.settle([a], 'failed', error.message);
+      }
       this.report('error', error.message);
       return;
     }
     this.failures = 0;
     if (refusal) {
-      this.report('error', 'Claude declined to map the last few lines.');
+      this.settle(asks, 'failed', 'Claude declined this request.');
+      this.report('error', asks.length ? 'Claude declined the last request.' : 'Claude declined to map the last few lines.');
       return;
     }
     // Merge into the stored map, not our copy: the map window may have changed it.
@@ -159,6 +230,8 @@ export class MapSession {
     await this.store.save(map);
     if (this.stopped) return;
     this.lastChanges = { ...changes, at };
+    const changed = (changes.added?.length || 0) + (changes.touched?.length || 0) + (changes.removed?.length || 0);
+    this.settle(asks, 'done', changed ? '' : 'Nothing on the map changed.');
     this.report('updated');
   }
 
@@ -206,7 +279,7 @@ export class MapSession {
           this.map = map;
           if (this.stopped) return;
           this.lastChanges = { ...changes, at };
-          this.report('updating');
+          this.report('updating', this.working || '');
         }
       } catch {
         /* showing part of a reply is best effort: the whole reply still lands */
@@ -236,7 +309,7 @@ export class MapSession {
     this.timer = null;
     try {
       if (this.running) await this.running;
-      if (this.fresh.length && !this.fatal) await this.run({ final: true });
+      if ((this.fresh.length || this.pendingAsks().length) && !this.fatal) await this.run({ final: true });
       const current = normalizeMap(await this.store.load());
       let ended;
       if (this.emptyIn(current)) ended = removeDiscussion(current, this.id); // a call with nothing mapped leaves no trace
@@ -250,6 +323,7 @@ export class MapSession {
       await this.store.save(ended);
     } finally {
       this.stopped = true;
+      this.settle(this.asks.filter((a) => a.status === 'queued' || a.status === 'working'), 'failed', 'The call ended first.');
       this.report('ended', this.fatal ? this.message : '');
     }
   }
@@ -261,6 +335,7 @@ export class MapSession {
     clearTimeout(this.timer);
     this.timer = null;
     this.abort?.abort();
+    this.settle(this.asks.filter((a) => a.status === 'queued' || a.status === 'working'), 'failed', 'The call ended first.');
     this.report('ended');
     (async () => {
       const current = normalizeMap(await this.store.load());
@@ -279,10 +354,10 @@ export class MapSession {
     this.message = message;
     const at = this.now();
     try {
-      this.store.live({ discussionId: this.id, state, message, at, lastChanges: this.lastChanges });
+      this.store.live({ discussionId: this.id, state, message, at, lastChanges: this.lastChanges, asks: this.asksState() });
     } catch {
       /* storage is best effort */
     }
-    this.emitFn({ kind: 'map', state, message, stats: this.stats(), discussionId: this.id, at });
+    this.emitFn({ kind: 'map', state, message, stats: this.stats(), discussionId: this.id, at, asks: this.asksState() });
   }
 }

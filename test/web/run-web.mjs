@@ -40,9 +40,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { docUrl } from '../../extension/lib/gdocs.js';
 import {
-  HERE_KIND, HERE_PREFIX, SHARE_TIMING, WorkspacePublisher, appendRegionRequests, buildSnapshot,
+  HERE_KIND, HERE_PREFIX, SHARE_TIMING, WorkspaceLink, WorkspacePublisher, appendRegionRequests, buildSnapshot,
   createWorkspace, encodeRegion, mirrorSharing, readWorkspace,
 } from '../../extension/lib/workspace-share.js';
+import { MapSession } from '../../extension/lib/map-session.js';
 import { FakeApiError, FakeDrive } from '../mocks/fake-docs-client.mjs';
 
 const require = createRequire(import.meta.url);
@@ -130,6 +131,8 @@ export async function hostCall() {
     notes: callFix.lastNotes,
     lines: callFix.lines.map(entry),
     state: 'live',
+    map: sample, // the host's map (Ask the map changes it)
+    live: { discussionId: LIVE.id, state: 'updated', message: '', at: Date.now(), lastChanges: { added: [], touched: [], removed: [], at: Date.now() } },
   };
   const snapshot = () => buildSnapshot({
     doc: { id: notesId, url: docUrl(notesId), title },
@@ -137,8 +140,8 @@ export async function hostCall() {
     call: { ...callFix.callView, state: call.state, startedAt: LIVE.startedAt, discussionId: LIVE.id },
     notes: call.notes,
     lines: call.lines,
-    map: sample,
-    live: { discussionId: LIVE.id, state: 'updated', message: '', at: Date.now(), lastChanges: { added: [], touched: [], removed: [], at: Date.now() } },
+    map: call.map,
+    live: call.live,
     includeOriginals: false,
   });
   // The publisher's own timer stays off: the test publishes when the host's call changes.
@@ -162,7 +165,7 @@ export async function hostCall() {
   await here();
 
   const MISSING_ID = '1sAwNoSuchDoc000000000000000000000000000000';
-  return { drive, host, notesId, workspaceId, privateId, missingId: MISSING_ID, title, call, pub, here, sample, LIVE, callFix };
+  return { drive, host, notesId, workspaceId, privateId, missingId: MISSING_ID, title, call, pub, here, sample, LIVE, callFix, hostId };
 }
 
 // ---------- Google, at the network edge ----------
@@ -407,6 +410,55 @@ async function main() {
       const notesNew = await page.waitForFunction(() => document.getElementById('callNotes')?.textContent.includes('the insurer confirmed cover'), null, { timeout: 3000 }).then(() => true, () => false);
       check(notesNew, 'wide: the updated AI notes show');
       await shot(page, 'join-updated-1280');
+
+      // Ask the map: the follower types a request; the host's page reads it from
+      // the shared call and hands it to its map (a MapSession with a stand-in for
+      // Claude), whose answer and status come back in the next snapshot.
+      {
+        const ASKED = 'Add a value stream Onboard New Shipper';
+        check(!(await page.$eval('#askInput', (e) => e.disabled)), 'wide: Ask the map is open while the call is live');
+        await page.fill('#askInput', ASKED);
+        await page.click('#askSend');
+        await page.waitForFunction((t) => document.getElementById('askList')?.textContent.includes(t), ASKED, { timeout: 5000 }).catch(() => {});
+        check(/Sending/.test(await text(page, '#askList')), `wide: the request shows as sent (${(await text(page, '#askList')).trim()})`);
+        const seen = [];
+        const mapper = {
+          update: async ({ userContent }) => {
+            seen.push(userContent);
+            const asked = /<requests>[\s\S]*Onboard New Shipper[\s\S]*<\/requests>/.test(userContent);
+            return {
+              refusal: false,
+              error: null,
+              update: asked ? {
+                value_streams: [{
+                  id: 'vs-onboard-new-shipper', name: 'Onboard New Shipper', trigger: 'A shipper signs up', value_proposition: 'The shipper can book',
+                  stages: [{ id: 'stg-sign-up', name: 'Sign Up' }, { id: 'stg-first-booking', name: 'First Booking' }],
+                }],
+              } : {},
+            };
+          },
+        };
+        const store = { load: async () => call.call.map, save: async (m) => { call.call.map = m; }, live: (st) => { call.call.live = st; } };
+        const session = new MapSession({ mapper, store, discussion: { id: call.LIVE.id, title: call.LIVE.title, host: 'meet', startedAt: call.LIVE.startedAt } });
+        await session.start();
+        const hostLink = new WorkspaceLink({ client: call.host, notesId: call.notesId, workspaceId: call.workspaceId, role: 'host', me: { id: call.hostId, name: HOST.name } });
+        let passed = 0;
+        for (let i = 0; i < 20 && !passed; i++) {
+          await hostLink.read();
+          for (const a of hostLink.state.asks) if (session.ask(a)) passed += 1;
+          if (!passed) await new Promise((r) => setTimeout(r, 250));
+        }
+        check(passed === 1 && hostLink.state.asks[0]?.who === GUEST.name, `wide: the host’s page gets the request under the follower’s name (${JSON.stringify(hostLink.state.asks)})`);
+        for (let i = 0; i < 40 && session.asksState().some((a) => a.status !== 'done' && a.status !== 'failed'); i++) await new Promise((r) => setTimeout(r, 50));
+        check(seen.length === 1 && session.asksState()[0]?.status === 'done', `wide: the map carried it out (${JSON.stringify(session.asksState())})`);
+        await call.pub.tick({ force: true });
+        const t0 = Date.now();
+        const done = await page.waitForFunction(() => /Done/.test(document.getElementById('askList')?.textContent || '') && document.getElementById('view')?.textContent.includes('Onboard New Shipper'), null, { timeout: FOLLOW_MS + 3000 }).then(() => true, () => false);
+        check(done, `wide: the follower sees it done and the new value stream on the map (${done ? `${Date.now() - t0} ms` : (await text(page, '#askList')).trim()})`);
+        await shot(page, 'join-ask-1280');
+        await session.finish();
+        await hostLink.stop();
+      }
 
       check(!log.some((l) => l.what === 'drive'), `wide: the follower never calls Drive (${log.filter((l) => l.what === 'drive').length})`);
       const blocked = log.filter((l) => l.what === 'blocked').map((l) => l.url);

@@ -273,6 +273,12 @@ Select anything to see its details and which calls mentioned it.
 
 **Privacy.** The map stays on your computer: in Chrome's extension storage, or the desktop app's own store. Each update sends Claude the call's new lines (what was really said, both sides when your microphone is on) and the map so far, so it can build on what is already there. Nothing goes anywhere else unless you export it or put it in a Google Doc.
 
+### Ask the map
+
+While a call is live, anyone in its workspace can tell the map what to do in the **Ask the map** bar above the views: “add a value stream for onboarding”, “merge these two capabilities”, “remove the pets part”, “focus on how we sell to funds”. The request goes to Claude straight away with the newest lines of the call, and the map changes within seconds. Under the bar, each request shows who asked and how it went (Waiting, Working on it…, Done, or why it didn't work).
+
+People following the call (in the extension or from the browser join link) ask the host's map: their request travels through the shared call, so the host's workspace has to be open, and they need edit access to the call (Share ▸ *Can edit*). Requests change only the map; what people say on the call is never taken as an instruction.
+
 ## The workspace: the whole call in one window, shared like a Google Doc
 
 The workspace keeps everything about a call in one window: the AI notes and the live transcript, the enterprise map next to them, and the call's Google Doc one click away. You don't have to switch between the doc, the captions and the map. Share the call, and the people you share it with can open the same workspace, follow the call as it happens, see who else is there, comment and type notes together, as they would in a Google Doc.

@@ -154,7 +154,7 @@ async function startMap() {
       if (shared && (mapSession === s || mapStarting === s || event.state === 'ended')) {
         shared.map = s.map;
         shared.discussionId = s.id;
-        shared.live = { state: event.state, message: event.message || '', at: event.at, lastChanges: s.lastChanges };
+        shared.live = { state: event.state, message: event.message || '', at: event.at, lastChanges: s.lastChanges, asks: s.asksState() };
       }
     },
   });
@@ -515,6 +515,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   switch (msg.type) {
     case 'start':
       return reply(start(msg));
+    case 'map-ask': {
+      // Requests typed in the workspace (and passed on from people following): MapSession skips ones it has.
+      const s = mapSession;
+      if (s) for (const a of Array.isArray(msg.asks) ? msg.asks : []) if (!a?.discussionId || a.discussionId === s.id) s.ask(a);
+      return done();
+    }
     case 'stop':
       return reply(stop());
     case 'pause':

@@ -20,6 +20,7 @@ import { mapToMarkdown, mapToJson, exportFilename, formatDate } from './map-expo
 import { h, s, SVG_NS, plain } from './dom.js';
 import { createCallColumn } from './call-column.js';
 import { createCollab } from './collab.js';
+import { createAskBar } from './ask-bar.js';
 import { commentTarget } from './collab-view.js';
 
 const FRESH_MS = 6000;
@@ -1095,6 +1096,14 @@ function applySnapshot(u, { initial = false } = {}) {
   // This device's own call decides which Google Doc comments and team notes come from.
   if ('callView' in u && source?.kind === 'local') collab.setCallView(call.view);
   if ('map' in u) collab.mapChanged();
+  if ('live' in u || 'callView' in u || initial) paintAsk();
+}
+
+// "Ask the map": what people type to the live map (see ask-bar.js).
+let askBar = null;
+function paintAsk() {
+  askBar ||= createAskBar({ send: (text) => collab.ask(text) });
+  askBar.update({ live: state.live, callView: call.view, following: collab.following });
 }
 
 /** Switch what the workspace shows (collab.js picks it with callSource()). */

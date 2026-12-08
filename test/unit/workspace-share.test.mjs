@@ -6,7 +6,7 @@ import { diffRegions, diffText, findTeamNotes, movePos, rebase, teamNotesRequest
 import {
   HOST_RANGE, MAX_SNAPSHOT, WORKSPACE_KIND, WORKSPACE_LINK, WorkspaceLink, WorkspacePublisher, buildSnapshot, commentsAbout,
   backoff, commentContent, createWorkspace, decodeRegion, elementTag, encodeRegion, firstTabBody, locateWorkspace, mirrorSharing, readWorkspace,
-  shareWorkspace, snapshotMap, splitTag, trackPresence, unshareWorkspace, workspaceShares,
+  shareWorkspace, snapshotMap, splitTag, trackPresence, unshareWorkspace, workspaceShares, asksIn, cleanAsks,
 } from '../../extension/lib/workspace-share.js';
 import { notesStatus } from '../../extension/map/collab-view.js';
 import { FakeApiError, FakeDrive } from '../mocks/fake-docs-client.mjs';
@@ -767,4 +767,46 @@ test('element names with brackets still find their comments', () => {
   ];
   assert.deepEqual(commentsAbout(threads, { type: 'capability', name: 'Claims [EU]' }).map((c) => c.id), ['1', '2']);
   assert.deepEqual(commentsAbout(threads, { type: 'capability', name: '[ ]' }), [], 'a name that is all brackets is about nothing');
+});
+
+test('Ask the map: a follower’s request reaches the host through the shared call, and how it went comes back', async () => {
+  const w = await hosted();
+  const { drive, host, notesId, workspaceId } = w;
+  drive.grant(notesId, 'bob@example.com', 'writer');
+  drive.grant(notesId, 'cat@example.com', 'reader');
+  const clock = { t: T0 + 20000 };
+  const bob = link(drive.client('bob@example.com'), notesId, { me: { id: 'p-bob', name: 'Bob' }, now: () => clock.t });
+  const hana = link(host, notesId, { workspaceId, role: 'host', me: { id: 'p-hana', name: 'Hana' }, now: () => clock.t });
+  const cat = link(drive.client('cat@example.com'), notesId, { me: { id: 'p-cat', name: 'Cat' }, now: () => clock.t });
+  try {
+    await publisher(w, { notes: '', lines: LINES, map: twoCalls() }, clock).tick();
+    await Promise.all([bob.start(), hana.start(), cat.start()]);
+    assert.deepEqual(await bob.ask('   '), { ok: false, error: 'Type what the map should do.' });
+    const r = await bob.ask('  add a value stream   for onboarding ');
+    assert.equal(r.ok, true);
+    assert.match(r.id, /^p-bob:/);
+    const no = await cat.ask('remove everything');
+    assert.equal(no.ok, false);
+    assert.match(no.error, /needs edit access/);
+    assert.equal((await hana.ask('x')).ok, false, 'the host asks its own map');
+
+    await hana.read();
+    assert.deepEqual(hana.state.asks, [{ id: r.id, who: 'Bob', text: 'add a value stream for onboarding', at: clock.t }]);
+    await bob.read();
+    assert.deepEqual(bob.state.asks, [], 'only the host gets what people ask');
+
+    // Nobody can ask under someone else's name: an id must start with its writer's presence id.
+    assert.deepEqual(asksIn([{ id: 'p-eve', name: 'Eve', asks: [{ id: 'p-bob:x', text: 'pretend to be Bob', at: 1 }, { id: 'p-eve:y', text: 'mine', at: 2 }] }]).map((a) => a.text), ['mine']);
+    assert.deepEqual(asksIn([{ id: 'p-hana', name: 'Hana', role: 'host', asks: [{ id: 'p-hana:z', text: 'host', at: 1 }] }]), []);
+
+    // The host's map says how it went, in the snapshot's live state.
+    const snap = buildSnapshot({
+      call: { state: 'live', discussionId: 'd-1' }, map: twoCalls(),
+      live: { state: 'updating', message: 'Working on: “add a value stream for onboarding”', at: 1, asks: [{ id: r.id, who: 'Bob', text: 'add a value stream for onboarding', at: 1, status: 'working', note: '', tries: 1 }] },
+    });
+    assert.deepEqual(snap.live.asks, [{ id: r.id, who: 'Bob', text: 'add a value stream for onboarding', at: 1, status: 'working', note: '' }]);
+    assert.deepEqual(cleanAsks([{ id: 'a', text: 'b', status: 'bogus' }, { id: '', text: 'c' }]).map((a) => a.status), ['queued']);
+  } finally {
+    await Promise.all([bob.stop(), hana.stop(), cat.stop()]);
+  }
 });

@@ -66,7 +66,7 @@ const FAKE_SDK = `(() => {
 })();`;
 
 async function main() {
-  build({ SAW_WEB_CLIENT_ID: CLIENT_ID, SAW_MEET_PROJECT_NUMBER: '' });
+  build({ SAW_WEB_CLIENT_ID: CLIENT_ID, SAW_MEET_PROJECT_NUMBER: PROJECT });
   await mkdir(OUT, { recursive: true });
   const { chromium } = require('playwright');
   const call = await hostCall();

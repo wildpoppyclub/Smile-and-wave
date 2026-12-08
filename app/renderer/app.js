@@ -5,7 +5,7 @@
 
 import { speakWithChrome, stopChromeSpeech } from '/extension/lib/chrome-tts.js';
 import { MODELS, TTS_PROVIDERS, VOICE_CHARACTERS } from '/extension/lib/constants.js';
-import { MAP_KEY, MAP_LIVE_KEY, mapStats, normalizeMap, statsLine } from '/extension/lib/enterprise-map.js';
+import { MAP_ASKS_KEY, MAP_KEY, MAP_LIVE_KEY, mapStats, normalizeMap, statsLine } from '/extension/lib/enterprise-map.js';
 import { EnterpriseMapper } from '/extension/lib/enterprise-mapper.js';
 import { docUrl, GoogleDocsClient } from '/extension/lib/gdocs.js';
 import { LiveDoc } from '/extension/lib/live-doc.js';
@@ -1200,7 +1200,7 @@ function startPublisher({ client, run, documentId, url, title, workspaceId, note
         notes: lastNotes,
         lines: callLines,
         map: m?.map || null,
-        live: m && mapState ? { state: mapState.state, message: mapState.message, at: mapState.at, lastChanges: m.lastChanges } : null,
+        live: m && mapState ? { state: mapState.state, message: mapState.message, at: mapState.at, lastChanges: m.lastChanges, asks: m.asksState() } : null,
         includeOriginals: Boolean(settings?.liveNotesOriginals),
       });
     },
@@ -1802,6 +1802,11 @@ function wire() {
 
   // Settings changed in the settings window (or by this window).
   chrome.storage.onChanged.addListener((changes, area) => {
+    // "Ask the map" in the workspace window (and passed on from people following): MapSession skips ones it has.
+    if (area === 'session' && changes[MAP_ASKS_KEY] && mapSession) {
+      const s = mapSession;
+      for (const a of changes[MAP_ASKS_KEY].newValue || []) if (!a?.discussionId || a.discussionId === s.id) s.ask(a);
+    }
     if (area !== 'local') return;
     if (changes[MAP_KEY]) refreshMapSummary(changes[MAP_KEY].newValue ?? null);
     if (!changes.settings) return;

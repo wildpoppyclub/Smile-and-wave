@@ -2,7 +2,7 @@
 // popup, the offscreen document (where the audio pipeline runs) and the
 // caption overlay in the call tab.
 
-import { MAP_KEY, MAP_LIVE_KEY, normalizeMap } from './lib/enterprise-map.js';
+import { MAP_ASKS_KEY, MAP_KEY, MAP_LIVE_KEY, normalizeMap } from './lib/enterprise-map.js';
 import { docIdFromLink, docUrl, GoogleDocsClient, ROLES } from './lib/gdocs.js';
 import { createWorkspace, mirrorSharing } from './lib/workspace-share.js';
 import { getAccessToken, googleStatus, redirectUrl, signIn, signOut } from './lib/google-auth.js';
@@ -779,6 +779,13 @@ chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
   if (tab?.url) session.host = hostOf(tab.url);
   persist();
   await injectOverlay(tabId, await settings());
+});
+
+// "Ask the map" in the workspace: the map runs in the offscreen document.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'session' || !changes[MAP_ASKS_KEY] || !session) return;
+  const asks = changes[MAP_ASKS_KEY].newValue;
+  if (Array.isArray(asks) && asks.length) toOffscreen('map-ask', { asks }, { retries: 0 }).catch(() => {});
 });
 
 chrome.storage.onChanged.addListener(async (changes, area) => {

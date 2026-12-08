@@ -15,7 +15,7 @@
 
 import { h, s, append } from './dom.js';
 import { openSettings } from './call-column.js';
-import { callSource } from './workspace-source.js';
+import { callSource, postAsks } from './workspace-source.js';
 import {
   FOLLOW_KEY, faces, relTime, fullTime, initials, personHue, threadGroups, isNewTo, unseenCount, newestActivity,
   replyAction, targetLabel, shareRows, shareMessage, shareCopy, isEmail, notesStatus, keepSelection, isDocsUrl,
@@ -190,6 +190,7 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
   function onLinkState(state) {
     st.ls = state && typeof state === 'object' ? state : null;
     notify(st.ls);
+    forwardAsks(st.ls);
     const title = st.ls?.notes?.title;
     if (st.follow && title && title !== st.follow.title) {
       st.follow = { ...st.follow, title };
@@ -197,6 +198,41 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
     }
     renderTeamNotes(); // at once, so typing never races a redraw
     schedule();
+  }
+
+  // The host's page passes on what the people following ask the map: whoever
+  // runs this device's map (offscreen, or the app's main window) picks it up.
+  const forwarded = new Set();
+  function forwardAsks(ls) {
+    if (st.plan?.role !== 'host' || st.follow || !Array.isArray(ls?.asks)) return;
+    const fresh = ls.asks.filter((a) => !forwarded.has(a.id));
+    if (!fresh.length) return;
+    for (const a of fresh) forwarded.add(a.id);
+    const discussionId = st.callView?.discussionId || '';
+    postAsks(globalThis.chrome?.storage, fresh.map((a) => ({ ...a, discussionId }))).catch(() => {
+      for (const a of fresh) forwarded.delete(a.id); // tried again with the next read
+    });
+  }
+
+  /**
+   * "Ask the map": to this device's own map, or to the host's map of the call
+   * being followed (through the shared call).
+   * @returns {Promise<{ok: boolean, id?: string, who?: string, error?: string}>}
+   */
+  async function ask(text) {
+    if (st.follow) {
+      if (!st.link?.ask) return { ok: false, error: 'Still connecting to the call. Try again in a moment.' };
+      const r = await st.link.ask(text);
+      return { ...r, who: st.google?.me?.name || 'You' };
+    }
+    let who = st.google?.ok ? st.google.me?.name : '';
+    if (!who) {
+      try { who = String((await loadSettings()).myName || '').trim(); } catch { /* settings unavailable */ }
+    }
+    who = who || 'The host';
+    const id = `h:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    await postAsks(globalThis.chrome?.storage, [{ id, who, text: String(text).slice(0, 500), at: Date.now(), discussionId: st.callView?.discussionId || '' }]);
+    return { ok: true, id, who };
   }
 
   // The shared source listens here (see sharedSource in workspace-source.js).
@@ -1090,5 +1126,6 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
     /** The map changed: comments' element links may have come or gone. */
     mapChanged: schedule,
     get following() { return Boolean(st.follow); },
+    ask,
   };
 }

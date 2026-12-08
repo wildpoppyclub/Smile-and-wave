@@ -69,6 +69,16 @@
         <button type="button" id="newLines" class="new-lines" hidden>New lines ↓</button>
       </section>
       <div class="mapcol">
+        <section id="ask" class="ask" aria-label="Ask the map">
+          <form id="askForm" class="ask-form" autocomplete="off">
+            <svg class="ask-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.9 4.6 4.6 1.9-4.6 1.9L12 16.5l-1.9-4.6-4.6-1.9 4.6-1.9z"/><path d="M18.5 15.5l.8 1.9 1.9.8-1.9.8-.8 1.9-.8-1.9-1.9-.8 1.9-.8z"/></svg>
+            <label class="visually-hidden" for="askInput">Ask the map</label>
+            <input type="text" id="askInput" maxlength="500" spellcheck="true" placeholder="Ask the map while a call is live" disabled />
+            <button type="submit" class="btn btn-primary btn-small" id="askSend" disabled>Ask</button>
+          </form>
+          <p id="askNote" class="ask-note" role="alert" hidden></p>
+          <ul id="askList" class="ask-list" aria-label="Asked of the map" aria-live="polite" hidden></ul>
+        </section>
         <div class="tabs" role="tablist" aria-label="Views" id="tabs">
           <button type="button" role="tab" id="tab-streams" aria-controls="view" aria-selected="true" data-tab="streams">Value streams</button>
           <button type="button" role="tab" id="tab-capabilities" aria-controls="view" aria-selected="false" tabindex="-1" data-tab="capabilities">Capabilities</button>

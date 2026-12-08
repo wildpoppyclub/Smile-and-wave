@@ -772,8 +772,10 @@ function updateError(e) {
   return m.split('\n')[0].slice(0, 160) || 'unknown error';
 }
 
+let lastUpdateCheck = 0;
 function checkForUpdates() {
   if (!updater || updates.state === 'downloading' || updates.state === 'ready') return;
+  lastUpdateCheck = Date.now();
   updater.checkForUpdates()?.catch?.(() => {});
 }
 
@@ -955,7 +957,11 @@ if (!app.requestSingleInstanceLock()) {
     if (!globalShortcut.register(SHORTCUT, () => sendCommand('toggle'))) console.warn(`Shortcut ${SHORTCUT} is taken by another app.`);
     await setUpUpdates().catch((e) => console.warn('Updates are off:', e.message));
     setTimeout(checkForUpdates, process.env.SAW_UPDATE_FAKE ? 1500 : 15000);
-    setInterval(checkForUpdates, 4 * 60 * 60 * 1000);
+    // Every half hour, and when the window comes to the front after ten minutes without a look.
+    setInterval(checkForUpdates, 30 * 60 * 1000);
+    controlWin?.on('focus', () => {
+      if (Date.now() - lastUpdateCheck > 10 * 60 * 1000) checkForUpdates();
+    });
   });
 
   app.on('activate', showControl);

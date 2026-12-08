@@ -301,7 +301,7 @@ async function main() {
     log(`"How" (Zoom & Teams) opens the wizard at the speaker screen (${CABLE_SPEAKER} on ${process.platform}); Esc closes it`);
 
     await control.locator('#startBtn').click();
-    await control.locator('#statusText', { hasText: 'Listening' }).waitFor({ timeout: 15000 });
+    await control.locator('#statusText', { hasText: 'Listening' }).waitFor({ state: 'attached', timeout: 15000 }); // the Chrome steps may already cover it
     log('Start: the engine is listening to the chosen input');
     await onScreen(control, 'chrome-open');
     await control.keyboard.press('Escape');
@@ -591,6 +591,17 @@ async function main() {
     assert.match(doc.text, /Bill Customer: Work is delivered by Customer → The customer pays a correct invoice/);
     assert.match(doc.text, /\nAsk next\n• Who signs off a corrected invoice\?/);
     assert.equal(doc.owner, 'sam@example.com');
+    // Ask the map: a request typed in the workspace (chrome.storage.session) reaches the
+    // running map at once, goes to Claude in its own section, and comes back as done.
+    const mapCalls = mock.log.map.length;
+    await main.evaluate(() => chrome.storage.session.set({ enterpriseMapAsks: [{ id: 'h:test-ask', who: 'Sam', text: 'Add a capability for Dispute Handling', at: Date.now() }] }));
+    const askReq = await waitFor(() => mock.log.map.slice(mapCalls).find((r) => /<requests>\n.*Sam: Add a capability for Dispute Handling\n<\/requests>/.test(r.body.messages[0].content)), { timeout: 15000, what: 'the request to Claude' });
+    assert.match(askReq.body.messages[0].content, /Carry out the requests/);
+    await waitFor(async () => {
+      const live = (await main.evaluate(() => chrome.storage.session.get('enterpriseMapLive'))).enterpriseMapLive;
+      return live?.asks?.some((a) => a.id === 'h:test-ask' && a.status === 'done');
+    }, { timeout: 15000, what: 'the request marked done in the map\'s live state' });
+    log('Ask the map: a request from the workspace goes to the running map at once, in its own section for Claude, and comes back done');
     // The shared workspace: a second doc, made with the notes, that carries the call (both
     // sides, the AI notes and this call's part of the map) to the people it is shared with.
     const wsDoc = await waitFor(() => [...mock.google.docs.values()].find((d) => d.title === `${doc.title} · Smile & Wave workspace`), { what: 'the shared workspace doc' });

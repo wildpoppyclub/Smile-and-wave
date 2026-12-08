@@ -35,14 +35,17 @@ Later versions can go up by themselves: see [Automatic uploads](#automatic-uploa
 >
 > Start it on the tab of your Google Meet, Zoom, Teams or Webex call. It transcribes what is said, has Claude rewrite rude or heated lines in calm, polite words that keep the meaning, and speaks them to you over the call, with captions on the page and a mood meter. Pause it any time to hear the call as it is.
 >
-> • Soften my voice for others (Google Meet): what you say is rewritten and spoken into the call in place of your microphone. Switch it off and the others hear your real voice again.
-> • Live notes: AI notes and the transcript written into a Google Doc as you talk, shared with whom you choose.
-> • Enterprise map: value streams, capabilities and the organization being discussed, sketched live.
+> Everything else it does works from the same transcript of your call:
+>
+> • Soften my voice for others (Google Meet, off by default): what you say is rewritten politely and spoken into the call by a computer voice, in place of your microphone. Switch it off and the others hear your real voice again.
+> • Soften faces on video (off by default): blurs the video tiles on the call page while the mood is heated.
+> • Live notes (off by default): AI notes and the transcript written into a Google Doc in your own Drive as you talk, shared with whom you choose.
+> • Enterprise map (off by default): the value streams, capabilities and organizations discussed on the call, sketched live as a diagram of your notes.
 > • Transcript export as .txt or .odt.
 >
-> Bring your own keys: Deepgram for speech (required), Claude for the rewriting (recommended), and optionally ElevenLabs voices. Keys and history stay in your browser. Smile & Wave has no server and no tracking.
+> Bring your own keys: Deepgram for speech (required), Claude for the rewriting (recommended), and optionally ElevenLabs voices. While a session runs, the call audio (and your microphone, if you turn that on) is streamed to Deepgram, and the transcribed text is sent to Anthropic, with your keys. Keys, transcripts and notes are stored only in your browser, and in your Google Doc if you turn on live notes. Smile & Wave has no server, no analytics and no tracking.
 >
-> Wear headphones. Tell the people on the call that you use it: recording or transcribing calls may need everyone's consent where you live.
+> Wear headphones. Tell the people on the call that you use it, and that they may hear a computer voice if you soften your own: recording or transcribing calls may need everyone's consent where you live.
 
 **Screenshots** (1280×800): `docs/store/screenshot-1-captions.png` … `screenshot-4-notes.png`
 **Small promo tile** (440×280): `docs/store/promo-small-440x280.png`
@@ -54,7 +57,7 @@ Later versions can go up by themselves: see [Automatic uploads](#automatic-uploa
 ## Privacy practices
 
 **Single purpose:**
-> Makes video calls calmer: it transcribes a call tab the user starts it on, rewrites heated lines politely and voices them to the user, and keeps notes of the call.
+> A calm-call companion for browser video calls: it transcribes the call tab the user starts it on, and turns that transcript into calmer speech, captions and notes. Every feature works from that one transcript: heated lines from the others are rewritten politely and voiced to the user; optionally the user's own words are rewritten and voiced to the others (Google Meet); the notes are kept as a Google Doc, a text export or a diagram (the enterprise map) of what was discussed.
 
 **Permission justifications:**
 
@@ -63,24 +66,38 @@ Later versions can go up by themselves: see [Automatic uploads](#automatic-uploa
 | `tabCapture` | Captures the audio of the call tab the user starts Smile & Wave on, to transcribe it. Only after the user clicks Start (or the shortcut) on that tab. |
 | `activeTab` | Lets the user start Smile & Wave on the tab they are on, with the toolbar button or the keyboard shortcut. |
 | `offscreen` | Runs the audio pipeline (capture, transcription, playback of the polite voice) in an offscreen document, since a service worker cannot play or process audio. |
-| `scripting` | Adds the caption panel to a call tab that was already open when the extension was installed or started on a call site not listed in content scripts. |
+| `scripting` | Injects the packaged caption panel (`content/overlay.js`, nothing else) into the tab the user starts Smile & Wave on, when that tab was already open before the extension was installed or is a call site not listed in the content scripts. Only on the user's Start. |
 | `storage` | Keeps the user's settings, API keys, transcript and notes on their computer. |
 | `tts` | Speaks the polite version with Chrome's built-in voices, when the user picks those. |
-| `identity` | Google sign-in, only when the user connects Google for live notes in a Google Doc. |
+| `identity` | Google sign-in (`chrome.identity.launchWebAuthFlow`), only when the user presses *Connect Google* for live notes in a Google Doc. |
 | Host `api.deepgram.com` | Speech-to-text and optional voices, with the user's own Deepgram key. |
 | Host `api.anthropic.com` | Polite rewriting, AI notes and the map, with the user's own Claude key. |
 | Host `api.elevenlabs.io` | Optional voices, with the user's own ElevenLabs key. |
 | Hosts `docs.googleapis.com`, `www.googleapis.com`, `oauth2.googleapis.com` | Creating and updating the user's live-notes Google Doc, its comments and sharing, after the user connects Google. |
-| Content scripts on Meet, Zoom, Teams, Webex | Show the caption panel on the call page. On Google Meet two more scripts let *Soften my voice for others* (off by default) replace the microphone track Meet asks for with the polite voice; with the setting off they leave Meet's microphone untouched. |
+| Content scripts on Meet, Zoom, Teams, Webex | Show the caption panel on the call page (it stays hidden until the user starts a session on that tab). On Google Meet two more scripts serve *Soften my voice for others* (off by default): `voice-main.js` runs in the page and wraps Meet's microphone request (`getUserMedia`). With the setting off it hands Meet the real microphone unchanged; with it on, Meet's microphone track is replaced by one that carries the user's own microphone or, while softening is active, the polite computer voice. It holds no keys, makes no network requests and talks only to the extension's own content script (`voice.js`) in the same tab. |
 
-**Remote code:** No. All code is in the package (the Anthropic SDK is bundled in `vendor/`).
+**Remote code:** No, I am not using remote code. All JavaScript is in the package; no `eval`, `new Function` or imports from URLs. The Anthropic SDK is bundled, unmodified, in `vendor/anthropic-sdk.mjs` (version and license in the file header and `vendor/LICENSE-anthropic-sdk.txt`). Calls to Deepgram, Anthropic, ElevenLabs and Google send and receive data only, never code.
 
-**Data usage** — collected/handled: *Personal communications* (call audio and its transcript), *Authentication information* (the user's API keys and Google sign-in, stored locally), *Website content* (none beyond the call tab's audio). Certify:
-- not sold to third parties, outside the approved use cases;
-- not used or transferred for purposes unrelated to the single purpose;
-- not used or transferred to determine creditworthiness or for lending.
+**Data usage**: tick these, and nothing else:
+- *Personally identifiable information*: the Google account's email address (from sign-in, shown in Settings), the name the user types for the notes, and names spoken on the call.
+- *Authentication information*: the user's API keys (stored locally, sent only to their own service) and the Google access token (kept in memory for the session).
+- *Personal communications*: the call tab's audio, the user's microphone when they turn it on, and the transcript, rewrites and notes made from them.
 
-**Privacy policy URL:** https://github.com/wildpoppyclub/Smile-and-wave/blob/ccr-f101b33a-estixi/docs/privacy.md
+Leave *Website content*, *Web history*, *User activity*, *Location*, *Health* and *Financial* unticked: the extension does not read the call page's text, the user's browsing or their clicks. Then certify all three:
+- I do not sell or transfer user data to third parties, outside of the approved use cases (Deepgram, Anthropic, ElevenLabs and Google receive data only to provide the feature the user turned on, with the user's own keys and account);
+- I do not use or transfer user data for purposes that are unrelated to my item's single purpose;
+- I do not use or transfer user data to determine creditworthiness or for lending purposes.
+
+**Privacy policy URL:** https://github.com/wildpoppyclub/Smile-and-wave/blob/HEAD/docs/privacy.md (`HEAD` follows the default branch, so the link survives a branch rename)
+
+## Test instructions (for the reviewer)
+
+The extension does nothing without the user's own Deepgram key, so a reviewer who cannot start it may reject it as not working. Under **Test instructions** in the dashboard, give a Deepgram key (and optionally a Claude key) made for review, with a small spending limit, and revoke it after approval:
+
+> 1. Open Settings (right-click the toolbar icon ▸ Options) and paste the Deepgram key (and the Claude key) under *API keys*.
+> 2. Open any tab that plays speech (for example a YouTube talk, or a Google Meet test call at meet.google.com) and wear headphones.
+> 3. Click the Smile & Wave icon and press **Start**. Captions appear on the page and the polite version is spoken. Without a Claude key a basic on-device filter is used instead.
+> Live notes need a Google OAuth client and are optional; the rest works without them.
 
 ## Automatic uploads
 

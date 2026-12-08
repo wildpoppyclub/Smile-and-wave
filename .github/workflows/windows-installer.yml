@@ -4,14 +4,13 @@
 # and anyone signed in to GitHub can download a public repository's artifacts.
 #
 # On the default branch, a version that has no release yet (the "version" in
-# package.json) becomes a DRAFT release, v<version>, with all three builds, latest.yml
-# (which installed Windows copies update from), and fixed-name copies
-# (Smile-and-Wave-Setup.exe, Smile-and-Wave-mac.dmg, Smile-and-Wave-linux.AppImage).
-# Only people who can push to the repository see a draft and download its files.
-# Publishing it on GitHub (Releases ▸ the draft ▸ Edit ▸ Publish release) lets everyone
-# download it, and installed copies update to it. Bump the version to make a new one.
-# If the release (draft or not) already exists, only the files it is missing are
-# added; files already in it are never replaced.
+# package.json) becomes a PUBLISHED release, v<version>, with all three builds,
+# latest.yml and fixed-name copies (Smile-and-Wave-Setup.exe, Smile-and-Wave-mac.dmg,
+# Smile-and-Wave-linux.AppImage). It must be published: installed copies update from
+# the latest published release, and can't see drafts (1.6.2 and 1.6.3 were drafts, so
+# installed copies couldn't update). Bump the version to make a new one. If the
+# release already exists (a draft too), the files it is missing are added, files
+# already in it are never replaced, and a draft is published.
 name: Desktop builds
 
 on:
@@ -30,7 +29,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: write # to make the draft releases; nothing else is written
+  contents: write # to make the releases; nothing else is written
 
 jobs:
   build:
@@ -108,7 +107,7 @@ jobs:
           merge-multiple: true
       - name: Pack the Chrome extension for the Chrome Web Store
         run: node scripts/pack-extension.mjs dist-app
-      - name: Create or complete the draft release (only people who can push see it)
+      - name: Create, complete or publish the release (installed copies update from it)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -130,23 +129,27 @@ jobs:
           [ -f "$exe.blockmap" ] && files+=("$exe.blockmap")
 
           # gh finds a draft by its tag name too (the releases/tags API doesn't), so a later
-          # push of the same version completes this draft instead of making another.
+          # push of the same version completes that release instead of making another.
           if have=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null); then
             missing=()
             for f in "${files[@]}"; do
               grep -qxF "$f" <<<"$have" || missing+=("$f")
             done
-            if [ ${#missing[@]} -eq 0 ]; then
-              echo "::notice::Release $tag already has every file. Bump the version in package.json to ship an update."
-              exit 0
+            if [ ${#missing[@]} -gt 0 ]; then
+              gh release upload "$tag" "${missing[@]}" --repo "$GITHUB_REPOSITORY"
+              echo "::notice::Added to $tag: ${missing[*]}"
             fi
-            gh release upload "$tag" "${missing[@]}" --repo "$GITHUB_REPOSITORY"
-            echo "::notice::Added to $tag: ${missing[*]}"
+            if [ "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = "true" ]; then
+              gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest --tag "$tag" --target "$GITHUB_SHA"
+              echo "::notice::Published $tag: installed copies update to it now."
+            elif [ ${#missing[@]} -eq 0 ]; then
+              echo "::notice::Release $tag already has every file. Bump the version in package.json to ship an update."
+            fi
             exit 0
           fi
 
           gh release create "$tag" "${files[@]}" \
-            --draft \
+            --latest \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Smile & Wave $version" \
@@ -156,7 +159,7 @@ jobs:
           **Chrome Web Store:** **Smile-and-Wave-chrome-$version.zip** is the extension packed for the store (docs/chrome-web-store.md).
 
           Your keys and settings stay when you install over an older version. Free for personal, noncommercial use under the PolyForm Noncommercial License 1.0.0."
-          echo "::notice::Made the draft release $tag. Only people who can push to the repository see it; publish it on GitHub to let everyone download it."
+          echo "::notice::Published the release $tag: installed copies update to it."
 
   # Uploads the extension to the Chrome Web Store and submits it for review, once the
   # item exists there and the CWS_* secrets are set (docs/chrome-web-store.md).

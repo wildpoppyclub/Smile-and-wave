@@ -1,0 +1,18 @@
+{
+  "addOns": {
+    "common": {
+      "name": "Smile & Wave",
+      "logoUrl": "https://wildpoppyclub.github.io/Smile-and-wave/icons/icon128.png"
+    },
+    "meet": {
+      "web": {
+        "sidePanelUrl": "https://wildpoppyclub.github.io/Smile-and-wave/meet/side-panel.html",
+        "supportsScreenSharing": true,
+        "addOnOrigins": ["https://wildpoppyclub.github.io"],
+        "logoUrl": "https://wildpoppyclub.github.io/Smile-and-wave/icons/icon128.png",
+        "darkModeLogoUrl": "https://wildpoppyclub.github.io/Smile-and-wave/icons/icon128.png"
+      },
+      "supportsCollaboration": true
+    }
+  }
+}

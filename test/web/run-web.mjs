@@ -36,7 +36,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile, mkdir, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { docUrl } from '../../extension/lib/gdocs.js';
 import {
@@ -49,30 +49,30 @@ const require = createRequire(import.meta.url);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
 const OUT = path.resolve(process.argv[2] || path.join(ROOT, 'screenshots-tmp', 'web'));
-const DIST = path.resolve(process.env.SAW_WEB_OUT || path.join(ROOT, 'dist-web'));
+export const DIST = path.resolve(process.env.SAW_WEB_OUT || path.join(ROOT, 'dist-web'));
 const BUILD = path.join(ROOT, 'scripts', 'build-web.mjs');
-const PREFIX = '/Smile-and-wave/'; // served under a prefix, as on GitHub Pages
+export const PREFIX = '/Smile-and-wave/'; // served under a prefix, as on GitHub Pages
 const CLIENT_ID = 'test-client-id.apps.googleusercontent.com';
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.txt': 'text/plain',
 };
 
-const HOST = { email: 'priya.shah@example.com', name: 'Priya Shah' };
-const GUEST = { email: 'sam.lee@example.com', name: 'Sam Lee' };
+export const HOST = { email: 'priya.shah@example.com', name: 'Priya Shah' };
+export const GUEST = { email: 'sam.lee@example.com', name: 'Sam Lee' };
 const FOLLOW_MS = SHARE_TIMING.followMs;
 
-function skip(why) {
+export function skip(why) {
   console.log(`skip: ${why}`);
   process.exit(0);
 }
 
 // ---------- build and serve ----------
 
-function build() {
+export function build(env = { SAW_WEB_CLIENT_ID: CLIENT_ID }) {
   if (!existsSync(BUILD)) skip('scripts/build-web.mjs is not there yet, so there is no join page to test.');
   const r = spawnSync(process.execPath, [BUILD, DIST], {
-    cwd: ROOT, encoding: 'utf8', env: { ...process.env, SAW_WEB_CLIENT_ID: CLIENT_ID }, timeout: 120000,
+    cwd: ROOT, encoding: 'utf8', env: { ...process.env, ...env }, timeout: 120000,
   });
   if (r.status !== 0) {
     console.log(r.stdout || '');
@@ -82,7 +82,7 @@ function build() {
   if (!existsSync(path.join(DIST, 'join', 'index.html'))) skip(`the build made no ${path.relative(ROOT, path.join(DIST, 'join', 'index.html'))}.`);
 }
 
-function serve() {
+export function serve() {
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     let rel = decodeURIComponent(url.pathname);
@@ -105,7 +105,7 @@ function serve() {
 
 // ---------- the host's call, in the fake Drive ----------
 
-async function hostCall() {
+export async function hostCall() {
   const sample = JSON.parse(await readFile(path.join(ROOT, 'test', 'map', 'sample-map.json'), 'utf8'));
   const callFix = JSON.parse(await readFile(path.join(ROOT, 'test', 'map', 'sample-call.json'), 'utf8'));
   const LIVE = [...sample.discussions].sort((a, b) => b.startedAt - a.startedAt)[0];
@@ -205,7 +205,7 @@ const emailOf = (auth) => {
 
 const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, PATCH, DELETE, OPTIONS' };
 
-async function installGoogle(context, drive, log) {
+export async function installGoogle(context, drive, log) {
   const json = (route, status, body) => route.fulfill({ status, headers: { ...CORS, 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const fail = (route, e) => {
     const status = e instanceof FakeApiError ? e.status : 500;
@@ -494,7 +494,9 @@ async function main() {
   console.log('\nAll web join checks passed.');
 }
 
-main().catch((e) => {
-  console.error(e);
-  process.exit(1);
-});
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  main().catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });
+}

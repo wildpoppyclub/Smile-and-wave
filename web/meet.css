@@ -1,0 +1,28 @@
+/* The Google Meet add-on (meet-addon.js): the join page in Meet's side panel
+   and on its main stage. */
+
+/* Side panel: "Show the map to everyone", under the header. */
+.meet-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.meet-bar .btn[hidden] { display: none; }
+.meet-status { flex: 1 1 160px; min-width: 0; margin: 0; font-size: 12px; line-height: 1.4; color: var(--text-3); }
+.meet-signin-alt { margin-top: 8px; font-size: 12px; line-height: 1.45; color: var(--text-3); }
+.meet-signin-alt a { color: var(--text-2); }
+
+/* Main stage: the map, large. The call's column, the pane bar and the tools for one person stay in the side panel. */
+html.saw-meet-stage .call,
+html.saw-meet-stage .panes,
+html.saw-meet-stage #toggleCall,
+html.saw-meet-stage #callTools,
+html.saw-meet-stage #exportMd,
+html.saw-meet-stage #exportJson { display: none !important; }
+html.saw-meet-stage .body,
+html.saw-meet-stage .body.no-call,
+html.saw-meet-stage .body:not(.no-call) {
+  grid-template-columns: minmax(0, 1fr) var(--side-w); grid-template-rows: minmax(0, 1fr); grid-template-areas: "map side";
+}
+html.saw-meet-stage .body .mapcol { grid-area: map; display: flex !important; }
+html.saw-meet-stage .body .side { grid-area: side; display: block !important; max-height: none; border-top: 0; border-left: 1px solid var(--line); }
+@media (max-width: 860px) {
+  html.saw-meet-stage .body, html.saw-meet-stage .body.no-call, html.saw-meet-stage .body:not(.no-call) { grid-template-columns: minmax(0, 1fr); grid-template-areas: "map"; }
+  html.saw-meet-stage .body .side { display: none !important; }
+}

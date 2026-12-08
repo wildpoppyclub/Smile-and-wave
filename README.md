@@ -13,7 +13,7 @@ There are two ways to run it, with the same engine and the same settings:
 - **[Chrome extension](#install-the-chrome-extension)** for calls in the browser: Google Meet, or Zoom, Teams and Webex on the web.
 - **[Desktop app](#desktop-app-zoom-teams-and-any-other-call-app)** for Windows (a one-click installer that keeps itself up to date), macOS and Linux: any call app on your computer, including the Zoom and Teams apps.
 
-**Contents:** [What it does](#what-it-does) · [How it works](#how-it-works) · [Install the Chrome extension](#install-the-chrome-extension) · [Set up your keys](#set-up-your-keys) · [Use it on a call](#use-it-on-a-call-chrome) · [Desktop app](#desktop-app-zoom-teams-and-any-other-call-app) · [Live notes](#live-notes-a-google-doc-written-as-you-talk) · [Enterprise map](#enterprise-map-value-streams-capabilities-and-the-organization-sketched-live) · [Workspace](#the-workspace-the-whole-call-in-one-window-shared-like-a-google-doc) · [Join from a browser](#join-from-a-browser-guests-phones) · [Settings](#settings-worth-knowing) · [Privacy](#privacy-and-consent) · [Costs](#costs) · [Limitations](#limitations) · [Troubleshooting](#troubleshooting) · [Development](#development) · [License](#license)
+**Contents:** [What it does](#what-it-does) · [How it works](#how-it-works) · [Install the Chrome extension](#install-the-chrome-extension) · [Set up your keys](#set-up-your-keys) · [Use it on a call](#use-it-on-a-call-chrome) · [Desktop app](#desktop-app-zoom-teams-and-any-other-call-app) · [Live notes](#live-notes-a-google-doc-written-as-you-talk) · [Enterprise map](#enterprise-map-value-streams-capabilities-and-the-organization-sketched-live) · [Workspace](#the-workspace-the-whole-call-in-one-window-shared-like-a-google-doc) · [Join from a browser](#join-from-a-browser-guests-phones) · [Google Meet add-on](#google-meet-add-on) · [Settings](#settings-worth-knowing) · [Privacy](#privacy-and-consent) · [Costs](#costs) · [Limitations](#limitations) · [Troubleshooting](#troubleshooting) · [Development](#development) · [License](#license)
 
 ## What it does
 
@@ -322,6 +322,27 @@ Nothing is installed, and it works on phones and tablets too. The part after `#`
 3. On GitHub, **Settings** ▸ **Secrets and variables** ▸ **Actions** ▸ **Variables** ▸ **New repository variable**: `SAW_WEB_CLIENT_ID` = that client ID. It is a variable, not a secret: the ID is visible in the page anyway. Run the workflow again to build it in.
 4. Check the [Google Docs API](https://console.cloud.google.com/apis/library/docs.googleapis.com) is enabled in the same project.
 5. While the app is in *Testing* (Google Auth Platform ▸ **Audience**), only the test users listed there can sign in: add each guest's Google address under **Test users** (up to 100). Or press **Publish app** to put it *In production*. The join page asks to edit Google Docs, which Google counts as a sensitive scope, so Google then verifies the app before strangers can sign in, and that can take weeks.
+
+## Google Meet add-on
+
+Inside a Google Meet call, people can open Smile & Wave from Meet's **Activities** panel (the shapes icon, *Meeting tools* ▸ *Activities*/*Add-ons*). It is the [join page](#join-from-a-browser-guests-phones) in Meet's side panel:
+
+- **Sign in with Google**, then **paste the call's Google Doc link** (the one the host shared). Smile & Wave remembers it for this meeting in this browser, so reopening the add-on goes straight back to the call.
+- The side panel shows the call's live AI notes, transcript, comments, team notes and the enterprise map, in the phone layout (pick a pane at the bottom).
+- **Show the map to everyone** puts the map on the main stage for everyone in the meeting (Meet asks the others to join the activity). Each person signs in with their own Google account, and sees what the call's doc is shared with them for.
+
+Sign-in uses Google's sign-in window, opened from the side panel, as Google recommends for Meet add-ons. If the browser blocks it, allow pop-ups for meet.google.com, or use the link in the sign-in dialog to open the join page in a new tab.
+
+The pages are `meet/side-panel.html` and `meet/main-stage.html` on the same GitHub Pages site, built by `npm run build:web` (they load Google's Meet add-ons SDK 1.2.0 from `www.gstatic.com`). Tests: `npm run test:web`, with Meet's SDK replaced by a stand-in.
+
+**One-time setup (the owner)**, after the [join page setup](#join-from-a-browser-guests-phones), in the same Google Cloud project as the web OAuth client (its number is the part of the client ID before the dash, `1021267606448`; Meet checks the pages pass that number):
+
+1. Enable the [Google Workspace Add-ons API](https://console.cloud.google.com/apis/library/gsuiteaddons.googleapis.com) and the [Google Workspace Marketplace SDK](https://console.cloud.google.com/apis/library/appsmarket-component.googleapis.com) (the SDK, not the *Marketplace API*).
+2. Create the deployment and install it for yourself (it shows in your own meetings while it is unpublished): with [gcloud](https://cloud.google.com/sdk/docs/install) signed in as a project owner (`gcloud auth login`), run `npm run deploy:meet` (or set `GOOGLE_OAUTH_ACCESS_TOKEN` instead of using gcloud; `-- --dry-run` prints the requests; `-- --project <number>` for another project). It sends `meet/deployment.json` to the Google Workspace Add-ons API: create (or replace) `projects/<number>/deployments/smile-and-wave-meet`, then `:install`.
+3. In the console, **Google Workspace Marketplace SDK** ▸ **App configuration**: under **App integration** pick **Google Workspace add-on** ▸ **Deploy using cloud deployment resource** and choose `smile-and-wave-meet`. Fill in the app's name, logo and developer links. To let others install it, publish it (privately to your domain, or publicly after Google's review) from **Store listing**.
+4. Meet add-ons that call Google APIs list their scopes in **App configuration** ▸ **OAuth scopes** too: add `openid`, `email`, `profile` and `https://www.googleapis.com/auth/documents`, the same as the OAuth consent screen.
+
+The Google Cloud project number can be changed with `SAW_MEET_PROJECT_NUMBER` (build and deploy) or `"meetProjectNumber"` in `web/config.json`.
 
 ## Settings worth knowing
 

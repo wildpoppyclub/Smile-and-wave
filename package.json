@@ -18,7 +18,8 @@
     "pack:chrome": "node scripts/pack-extension.mjs",
     "build:web": "node scripts/build-web.mjs",
     "test:app": "node test/app/run-app-e2e.mjs",
-    "test:web": "node test/web/run-web.mjs"
+    "test:web": "node test/web/run-web.mjs && node test/web/meet.mjs",
+    "deploy:meet": "node scripts/deploy-meet-addon.mjs"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "1.4.0",

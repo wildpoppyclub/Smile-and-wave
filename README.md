@@ -331,7 +331,12 @@ Nothing is installed, and it works on phones and tablets too. The part after `#`
 
 ## Google Meet add-on
 
-Inside a Google Meet call, people can open Smile & Wave from Meet's **Activities** panel (the shapes icon, *Meeting tools* ▸ *Activities*/*Add-ons*). It is the [join page](#join-from-a-browser-guests-phones) in Meet's side panel:
+Inside a Google Meet call, people can open Smile & Wave from **Meeting tools** (the nine dots, bottom right) ▸ **Add-ons** ▸ **Smile & Wave**. It is the [join page](#join-from-a-browser-guests-phones) in Meet's side panel.
+
+**Get it (wildpoppy.ai accounts):** install it once from its [Google Workspace Marketplace listing](https://workspace.google.com/marketplace/app/smile_wave/15879350240), published privately to wildpoppy.ai; a Workspace admin can install it for the whole domain. The desktop app (*Connect* ▸ *Google Meet add-on* ▸ *Get it*) and the workspace's **Share** dialog link to it. People outside wildpoppy.ai, clients and guests included, can't get it until there is a public listing: they use the **Join in the browser** link.
+
+The add-on follows a call; it doesn't hear one. The host still runs the desktop app (or the Chrome extension) to transcribe the call, soften it and build the map.
+
 
 - **Sign in with Google**, then **paste the call's Google Doc link** (the one the host shared). Smile & Wave remembers it for this meeting in this browser, so reopening the add-on goes straight back to the call.
 - The side panel shows the call's live AI notes, transcript, comments, team notes and the enterprise map, in the phone layout (pick a pane at the bottom).
@@ -341,10 +346,12 @@ Sign-in uses Google's sign-in window, opened from the side panel, as Google reco
 
 The pages are `meet/side-panel.html` and `meet/main-stage.html` on the same GitHub Pages site, built by `npm run build:web` (they load Google's Meet add-ons SDK 1.2.0 from `www.gstatic.com`). Tests: `npm run test:web`, with Meet's SDK replaced by a stand-in.
 
-**One-time setup (the owner)**, after the [join page setup](#join-from-a-browser-guests-phones), in the same Google Cloud project as the web OAuth client (its number is the part of the client ID before the dash, `1021267606448`; Meet checks the pages pass that number):
+**Where it lives:** Google Cloud project `smile-and-wave-wp-11230` (number `15879350240`), owned inside the wildpoppy.ai Workspace organization; deployment `smile_and_wave_meet`. `web/config.json` carries that number as `"meetProjectNumber"`: the pages pass it to Meet, and if it doesn't match the project that owns the deployment, the panel hangs on "Loading". A project owned by a personal @gmail.com account doesn't work: Workspace users get "Add-ons owned by users outside of your organization may not be installed", and personal accounts see an empty Add-ons tab.
+
+**One-time setup (the owner)**, after the [join page setup](#join-from-a-browser-guests-phones), in a Cloud project inside your Workspace organization:
 
 1. Enable the [Google Workspace Add-ons API](https://console.cloud.google.com/apis/library/gsuiteaddons.googleapis.com) and the [Google Workspace Marketplace SDK](https://console.cloud.google.com/apis/library/appsmarket-component.googleapis.com) (the SDK, not the *Marketplace API*).
-2. Create the deployment and install it for yourself (it shows in your own meetings while it is unpublished): with [gcloud](https://cloud.google.com/sdk/docs/install) signed in as a project owner (`gcloud auth login`), run `npm run deploy:meet` (or set `GOOGLE_OAUTH_ACCESS_TOKEN` instead of using gcloud; `-- --dry-run` prints the requests; `-- --project <number>` for another project). It sends `meet/deployment.json` to the Google Workspace Add-ons API: create (or replace) `projects/<number>/deployments/smile_and_wave_meet`, then `:install`.
+2. Create the deployment and install it for yourself (it shows in your own meetings while it is unpublished): with [gcloud](https://cloud.google.com/sdk/docs/install) signed in as a project owner (`gcloud auth login`), run `npm run deploy:meet -- --project 15879350240` (or set `GOOGLE_OAUTH_ACCESS_TOKEN` instead of using gcloud; `-- --dry-run` prints the requests; `-- --project <number>` for another project). It sends `meet/deployment.json` to the Google Workspace Add-ons API: create (or replace) `projects/<number>/deployments/smile_and_wave_meet`, then `:install`.
 3. In the console, **Google Workspace Marketplace SDK** ▸ **App configuration**: under **App integration** pick **Google Workspace add-on** ▸ **Deploy using cloud deployment resource** and choose `smile_and_wave_meet`. Fill in the app's name, logo and developer links. To let others install it, publish it (privately to your domain, or publicly after Google's review) from **Store listing**.
 4. Meet add-ons that call Google APIs list their scopes in **App configuration** ▸ **OAuth scopes** too: add `openid`, `email`, `profile` and `https://www.googleapis.com/auth/documents`, the same as the OAuth consent screen.
 

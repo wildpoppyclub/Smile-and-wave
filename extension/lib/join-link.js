@@ -4,6 +4,9 @@
 // send to the server. Pure: no chrome.* or DOM, so settings.js, the Share
 // dialog and Node tests can all use it.
 
+/** The Google Meet add-on's Marketplace listing (published privately to wildpoppy.ai). */
+export const MEET_ADDON_URL = 'https://workspace.google.com/marketplace/app/smile_wave/15879350240';
+
 export const DEFAULT_JOIN_BASE_URL = 'https://wildpoppyclub.github.io/Smile-and-wave/join/';
 
 const MAX_BASE = 200; // keeps the invitation note well inside Drive's message limit

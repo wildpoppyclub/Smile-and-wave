@@ -154,7 +154,7 @@ jobs:
             --target "$GITHUB_SHA" \
             --title "Smile & Wave $version" \
             --notes "**Windows:** download **Smile-and-Wave-Setup-$version.exe** and run it. If you already have Smile & Wave 1.4.0 or later, it updates itself: a *Restart to update* bar appears in the main window.
-          **Mac:** download **Smile-and-Wave-$version-mac-universal.dmg** (Intel and Apple Silicon) and drag the app to Applications. The first time, macOS blocks it because it isn't registered with Apple yet: open it once, click Done, then System Settings ▸ Privacy & Security ▸ **Open Anyway** (or run \`xattr -dr com.apple.quarantine "/Applications/Smile & Wave.app"\` in Terminal).
+          **Mac:** download **Smile-and-Wave-$version-mac-universal.dmg** (Intel and Apple Silicon) and drag the app to Applications. The first time, macOS blocks it because it isn't registered with Apple yet: open it once, click Done, then System Settings ▸ Privacy & Security ▸ **Open Anyway** (or run \`xattr -dr com.apple.quarantine '/Applications/Smile & Wave.app'\` in Terminal).
           **Linux:** download **Smile-and-Wave-$version-linux-x86_64.AppImage**, make it executable and run it.
           **Chrome Web Store:** **Smile-and-Wave-chrome-$version.zip** is the extension packed for the store (docs/chrome-web-store.md).
 

@@ -569,6 +569,7 @@ function renderWizard() {
   }
   if (step === 'chrome-dev') $('wzChromeNotOpened').hidden = !wz.chrome || wz.chrome.opened;
   if (step === 'chrome-drag') {
+    if (wz.chrome?.folder) sawApp.chrome.copyFolder().catch(() => {}); // for Load unpacked
     $('wzChromePathBox').hidden = !wz.chrome?.folder;
     $('wzChromeFolder').textContent = wz.chrome?.folder || '';
   }
@@ -760,6 +761,11 @@ function wireWizard() {
     if (await addChrome()) goStep('chrome-dev');
   });
   $('wzChromeShow').addEventListener('click', () => sawApp.chrome.showFolder());
+  $('wzChromeCopyUrl').addEventListener('click', async () => {
+    await navigator.clipboard.writeText('chrome://extensions/').catch(() => {});
+    $('wzChromeCopyUrl').textContent = 'Copied';
+    setTimeout(() => { $('wzChromeCopyUrl').textContent = 'Copy'; }, 2000);
+  });
   import('./wizard-art.js').then((m) => {
     wizardArt = m;
     render();

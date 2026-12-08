@@ -710,7 +710,9 @@ async function chromeHasExtension() {
 
 async function addToChrome() {
   const folder = await prepareExtension();
-  clipboard.writeText(folder); // ready to paste into Chrome's "Load unpacked" box
+  // Chrome won't open its own pages from a link outside it, so the address is
+  // also on the clipboard: if the page doesn't come up, paste it into Chrome.
+  clipboard.writeText('chrome://extensions/');
   const chrome = findChrome();
   let opened = false;
   if (FAKE_BROWSER) (globalThis.__sawOpened ||= []).push('chrome://extensions/');
@@ -721,6 +723,10 @@ async function addToChrome() {
   } else if (chrome) {
     // A running Chrome opens the page in a new tab.
     spawn(chrome, ['chrome://extensions/'], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
+    opened = true;
+  } else if (process.platform === 'win32') {
+    // Chrome somewhere else: Windows finds it by name (its App Paths entry).
+    spawn('cmd.exe', ['/d', '/c', 'start', '""', 'chrome', 'chrome://extensions/'], { detached: true, stdio: 'ignore', windowsHide: true }).on('error', () => {}).unref();
     opened = true;
   }
   return { ok: true, folder, opened, chrome: Boolean(chrome), id: EXTENSION_ID };
@@ -954,6 +960,7 @@ function registerIpc() {
     showControl();
     sendCommand('add-chrome');
   });
+  ipcMain.handle('chrome:copy-folder', async () => { const f = await prepareExtension(); clipboard.writeText(f); return f; });
   ipcMain.handle('chrome:show-folder', async () => shell.showItemInFolder(await prepareExtension()));
   ipcMain.handle('update:state', () => ({ ...updates }));
   ipcMain.handle('update:check', () => {

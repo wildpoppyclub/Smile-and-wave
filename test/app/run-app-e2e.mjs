@@ -748,9 +748,10 @@ async function main() {
     assert.match(JSON.parse(readFileSync(path.join(folder, 'manifest.json'), 'utf8')).name, /^Smile & Wave/);
     assert.ok(existsSync(path.join(folder, 'background.js')) && existsSync(path.join(folder, 'lib', 'pipeline.js')));
     assert.ok((await app.evaluate(() => globalThis.__sawOpened)).includes('chrome://extensions/'));
-    assert.equal(await app.evaluate(({ clipboard }) => clipboard.readText()), folder);
+    assert.equal(await app.evaluate(({ clipboard }) => clipboard.readText()), 'chrome://extensions/', 'the page address, to paste if Chrome did not open it');
     await main.locator('#wzNext').click();
     await onScreen(main, 'chrome-drag');
+    await waitFor(async () => (await app.evaluate(({ clipboard }) => clipboard.readText())) === folder, { what: 'the folder path on the clipboard at the folder step' });
     assert.equal(await main.locator('#wzChromeFolder').textContent(), folder);
     assert.equal(await main.locator('#wzChromePathBox').isVisible(), true);
     await wizardShot(main, 'chrome-drag');
@@ -761,7 +762,7 @@ async function main() {
     await onScreen(main, 'done');
     await main.locator('#wzNext').click();
     await main.locator('#wizard').waitFor({ state: 'hidden', timeout: 5000 });
-    log('Chrome extension (optional): its wizard screens copy it to a folder, put the path on the clipboard and open Chrome\'s extensions page, then show the path to load');
+    log('Chrome extension (optional): its wizard screens copy it to a folder, open Chrome\'s extensions page (its address on the clipboard), then put the folder path on the clipboard and show it');
 
     await main.locator('#googleBtn', { hasText: 'Disconnect' }).click();
     await main.locator('#googleBtn', { hasText: 'Connect' }).waitFor({ timeout: 5000 });

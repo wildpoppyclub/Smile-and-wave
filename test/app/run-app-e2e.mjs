@@ -122,7 +122,7 @@ async function main() {
       ...(SHOTS ? ['--force-device-scale-factor=2'] : []), // sharp screenshots for the docs
       ...(packaged ? [] : [root]),
     ],
-    env: { ...process.env, SAW_USER_DATA: path.join(tmp, 'userdata'), SAW_SAVE_DIR: path.join(tmp, 'saved'), ...env },
+    env: { ...process.env, SAW_USER_DATA: path.join(tmp, 'userdata'), SAW_SAVE_DIR: path.join(tmp, 'saved'), SAW_CHROME_HAS_EXTENSION: '1', ...env },
     timeout: 30000,
   });
   const pageErrors = [];
@@ -139,7 +139,7 @@ async function main() {
     a.on('window', watch);
     return a;
   };
-  let app = watchApp(await launchApp());
+  let app = watchApp(await launchApp({ SAW_CHROME_HAS_EXTENSION: '0' })); // Chrome here, without the extension
 
   try {
     const control = await windowByPath(app, '/app/renderer/index.html');
@@ -303,6 +303,11 @@ async function main() {
     await control.locator('#startBtn').click();
     await control.locator('#statusText', { hasText: 'Listening' }).waitFor({ timeout: 15000 });
     log('Start: the engine is listening to the chosen input');
+    await onScreen(control, 'chrome-open');
+    await control.keyboard.press('Escape');
+    await control.locator('#wizard').waitFor({ state: 'hidden', timeout: 5000 });
+    assert.ok(await control.locator('#statusText', { hasText: 'Listening' }).count(), 'listening carries on under the Chrome steps');
+    log('Start also opens the Chrome extension steps when Chrome has no Smile & Wave (once per run); listening carries on');
 
     await waitFor(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some((w) => w.getTitle() === 'Smile & Wave captions' && w.isVisible())), { what: 'captions window to show' });
     const overlay = captions.locator('smile-and-wave-overlay');

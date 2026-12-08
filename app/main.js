@@ -665,6 +665,48 @@ function findChrome() {
   return candidates.find((p) => existsSync(p)) || null;
 }
 
+/** Chrome's user-data folder on this computer (null when there is none). */
+function chromeUserData() {
+  const home = os.homedir();
+  const dir = {
+    win32: path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'Google', 'Chrome', 'User Data'),
+    darwin: path.join(home, 'Library', 'Application Support', 'Google', 'Chrome'),
+    linux: path.join(home, '.config', 'google-chrome'),
+  }[process.platform];
+  return dir && existsSync(dir) ? dir : null;
+}
+
+/**
+ * Whether any Chrome profile has the Smile & Wave extension (its ID is fixed by
+ * the manifest's key, the same for the unpacked copy and the store's). Chrome
+ * keeps its extensions in each profile's Preferences / Secure Preferences.
+ */
+async function chromeHasExtension() {
+  if (process.env.SAW_CHROME_HAS_EXTENSION) return process.env.SAW_CHROME_HAS_EXTENSION === '1'; // tests
+  const root = chromeUserData();
+  if (!root) return false;
+  let profiles = [];
+  try {
+    profiles = (await readdir(root, { withFileTypes: true }))
+      .filter((d) => d.isDirectory() && (d.name === 'Default' || /^Profile \d+$/.test(d.name)))
+      .map((d) => d.name);
+  } catch {
+    return false;
+  }
+  for (const profile of profiles) {
+    for (const file of ['Secure Preferences', 'Preferences']) {
+      try {
+        const prefs = JSON.parse(await readFile(path.join(root, profile, file), 'utf8'));
+        const ext = prefs?.extensions?.settings?.[EXTENSION_ID];
+        if (ext && ext.state !== 0 && !ext.uninstall_time) return true;
+      } catch {
+        /* no such file, or Chrome is writing it */
+      }
+    }
+  }
+  return false;
+}
+
 async function addToChrome() {
   const folder = await prepareExtension();
   clipboard.writeText(folder); // ready to paste into Chrome's "Load unpacked" box
@@ -868,6 +910,12 @@ function registerIpc() {
     }
   });
   // Shows the folder selected in its parent, ready to drag onto Chrome's extensions page.
+  ipcMain.handle('chrome:status', async () => ({ chrome: Boolean(process.env.SAW_CHROME_HAS_EXTENSION) || Boolean(findChrome()) || Boolean(chromeUserData()), installed: await chromeHasExtension() }));
+  // The workspace window's "Add the Chrome extension": the main window walks through it.
+  ipcMain.handle('chrome:setup', () => {
+    showControl();
+    sendCommand('add-chrome');
+  });
   ipcMain.handle('chrome:show-folder', async () => shell.showItemInFolder(await prepareExtension()));
   ipcMain.handle('update:state', () => ({ ...updates }));
   ipcMain.handle('update:check', () => {

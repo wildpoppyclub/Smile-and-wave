@@ -120,7 +120,7 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
         const v = await (seam().pageGoogle || pageGoogle)();
         g = {
           ok: true, client: v.client, me: { id: String(v.me?.id || ''), name: String(v.me?.name || 'Someone') },
-          canFollow: v.canFollow !== false, followWhy: String(v.followWhy || ''), platform: String(v.platform || ''),
+          canFollow: v.canFollow !== false, followWhy: String(v.followWhy || ''), followFix: typeof v.followFix?.run === 'function' ? v.followFix : null, platform: String(v.platform || ''),
         };
       } catch (e) {
         g = { ok: false, notConnected: e?.code === 'not-connected', error: errorText(e) };
@@ -955,8 +955,10 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
       let text = 'Checking your Google account…';
       if (g && !g.ok) text = g.error;
       else if (g && !g.canFollow) text = g.followWhy;
+      const fix = g?.ok && !g.canFollow && g.followFix;
       fill(why, h('p', {}, text),
-        g && !g.ok && g.notConnected ? h('button', { type: 'button', class: 'btn btn-secondary btn-small', 'data-settings': 'notes' }, 'Open settings') : null);
+        g && !g.ok && g.notConnected ? h('button', { type: 'button', class: 'btn btn-secondary btn-small', 'data-settings': 'notes' }, 'Open settings') : null,
+        fix ? h('button', { type: 'button', class: 'btn btn-primary btn-small', 'data-follow-fix': '' }, fix.label) : null);
     }
   }
 
@@ -1012,6 +1014,10 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
         if (t === d || t?.closest('[data-close]')) d.close(); // the backdrop, or Close
         const b = t?.closest('[data-settings]');
         if (b) openSettings(b.dataset.settings);
+        if (t?.closest('[data-follow-fix]') && st.google?.followFix) {
+          d.close();
+          Promise.resolve(st.google.followFix.run()).catch(() => {});
+        }
       });
     }
     // "Follow a shared call" in the call column's empty state.

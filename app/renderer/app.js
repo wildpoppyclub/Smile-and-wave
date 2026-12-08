@@ -1399,6 +1399,23 @@ async function checkUpdates() {
 // ---------------------------------------------------------------------------
 // The Chrome extension (optional, added separately)
 
+let chromeOffered = false;
+/**
+ * Start listening also sets up the Chrome extension, once per run of the app:
+ * when Chrome is here but none of its profiles has the extension, the Chrome
+ * steps of the setup open (listening carries on underneath).
+ */
+async function offerChrome() {
+  if (chromeOffered || wz.open) return;
+  chromeOffered = true;
+  try {
+    const st = await sawApp.chrome.status();
+    if (st?.chrome && !st.installed) openWizard('chrome-open');
+  } catch {
+    /* not worth stopping a call for */
+  }
+}
+
 /** Copies the extension to its folder (path on the clipboard) and opens chrome://extensions. */
 async function addChrome() {
   const r = await sawApp.chrome.add();
@@ -1524,6 +1541,7 @@ async function start() {
     mapShown = null;
     mapState = null;
     startMap();
+    offerChrome();
   } catch (e) {
     showError(e.message);
   } finally {
@@ -1808,6 +1826,7 @@ function wire() {
     if (type === 'stop') return stop('user');
     if (type === 'pause' && pipeline && !session?.paused) return pipeline.pause();
     if (type === 'resume' && pipeline && session?.paused) return pipeline.resume();
+    if (type === 'add-chrome') return openWizard('chrome-open');
     return undefined;
   });
 

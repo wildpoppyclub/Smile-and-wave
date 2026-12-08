@@ -146,6 +146,8 @@ contextBridge.exposeInMainWorld('sawApp', {
   chrome: {
     add: () => ipcRenderer.invoke('chrome:add'),
     showFolder: () => ipcRenderer.invoke('chrome:show-folder'),
+    status: () => ipcRenderer.invoke('chrome:status'),
+    setup: () => ipcRenderer.invoke('chrome:setup'),
   },
   // Updates from GitHub releases (Windows).
   updates: {

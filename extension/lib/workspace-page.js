@@ -80,7 +80,8 @@ export async function pageGoogle({ docsBase, driveBase } = {}) {
       email: st.email || '',
       // The desktop app may only open docs it made itself.
       canFollow: false,
-      followWhy: "Following someone else's call needs the Smile & Wave Chrome extension: the desktop app can only open Google Docs it made.",
+      followWhy: "Following someone else's call needs the Smile & Wave Chrome extension: the desktop app can only open Google Docs it made. Or open the “Join in the browser” link they sent you, in any browser.",
+      followFix: app.chrome?.setup ? { label: 'Add the Chrome extension', run: () => app.chrome.setup() } : null,
       platform: 'desktop',
     };
   }

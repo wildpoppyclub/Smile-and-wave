@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Smile & Wave: Polite Call Filter",
   "short_name": "Smile & Wave",
-  "version": "1.6.10",
+  "version": "1.6.11",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArslDQdzClj1WGLvt8DTFnVR3m54SZRUAKfHpDAtdSodeHoI0xXLYpZPcxV+oZgpeLtlrNwoC/Us2HQTqMf6Ttjk0glSP+sWoOaBKok6Qh+yJ2oWekiipZoYwQB8Q7D0OMDHP0SOx+zXTYwEgp31fdNp9y1okhE/u6UX9+mG6wFqysEWndRQkeidRvTMNDbbhjE3FdunSbS3hitx6Nx5SztXJi911+dHnhQGejWFi/oFQGG5ZNaf8wPQfgoBEtAfO+tDpJoC1zuyj60NMcaIWptBPXnveOWCrhFiAAzuUnOjFjSVqdNzygTw0NWYqt+Nbphxz9RjIw78C2cP3z4ExVwIDAQAB",
   "description": "Listens to your video calls and re-voices what the other side says in calm, polite language, in real time.",
   "minimum_chrome_version": "116",

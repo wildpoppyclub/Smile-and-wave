@@ -786,10 +786,15 @@ async function setUpUpdates() {
   updater = pkg.autoUpdater;
   updater.autoDownload = true;
   updater.autoInstallOnAppQuit = true; // quitting from the tray installs it too
-  updater.on('checking-for-update', () => setUpdates({ state: 'checking', error: '' }));
-  updater.on('update-not-available', () => setUpdates({ state: 'none' }));
-  updater.on('update-available', (i) => setUpdates({ state: 'downloading', version: i.version, percent: 0 }));
-  updater.on('download-progress', (p) => setUpdates({ state: 'downloading', percent: Math.round(p.percent || 0) }));
+  // Every check reads the latest release only, so an update always goes straight to
+  // the newest version. With one already downloaded, checks carry on: a newer one
+  // downloads in the background while Restart to update keeps offering the one
+  // that is ready, then takes its place.
+  const ready = () => updates.state === 'ready';
+  updater.on('checking-for-update', () => { if (!ready()) setUpdates({ state: 'checking', error: '' }); });
+  updater.on('update-not-available', () => { if (!ready()) setUpdates({ state: 'none' }); });
+  updater.on('update-available', (i) => { if (!ready()) setUpdates({ state: 'downloading', version: i.version, percent: 0 }); });
+  updater.on('download-progress', (p) => { if (!ready()) setUpdates({ state: 'downloading', percent: Math.round(p.percent || 0) }); });
   updater.on('update-downloaded', (i) => setUpdates({ state: 'ready', version: i.version, percent: 100 }));
   // Offline, or no release to read: the next check tries again.
   updater.on('error', (e) => setUpdates({ state: updates.state === 'ready' ? 'ready' : 'error', error: updateError(e) }));
@@ -805,7 +810,7 @@ function updateError(e) {
 
 let lastUpdateCheck = 0;
 function checkForUpdates() {
-  if (!updater || updates.state === 'downloading' || updates.state === 'ready') return;
+  if (!updater || updates.state === 'downloading') return;
   lastUpdateCheck = Date.now();
   updater.checkForUpdates()?.catch?.(() => {});
 }

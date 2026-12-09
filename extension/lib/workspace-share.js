@@ -44,6 +44,7 @@ export const SHARE_TIMING = {
   endedNotesMs: 10000, // once the call ended, the call notes doc, slowing to once a minute while nothing changes
   notesWriteMs: 4000, // at most one team notes save this often (Google allows 60 writes a minute per person, for everything)
   maxBackoffMs: 300000, // the longest wait between tries after errors
+  startingMs: 60000, // a followed workspace doc whose host hasn't started the call yet is looked at again for this long
 };
 
 export const MAX_SHARED_LINES = 300;
@@ -430,10 +431,19 @@ export function commentContent(text, max = COMMENT_BYTES) {
 // ---------------------------------------------------------------------------
 // Making, finding and sharing the workspace doc
 
-/** Requests that turn a new, empty doc into a workspace doc. */
-export function workspaceTemplateRequests(notesTitle) {
+// How a workspace doc's name ends. The Meet add-on finds the calls that are on by it (web/web-shim.js).
+const WORKSPACE_TITLE = 'Smile & Wave workspace';
+
+/**
+ * Requests that turn a new, empty doc into a workspace doc. With `notesId` its
+ * first part names the call notes doc already (`at: 0`: nothing shared yet), so
+ * someone who opens the workspace doc before the host's first snapshot finds
+ * the call and waits for it, instead of finding nothing to follow.
+ */
+export function workspaceTemplateRequests(notesTitle, notesId = '') {
   const intro = `Smile & Wave keeps the live workspace of “${clean(notesTitle, 150) || 'the call'}” here (the AI notes, recent lines and the enterprise map), so the people the call notes are shared with can follow the call in Smile & Wave. Please leave this doc as it is; comment in the call notes instead.`;
-  const host = encodeRegion({ v: 1, kind: WORKSPACE_KIND, at: 0 });
+  const doc = notesId ? { doc: { id: notesId, url: docUrl(notesId), title: clean(notesTitle, 200) } } : {};
+  const host = encodeRegion({ v: 1, kind: WORKSPACE_KIND, at: 0, ...doc });
   const start = 2 + intro.length;
   const range = { startIndex: start, endIndex: start + host.length };
   return [
@@ -454,8 +464,8 @@ export async function linkWorkspace(client, notesId, workspaceId) {
 
 /** Make the workspace doc of a call notes doc the host just made. Returns its id. */
 export async function createWorkspace(client, { notesId, notesTitle }) {
-  const { documentId } = await client.createDoc(`${clean(notesTitle, 150) || 'Call notes'} · Smile & Wave workspace`);
-  await client.batchUpdate(documentId, workspaceTemplateRequests(notesTitle));
+  const { documentId } = await client.createDoc(`${clean(notesTitle, 150) || 'Call notes'} · ${WORKSPACE_TITLE}`);
+  await client.batchUpdate(documentId, workspaceTemplateRequests(notesTitle, notesId));
   await linkWorkspace(client, notesId, documentId);
   return documentId;
 }
@@ -465,21 +475,33 @@ export async function createWorkspace(client, { notesId, notesTitle }) {
  * doc's: { notesId, workspaceId, title }, or null when it has no workspace.
  */
 export async function locateWorkspace(client, link) {
+  return (await lookForWorkspace(client, link)).found;
+}
+
+// locateWorkspace's answer as `found`, and when it is null, `starting`: the doc
+// is a workspace doc that doesn't say yet which call notes it belongs to (it
+// has the host's part, or a workspace doc's name, and nothing more). A
+// workspace doc is made in one request and filled in by the next, and Smile &
+// Wave before 1.6.14 named the call notes only in its first snapshot: such a
+// doc is a call about to start, not a doc with nothing to follow.
+async function lookForWorkspace(client, link) {
   const id = docIdFromLink(link);
   if (!id) throw new Error("That doesn't look like a Google Docs link.");
   const doc = await client.getDoc(id, { fields: 'title,namedRanges' });
   const names = Object.keys(doc?.namedRanges || {});
   const pointer = names.find((n) => n.startsWith(WORKSPACE_LINK) && n.length > WORKSPACE_LINK.length);
-  if (pointer) return { notesId: id, workspaceId: pointer.slice(WORKSPACE_LINK.length), title: doc.title || '' };
-  if (names.includes(HOST_RANGE)) {
+  if (pointer) return { found: { notesId: id, workspaceId: pointer.slice(WORKSPACE_LINK.length), title: doc.title || '' }, starting: false };
+  const hosted = names.includes(HOST_RANGE);
+  if (hosted) {
     const { snapshot } = readWorkspace(await client.getDoc(id, { fields: WORKSPACE_FIELDS }));
     const notesId = docIdFromLink(snapshot?.doc?.id || '');
-    if (notesId) return { notesId, workspaceId: id, title: snapshot.doc.title || '' };
+    if (notesId) return { found: { notesId, workspaceId: id, title: snapshot.doc.title || '' }, starting: false };
   }
-  return null;
+  return { found: null, starting: hosted || String(doc?.title || '').trim().endsWith(WORKSPACE_TITLE) };
 }
 
 const shareKey = (p) => `${p.type}:${String(p.emailAddress || p.domain || '').toLowerCase()}`;
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/; // one address, roughly; Google has the last word
 
 /**
  * Share the workspace doc exactly like the call notes doc (who and how; no
@@ -511,7 +533,7 @@ export async function mirrorSharing(client, notesId, workspaceId) {
  */
 export async function shareWorkspace(client, { notesId, workspaceId = '' }, { email, role = 'writer', notify = true, message = '' }) {
   const address = String(email || '').trim();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) throw new Error('Enter a valid email address.');
+  if (!EMAIL.test(address)) throw new Error('Enter a valid email address.');
   let permission;
   try {
     // Someone who has the notes already gets the new role, not a second invitation.
@@ -525,6 +547,28 @@ export async function shareWorkspace(client, { notesId, workspaceId = '' }, { em
   }
   if (workspaceId) await mirrorSharing(client, notesId, workspaceId).catch(() => {}); // the host's next check does it otherwise
   return permission;
+}
+
+/**
+ * Let another Google account of the host's open a call (the Google Meet add-on
+ * is signed in as whichever account the meeting uses): it may edit the call
+ * notes doc, and the workspace doc is shared alike. No email is sent, and an
+ * account that has the notes already keeps the access it has. The notes doc
+ * always goes first: mirroring takes off the workspace doc whoever the notes
+ * doc doesn't have, and a follower who can open only the workspace doc is
+ * told the call is gone.
+ * Resolves to 'owner' (the account owns the notes: nothing to do), 'had' (it
+ * had the notes; the workspace doc is brought in step) or 'shared'. Rejects
+ * with Google's own error (its `status` too) when either doc can't be shared.
+ */
+export async function shareWithAccount(client, { notesId, workspaceId = '' }, email) {
+  const address = String(email || '').trim().toLowerCase();
+  if (!EMAIL.test(address)) throw new Error('Enter a valid email address.');
+  const had = (await client.listShares(notesId)).find((p) => p.type === 'user' && String(p.emailAddress || '').toLowerCase() === address);
+  if (had?.role === 'owner') return 'owner';
+  if (!had) await client.addPermission(notesId, { type: 'user', role: 'writer', emailAddress: address }); // addPermission never sends an email
+  if (workspaceId) await mirrorSharing(client, notesId, workspaceId);
+  return had ? 'had' : 'shared';
 }
 
 /**
@@ -634,10 +678,15 @@ export class WorkspacePublisher {
         await this.client.batchUpdate(this.workspaceId, appendRegionRequests(endOf(doc?.body), HOST_RANGE, text), doc?.revisionId);
         this.lastSent = '';
       }
-      await mirrorSharing(this.client, this.notesId, this.workspaceId);
     } catch (e) {
       this.failed(e);
+      return;
     }
+    // Sharing is another matter: Drive answers 403 when it is asked too often
+    // as well, which says nothing about the workspace doc. A mirror that
+    // failed is tried again at the next check, and the call goes on being
+    // published meanwhile.
+    await mirrorSharing(this.client, this.notesId, this.workspaceId).catch(() => {});
   }
 
   failed(e) {
@@ -705,6 +754,8 @@ export class WorkspaceLink {
     this.quiet = 0; // reads of the call notes doc in a row in which nothing changed
     this.notesSig = '';
     this.lostAt = 0;
+    this.finding = !workspaceId; // start() is still finding the call's workspace: it looks again by itself (see startAgain)
+    this.startingAt = 0; // when this page first found the workspace doc with its call not started yet (see start)
     this.seen = new Map();
     this.hereAt = 0; // when this person last said they are here (0: not, or can't)
     this.regions = new Set();
@@ -763,14 +814,33 @@ export class WorkspaceLink {
   async start() {
     if (this.stopped) return;
     if (!this.workspaceId) {
+      this.finding = true;
       try {
-        const found = await locateWorkspace(this.client, this.notesId);
+        const { found, starting } = await lookForWorkspace(this.client, this.notesId);
+        if (!found && starting) {
+          // The workspace doc of a call its host hasn't started yet: the first
+          // snapshot is a few requests away. Look again for a while, a little
+          // later each time as after an error, before calling it unfollowable.
+          const now = this.now();
+          this.startingAt ||= now;
+          const left = this.startingAt + this.t.startingMs - now;
+          if (left > 0) {
+            if (this.stopped) return;
+            this.fails.start += 1;
+            this.set({ status: 'connecting', error: '' });
+            this.startAgain(Math.min(left, backoff(this.t.followMs, this.fails.start, this.t.maxBackoffMs)));
+            return;
+          }
+        }
         this.fails.start = 0;
+        this.finding = false;
         if (!found) {
-          // Nothing to follow, but its comments and team notes still work.
+          // Nothing to follow. A call notes doc's comments and team notes still work.
           this.set({
             status: 'missing',
-            error: "This call can't be followed: the host turned following off for it, or started it before Smile & Wave 1.6. Its comments and team notes still work here.",
+            error: starting
+              ? "Nothing has been shared here yet: the host's Smile & Wave hasn't started this call. Open the link again once the call is on."
+              : "This call can't be followed: the host turned following off for it, or started it before Smile & Wave 1.6. Its comments and team notes still work here.",
           });
           await this.readNotes();
           this.schedule();
@@ -781,12 +851,13 @@ export class WorkspaceLink {
         this.set({ notes: { id: found.notesId, url: docUrl(found.notesId), title: found.title }, workspace: { id: found.workspaceId, url: docUrl(found.workspaceId) } });
       } catch (e) {
         if (lostAccess(e)) {
+          this.finding = false;
           this.set({ status: 'error', error: "Couldn't open that doc. Check the link, and ask the host to share the call with this Google account." });
           return;
         }
         this.fails.start += 1;
         this.set({ status: 'error', error: trouble(e, 'Could not open the shared call') });
-        this.jobs.set('start', setTimeout(() => this.start(), backoff(this.t.followMs, this.fails.start, this.t.maxBackoffMs)));
+        this.startAgain(backoff(this.t.followMs, this.fails.start, this.t.maxBackoffMs));
         return;
       }
     }
@@ -795,6 +866,17 @@ export class WorkspaceLink {
     await this.here();
     await this.mirror();
     this.schedule();
+  }
+
+  // start() once more in `wait` ms: the call isn't there to find yet, or Google didn't answer.
+  startAgain(wait) {
+    clearTimeout(this.jobs.get('start'));
+    this.jobs.delete('start');
+    if (this.stopped) return;
+    this.jobs.set('start', setTimeout(() => {
+      this.jobs.delete('start');
+      this.start().catch(() => {});
+    }, Math.max(0, wait)));
   }
 
   /** (Re)start every repeating job, each at the pace things stand at now. */
@@ -866,6 +948,12 @@ export class WorkspaceLink {
         if (this.now() - this.lostAt >= this.t.endedMs) this.retry();
         return;
       }
+    }
+    if (this.finding) {
+      // Nothing to read yet: start() has its own timer, which scheduling the
+      // jobs would end. Back on screen, it looks at once.
+      if (this.visible && this.jobs.has('start')) this.startAgain(0);
+      return;
     }
     this.schedule();
     if (this.visible) {

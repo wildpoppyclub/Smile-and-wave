@@ -15,13 +15,21 @@ import {
   LABELS, EXTERNAL_KINDS,
   normalizeMap, indexMap, boundaryOf, mapStats, statsLine, removeDiscussion,
 } from '../lib/enterprise-map.js';
+import { SETTINGS_KEY, normalizeSettings } from '../lib/settings.js';
 import { layoutOrg, outlineAround, edgeAnchor, nodeLabel, boundsOf } from './map-layout.js';
 import { mapToMarkdown, mapToJson, exportFilename, formatDate } from './map-export.js';
 import { h, s, SVG_NS, plain } from './dom.js';
-import { createCallColumn } from './call-column.js';
+import { createCallColumn, openSettings } from './call-column.js';
 import { createCollab } from './collab.js';
 import { createAskBar } from './ask-bar.js';
-import { commentTarget } from './collab-view.js';
+// By namespace, not by name: the site is cached module by module for ten minutes, so for a while
+// after an update a browser can pair this file with the collab-view.js from before mapOffView
+// existed. A named import of a missing export would stop this whole page from loading; a missing
+// name in a namespace is only undefined.
+import * as collabView from './collab-view.js';
+
+const { commentTarget } = collabView;
+const mapOffView = collabView.mapOffView || (() => null); // an older collab-view.js: no map-off words
 
 const FRESH_MS = 6000;
 // While Claude's reply streams in, the map is saved several times a second;
@@ -71,6 +79,16 @@ const call = createCallColumn({
   noCall: () => collab.noCall(),
   noCallKey: () => collab.noCallKey(),
 });
+
+// A call that is on with nothing mapping it (the map is off, has no Claude key,
+// or didn't start): what the title bar and the empty views say then, or null.
+// The wording, and how it is told from a map with nothing in it yet, are
+// mapOffView's (collab-view.js).
+let mapOwn = null; // this device's map setting once read, { on, keyed }: why its own map isn't running
+let offDrawn = ''; // what the views, as last drawn, say about it ('' when nothing)
+function mapOff() {
+  return mapOffView({ callView: call.view, live: state.live, following: collab.following, own: mapOwn });
+}
 
 /** A map element's id from its kind and name (how comments name them), or null. */
 function findElement(type, name) {
@@ -128,6 +146,7 @@ function makeCtx() {
   const inCtx = (id) => !!disc && b.context.has(id);
   return {
     map, idx, disc, b, whole, fresh,
+    off: mapOff(),
     inside: inB,
     // Shown at all in the current mode?
     visible: (id) => whole || inB(id) || inCtx(id),
@@ -175,6 +194,15 @@ function empty(title, text) {
   return h('div', { class: 'empty' }, h('h2', {}, title), h('p', {}, text));
 }
 
+// A view with nothing in it yet. While nothing is mapping the call it says that
+// instead of what would fill it, and where to change it when that is here.
+function emptyYet(ctx, title, text) {
+  const off = ctx.off;
+  if (!off) return empty(title, text);
+  const fix = off.settings ? [' ', h('button', { type: 'button', class: 'link', 'data-settings': off.settings.hash }, off.settings.text)] : null;
+  return h('div', { class: 'empty' }, h('h2', {}, off.title), h('p', {}, off.text, fix));
+}
+
 function legend(ctx, { heat = true, org = false } = {}) {
   const items = [];
   if (heat) {
@@ -207,12 +235,15 @@ function ago(ms) {
 function renderLive() {
   const live = state.live;
   const callState = call.view?.state;
+  const off = mapOff();
   const el = $('live');
   const dot = el.querySelector('.dot');
   let text = 'Not listening'; let cls = '';
   // The call's own state wins when it is paused, or when the map is off for it.
   if (callState === 'paused') {
     text = 'Paused'; cls = 'paused';
+  } else if (off) {
+    text = off.pill; cls = 'live';
   } else if ((!live || !live.state || live.state === 'ended') && callState === 'live') {
     text = 'Listening'; cls = 'live';
   } else if (live && live.state) {
@@ -231,11 +262,14 @@ function renderLive() {
   dot.className = `dot ${cls}`;
   $('liveText').textContent = text;
   const reason = live?.state === 'error' && live.message ? plain(live.message) : '';
-  el.title = reason;
+  el.title = reason || (off ? off.title : '');
   el.dataset.state = live?.state || 'none';
   const msg = $('liveMsg');
   if (msg.textContent !== reason) msg.textContent = reason;
   msg.hidden = !reason;
+  // The empty views say it too. They are drawn again when only this changed:
+  // the call's state without the map's, or the call's first seconds passing.
+  if (state.loaded && (off ? off.title : '') !== offDrawn) scheduleRender();
 }
 
 function renderHeader(ctx) {
@@ -275,7 +309,7 @@ function renderStreams(ctx) {
   if (!streams.length) {
     return ctx.map.valueStreams.length
       ? empty('No value streams inside this boundary', 'This discussion has not talked about how the enterprise delivers something from start to finish. Switch to “Whole map” to see the value streams from other calls.')
-      : empty('No value streams yet', 'A value stream appears when people describe how the enterprise delivers something to a customer or stakeholder, from what starts it to the value they get. Its stages fill in as the call goes on.');
+      : emptyYet(ctx, 'No value streams yet', 'A value stream appears when people describe how the enterprise delivers something to a customer or stakeholder, from what starts it to the value they get. Its stages fill in as the call goes on.');
   }
   const multi = new Set(ctx.map.valueStreams.map((v) => v.enterprise)).size > 1;
   const bands = streams.map((v) => {
@@ -327,7 +361,7 @@ function renderCapabilities(ctx) {
   if (!caps.length) {
     return ctx.map.capabilities.length
       ? empty('No capabilities inside this boundary', 'This discussion has not named what the enterprise is able to do. Switch to “Whole map” to see capabilities from other calls.')
-      : empty('No capabilities yet', 'Capabilities appear when people talk about what the enterprise does or struggles to do: broad areas first, then detail. Concerns raised in the call colour them as a heat map.');
+      : emptyYet(ctx, 'No capabilities yet', 'Capabilities appear when people talk about what the enterprise does or struggles to do: broad areas first, then detail. Concerns raised in the call colour them as a heat map.');
   }
   const ids = new Set(caps.map((c) => c.id));
   const kids = (id) => caps.filter((c) => c.parent === id);
@@ -381,7 +415,7 @@ function renderOrganization(ctx) {
   const units = ctx.map.orgUnits;
   const wrap = h('div', { class: 'org' });
   if (!units.length) {
-    wrap.append(empty('No organization yet', 'Business units, teams, roles and outside parties such as customers, partners, suppliers and regulators appear here as people mention them, with lines for how they work together.'));
+    wrap.append(emptyYet(ctx, 'No organization yet', 'Business units, teams, roles and outside parties such as customers, partners, suppliers and regulators appear here as people mention them, with lines for how they work together.'));
     return wrap;
   }
   const layout = layoutOrg(ctx.map, { prev: state.positions });
@@ -588,7 +622,7 @@ function renderCrossmaps(ctx) {
   const caps = ctx.map.capabilities.filter((c) => ctx.visible(c.id));
   const units = ctx.map.orgUnits.filter((u) => ctx.visible(u.id));
   if (!stages.length && !caps.length) {
-    return empty('Nothing to cross-map yet', 'Once the call has named value stream stages, capabilities and organization units, these grids show which capabilities enable which stages and which units carry out which capabilities.');
+    return emptyYet(ctx, 'Nothing to cross-map yet', 'Once the call has named value stream stages, capabilities and organization units, these grids show which capabilities enable which stages and which units carry out which capabilities.');
   }
   const stageCaps = caps.filter((c) => stages.some(({ st }) => arr(st.capabilities).includes(c.id)));
   const capUnits = units.filter((u) => caps.some((c) => arr(c.orgUnits).includes(u.id)));
@@ -612,7 +646,7 @@ function renderBoundary(ctx) {
   const parts = [];
   const d = ctx.disc;
   if (!d) {
-    parts.push(empty('No discussions yet', 'Each call becomes a discussion with its own boundary: what it was really about, what it only touched, how broad and deep it went, and what to ask next. Start Smile & Wave on a call with the enterprise map turned on.'));
+    parts.push(emptyYet(ctx, 'No discussions yet', 'Each call becomes a discussion with its own boundary: what it was really about, what it only touched, how broad and deep it went, and what to ask next. Start Smile & Wave on a call with the enterprise map turned on.'));
   } else {
     const bd = d.boundary || {};
     parts.push(h('section', { class: 'bd-head' },
@@ -788,6 +822,7 @@ function render() {
   const focusIn = active && $('side').contains(active) ? 'side' : active && $('view').contains(active) ? 'view' : null;
 
   const ctx = makeCtx();
+  offDrawn = ctx.off ? ctx.off.title : '';
   if (state.selected && !ctx.idx.get(state.selected)) state.selected = null;
   renderHeader(ctx);
 
@@ -914,6 +949,8 @@ function installEvents() {
     }
     const pick = t.closest('[data-pick]');
     if (pick) { pickDiscussion(pick.dataset.pick); return; }
+    const fix = t.closest('#view [data-settings]'); // an empty view's way to Settings (see emptyYet)
+    if (fix) { openSettings(fix.dataset.settings); return; }
     const del = t.closest('[data-delete]');
     if (del) { state.confirmDelete = del.dataset.delete; render(); return; }
     const delOk = t.closest('[data-delete-confirm]');
@@ -1118,6 +1155,29 @@ async function connect(next) {
   });
 }
 
+// Whether this device's own map is switched on and has its Claude key: read
+// once and kept in step, for what an own call that isn't being mapped says
+// (mapOff). Only those two answers are kept, never the key.
+async function watchMapSetting() {
+  const storage = globalThis.chrome?.storage;
+  if (!storage?.local) return;
+  let changed = false;
+  const take = (stored) => {
+    const saved = normalizeSettings(stored);
+    mapOwn = { on: Boolean(saved.enterpriseMap), keyed: Boolean(saved.anthropicApiKey) };
+    renderLive(); // draws the views again too when what they say has changed
+  };
+  try {
+    storage.onChanged?.addListener((changes, area) => {
+      if (area !== 'local' || !changes[SETTINGS_KEY]) return;
+      changed = true;
+      take(changes[SETTINGS_KEY].newValue);
+    });
+    const got = await storage.local.get(SETTINGS_KEY);
+    if (!changed) take(got?.[SETTINGS_KEY]);
+  } catch { /* unread: the views say what they can without it */ }
+}
+
 async function load() {
   try {
     const t = localStorage.getItem('sawMapTab');
@@ -1126,6 +1186,7 @@ async function load() {
     if (sc === 'whole' || sc === 'inside') state.scope = sc;
   } catch { /* private mode */ }
   installEvents();
+  watchMapSetting();
   await collab.start();
 }
 

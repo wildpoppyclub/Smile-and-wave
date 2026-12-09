@@ -7,6 +7,7 @@ import {
   HOST_RANGE, MAX_SNAPSHOT, WORKSPACE_KIND, WORKSPACE_LINK, WorkspaceLink, WorkspacePublisher, buildSnapshot, commentsAbout,
   backoff, commentContent, createWorkspace, decodeRegion, elementTag, encodeRegion, firstTabBody, locateWorkspace, mirrorSharing, readWorkspace,
   shareWorkspace, snapshotMap, splitTag, trackPresence, unshareWorkspace, workspaceShares, asksIn, cleanAsks,
+  linkWorkspace, shareWithAccount, workspaceTemplateRequests,
 } from '../../extension/lib/workspace-share.js';
 import { notesStatus } from '../../extension/map/collab-view.js';
 import { FakeApiError, FakeDrive } from '../mocks/fake-docs-client.mjs';
@@ -68,6 +69,14 @@ function publisher({ host, notesId, workspaceId, title }, call, clock) {
 
 const link = (client, notesId, extra = {}) => new WorkspaceLink({ client, notesId, me: { id: 'p-anon', name: 'Anon' }, timing: SLOW, ...extra });
 const hostedSnapshot = (drive, workspaceId) => readWorkspace(drive.docs.get(workspaceId).toJSON()).snapshot;
+// Who Google emailed about a doc (the fake Drive keeps that on each permission).
+const emailed = (drive, id) => drive.docs.get(id).permissions.filter((p) => p.notified).map((p) => p.emailAddress);
+// Waits for something a timer brings about, a few seconds at most.
+const until = async (ok, ms = 3000) => {
+  const end = Date.now() + ms;
+  while (!ok() && Date.now() < end) await new Promise((r) => setTimeout(r, 5));
+  return Boolean(ok());
+};
 
 // ---------------------------------------------------------------------------
 
@@ -394,6 +403,9 @@ test('sharing a call shares both docs alike; the workspace doc is shared without
   assert.equal(drive.docs.get(workspaceId).roleOf('bob@example.com'), 'commenter');
   assert.equal(drive.count('share'), 1, 'one invitation, for the call notes');
   assert.equal(drive.count('addPermission'), 1, 'the workspace doc follows quietly');
+  assert.deepEqual([emailed(drive, notesId), emailed(drive, workspaceId)], [['bob@example.com'], []], 'Google emails about the notes only');
+  const invited = drive.calls.find((c) => c.what === 'share');
+  assert.deepEqual([invited.notify, invited.notified], [true, true]);
 
   const shares = await workspaceShares(host, notesId);
   assert.deepEqual(shares.map((p) => [p.emailAddress, p.role]), [['host@example.com', 'owner'], ['bob@example.com', 'commenter']]);
@@ -413,6 +425,7 @@ test('sharing a call shares both docs alike; the workspace doc is shared without
   await assert.rejects(shareWorkspace(host, { notesId, workspaceId }, { email: 'not an address' }), /valid email/);
   drive.grant(notesId, 'dan@example.com', 'writer');
   await assert.rejects(shareWorkspace(drive.client('dan@example.com'), { notesId, workspaceId }, { email: 'eve@example.com' }), /Only the owner/);
+  assert.deepEqual(drive.calls.filter((c) => c.what === 'share').map((c) => [c.who, c.notify, c.notified]), [['host@example.com', true, true], ['dan@example.com', true, false]], 'a share Google refused emails nobody');
 });
 
 test('a doc without a workspace has nothing to follow, yet its comments and team notes work', async () => {
@@ -808,5 +821,231 @@ test('Ask the map: a follower’s request reaches the host through the shared ca
     assert.deepEqual(cleanAsks([{ id: 'a', text: 'b', status: 'bogus' }, { id: '', text: 'c' }]).map((a) => a.status), ['queued']);
   } finally {
     await Promise.all([bob.stop(), hana.stop(), cat.stop()]);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 1.6.14: a call started from the Google Meet add-on. The add-on is signed in
+// as whichever account the meeting uses, and looks for the call as it starts.
+
+test("another account of the host's is let into a call without an email: the notes doc, then the workspace doc alike", async () => {
+  const { drive, host, notesId, workspaceId } = await hosted();
+  const ids = { notesId, workspaceId };
+  const notes = drive.docs.get(notesId);
+  const ws = drive.docs.get(workspaceId);
+  // Every change to who a doc is shared with that the host's Smile & Wave asked Google for, in order.
+  const sharing = () => drive.calls.filter((c) => c.who === 'host@example.com' && ['share', 'addPermission', 'updatePermission', 'unshare'].includes(c.what))
+    .map((c) => `${c.what}:${c.id === notesId ? 'notes' : 'workspace'}`);
+
+  assert.equal(await shareWithAccount(host, ids, ' Ty@Volt.Example '), 'shared');
+  assert.deepEqual([notes.roleOf('ty@volt.example'), ws.roleOf('ty@volt.example')], ['writer', 'writer']);
+  assert.deepEqual(sharing(), ['addPermission:notes', 'addPermission:workspace'], 'the notes doc first, and never the request that emails');
+  assert.deepEqual([emailed(drive, notesId), emailed(drive, workspaceId)], [[], []], 'nobody is emailed');
+
+  assert.equal(await shareWithAccount(host, ids, 'ty@volt.example'), 'had');
+  assert.deepEqual(sharing(), ['addPermission:notes', 'addPermission:workspace'], 'a second time writes nothing');
+  assert.equal(await shareWithAccount(host, ids, 'HOST@example.com'), 'owner');
+  assert.equal(sharing().length, 2, 'nor does the account that owns the call');
+
+  // An account that has the notes keeps the access it has; the workspace doc is brought in step.
+  drive.grant(notesId, 'cat@example.com', 'commenter');
+  assert.equal(await shareWithAccount(host, ids, 'cat@example.com'), 'had');
+  assert.deepEqual([notes.roleOf('cat@example.com'), ws.roleOf('cat@example.com')], ['commenter', 'commenter']);
+  assert.deepEqual(sharing().slice(2), ['addPermission:workspace']);
+
+  // Only the owner can share: Google's own refusal comes back, with its status.
+  await assert.rejects(shareWithAccount(drive.client('ty@volt.example'), ids, 'eve@example.com'), (e) => e.status === 403 && /sufficient permissions/.test(e.message));
+  assert.equal(notes.roleOf('eve@example.com'), '');
+  await assert.rejects(shareWithAccount(host, ids, 'not an address'), /valid email/);
+  await assert.rejects(shareWithAccount(host, ids, ''), /valid email/);
+  assert.equal(sharing().length, 3, 'a bad address reaches nobody');
+
+  // The workspace doc can't be shared just now: that is said, not swallowed, and the next try finishes it.
+  let refuse = true;
+  drive.fail = (what, _who, _params, id) => (refuse && what === 'listShares' && id === workspaceId ? new FakeApiError(403, 'Sharing rate limit exceeded') : null);
+  await assert.rejects(shareWithAccount(host, ids, 'dan@example.com'), (e) => e.status === 403 && e.message === 'Sharing rate limit exceeded');
+  assert.deepEqual([notes.roleOf('dan@example.com'), ws.roleOf('dan@example.com')], ['writer', '']);
+  refuse = false;
+  assert.equal(await shareWithAccount(host, ids, 'dan@example.com'), 'had');
+  assert.equal(ws.roleOf('dan@example.com'), 'writer');
+
+  // A call nobody can follow has only its notes doc.
+  const { documentId: alone } = await host.createCallDoc({ title: 'A call with no workspace', subtitle: '' });
+  assert.equal(await shareWithAccount(host, { notesId: alone }, 'ty@volt.example'), 'shared');
+  assert.equal(drive.docs.get(alone).roleOf('ty@volt.example'), 'writer');
+  assert.equal(drive.count('share'), 0);
+});
+
+test("an account is let in while the host's own check mirrors the sharing: one permission each, and the call goes on", async () => {
+  const w = await hosted();
+  const { drive, host, notesId, workspaceId } = w;
+  const clock = { t: T0 };
+  const pub = publisher(w, { notes: 'First notes', lines: [], map: null }, clock);
+  const who = (id) => drive.docs.get(id).permissions.filter((p) => p.role !== 'owner').map((p) => `${p.emailAddress}:${p.role}`).sort();
+  // The publisher's first publish checks (and mirrors) first, at the same moment as the share.
+  const [how] = await Promise.all([shareWithAccount(host, { notesId, workspaceId }, 'ty@volt.example'), pub.tick()]);
+  assert.equal(how, 'shared');
+  assert.deepEqual([who(notesId), who(workspaceId)], [['ty@volt.example:writer'], ['ty@volt.example:writer']]);
+  assert.equal(pub.lost, false);
+  assert.equal(hostedSnapshot(drive, workspaceId).notes, 'First notes');
+  // Two mirrors that both find someone missing each add them: Drive keeps one permission for a person.
+  drive.grant(notesId, 'eve@example.com', 'reader');
+  await Promise.all([mirrorSharing(host, notesId, workspaceId), mirrorSharing(host, notesId, workspaceId)]);
+  assert.deepEqual(who(workspaceId), ['eve@example.com:reader', 'ty@volt.example:writer']);
+  assert.equal(await mirrorSharing(host, notesId, workspaceId), 0);
+});
+
+test("Drive refusing to list who a doc is shared with doesn't end the call for followers: sharing waits for the next check", async () => {
+  const w = await hosted();
+  const { drive, notesId, workspaceId } = w;
+  drive.grant(notesId, 'bob@example.com', 'writer');
+  const clock = { t: T0 };
+  const call = { notes: 'First notes', lines: [], map: null };
+  const pub = publisher(w, call, clock);
+  let refuse = 1; // Drive answers 403 for its rate limits too
+  drive.fail = (what) => (what === 'listShares' && refuse-- > 0 ? new FakeApiError(403, 'Sharing rate limit exceeded') : null);
+  await pub.tick(); // the first publish checks first
+  assert.ok(drive.count('listShares') > 0, 'the check did ask');
+  assert.equal(pub.lost, false);
+  assert.equal(hostedSnapshot(drive, workspaceId).notes, 'First notes', 'the snapshot is written all the same');
+  assert.deepEqual(clock.events.map((e) => e.state), ['published'], 'and the host hears of no trouble');
+  assert.equal(drive.docs.get(workspaceId).roleOf('bob@example.com'), '', 'only the sharing waits');
+
+  call.notes = 'Second notes';
+  clock.t += 6000;
+  await pub.tick();
+  assert.equal(hostedSnapshot(drive, workspaceId).notes, 'Second notes', 'it goes on publishing');
+  assert.equal(drive.docs.get(workspaceId).roleOf('bob@example.com'), '');
+  clock.t += 60000; // time for the next check
+  await pub.tick();
+  assert.equal(drive.docs.get(workspaceId).roleOf('bob@example.com'), 'writer', 'the next check brings the sharing in step');
+
+  // Its own doc refused is lost access, as before: then it stops.
+  drive.fail = (what, _who, _params, id) => (what === 'get' && id === workspaceId ? new FakeApiError(403, 'The caller does not have permission') : null);
+  clock.t += 60000;
+  await pub.tick();
+  assert.equal(pub.lost, true);
+  assert.match(clock.events.at(-1).message, /workspace doc was deleted, or you lost access/);
+});
+
+test("a new workspace doc names its call notes doc, so the call is found before the host's first snapshot", async () => {
+  const w = await hosted();
+  const { drive, host, notesId, workspaceId, title } = w;
+  const first = hostedSnapshot(drive, workspaceId);
+  assert.deepEqual([first.at, first.doc], [0, { id: notesId, url: docUrl(notesId), title }]);
+  // Written without the id (as Smile & Wave before 1.6.14 did), the first part names no doc.
+  const older = workspaceTemplateRequests(title)[0].insertText.text.split('\n')[1];
+  assert.deepEqual(decodeRegion(older, WORKSPACE_KIND), { v: 1, kind: WORKSPACE_KIND, at: 0 });
+
+  // Someone the call is shared with opens the workspace doc before anything is published.
+  drive.grant(notesId, 'bob@example.com', 'writer');
+  await mirrorSharing(host, notesId, workspaceId);
+  const client = drive.client('bob@example.com');
+  assert.deepEqual(await locateWorkspace(client, docUrl(workspaceId)), { notesId, workspaceId, title });
+  const clock = { t: T0 + 20000 };
+  const bob = link(client, workspaceId, { me: { id: 'p-bob', name: 'Bob' }, now: () => clock.t });
+  try {
+    await bob.start();
+    assert.deepEqual([bob.state.status, bob.state.error], ['live', '']);
+    assert.deepEqual([bob.state.notes.id, bob.state.notes.title, bob.state.workspace.id], [notesId, title, workspaceId]);
+    assert.equal(bob.state.snapshot.at, 0, 'connected, and waiting for the host');
+    assert.equal(bob.state.teamNotes.editable, true, 'the call notes doc is the one read for comments and team notes');
+    await publisher(w, { notes: 'First notes', lines: LINES, map: null }, clock).tick();
+    await bob.read();
+    assert.deepEqual([bob.state.snapshot.at, bob.state.snapshot.notes], [clock.t, 'First notes']);
+  } finally {
+    await bob.stop();
+  }
+});
+
+test('a follower who opens a workspace doc before its call has started keeps looking, and is in once the host publishes', async () => {
+  const drive = new FakeDrive();
+  const host = drive.client('host@example.com');
+  const quick = { ...SLOW, maxBackoffMs: 15 }; // looks again every 15 ms here; from 5 s up in real use
+  const { documentId: notesId, title } = await host.createCallDoc({ title: 'Call notes · meet · 9 Dec 2026', subtitle: '' });
+  // createWorkspace's first request has made the doc, under the name it is found by. Nothing is in it yet.
+  const { documentId: workspaceId } = await host.createDoc(`${title} · Smile & Wave workspace`);
+  assert.equal(await locateWorkspace(host, workspaceId), null);
+  const statuses = [];
+  const early = link(drive.client('host@example.com'), workspaceId, { timing: quick, emit: (s) => statuses.push(s.status) });
+  // A host on Smile & Wave before 1.6.14: its workspace doc names the call notes only in its first snapshot.
+  const { documentId: notes2, title: title2 } = await host.createCallDoc({ title: 'An earlier version’s call', subtitle: '' });
+  const { documentId: workspace2 } = await host.createDoc('Renamed since');
+  await host.batchUpdate(workspace2, workspaceTemplateRequests(title2));
+  await linkWorkspace(host, notes2, workspace2);
+  assert.equal(await locateWorkspace(host, workspace2), null);
+  const older = link(drive.client('host@example.com'), workspace2, { timing: quick });
+  try {
+    await Promise.all([early.start(), older.start()]);
+    for (const l of [early, older]) assert.deepEqual([l.state.status, l.state.error, l.jobs.has('start')], ['connecting', '', true], 'not "can\'t be followed": it looks again');
+    assert.ok(await until(() => early.fails.start >= 3 && older.fails.start >= 3), 'and again, while the call is not there');
+    // Hiding the page and showing it again reschedules what a link reads: the look for the call survives that.
+    early.setVisible(false);
+    assert.equal(early.jobs.has('start'), true);
+    early.setVisible(true);
+    assert.deepEqual([...early.jobs.keys()], ['start']);
+
+    // The rest of createWorkspace, then each host's first snapshot.
+    await host.batchUpdate(workspaceId, workspaceTemplateRequests(title, notesId));
+    await linkWorkspace(host, notesId, workspaceId);
+    await publisher({ host, notesId, workspaceId, title }, { notes: 'First notes', lines: LINES, map: null }, { t: T0 }).tick();
+    await publisher({ host, notesId: notes2, workspaceId: workspace2, title: title2 }, { notes: 'Other notes', lines: [], map: null }, { t: T0 }).tick();
+    assert.ok(await until(() => early.state.snapshot?.at > 0 && older.state.snapshot?.at > 0), 'both are in');
+    assert.deepEqual([early.state.status, early.state.notes.id, early.state.workspace.id, early.state.snapshot.notes], ['live', notesId, workspaceId, 'First notes']);
+    assert.deepEqual([older.state.status, older.state.notes.id, older.state.workspace.id, older.state.snapshot.notes], ['live', notes2, workspace2, 'Other notes']);
+    assert.ok(!statuses.includes('missing') && !statuses.includes('error'), `never told it can't be followed (${[...new Set(statuses)].join(', ')})`);
+    assert.equal(early.jobs.has('start'), false, 'found: the usual reading takes over');
+    assert.ok(early.jobs.has('ws') && early.jobs.has('notes'));
+  } finally {
+    await Promise.all([early.stop(), older.stop()]);
+  }
+});
+
+test("a workspace doc whose call never starts is said to have nothing to follow, after a while", async () => {
+  const drive = new FakeDrive();
+  const host = drive.client('host@example.com');
+  const { documentId: workspaceId } = await host.createDoc('Call notes · meet · 9 Dec 2026 · Smile & Wave workspace');
+  const l = link(host, workspaceId, { timing: { ...SLOW, maxBackoffMs: 10, startingMs: 80 } }); // a minute in real use
+  try {
+    await l.start();
+    assert.equal(l.state.status, 'connecting');
+    assert.ok(await until(() => l.state.status === 'missing'));
+    assert.match(l.state.error, /^Nothing has been shared here yet: the host's Smile & Wave hasn't started this call\./);
+    assert.equal(l.jobs.has('start'), false, 'it stops looking');
+    assert.ok(drive.count('get', 'host@example.com') >= 3, 'having looked more than once');
+  } finally {
+    await l.stop();
+  }
+});
+
+test('a page hidden and shown again goes on finding its call, and looks at once when it is back', async () => {
+  const { drive, host, notesId, workspaceId } = await hosted();
+  // Google doesn't answer the first look: the link says so and tries again by itself (5 s later, at these real paces).
+  let down = true;
+  drive.fail = (what) => (down && what === 'get' ? new FakeApiError(503, 'The service is currently unavailable.') : null);
+  const l = link(host, notesId);
+  // The same for a workspace doc whose call hasn't started.
+  const { documentId: unstarted } = await host.createDoc('Call notes · Smile & Wave workspace');
+  const waiting = link(host, unstarted);
+  try {
+    await l.start();
+    assert.deepEqual([l.state.status, l.jobs.has('start')], ['error', true]);
+    assert.match(l.state.error, /^Could not open the shared call: Google Docs isn't answering right now/);
+    down = false;
+    await waiting.start();
+    assert.deepEqual([waiting.state.status, waiting.jobs.has('start')], ['connecting', true]);
+    const looks = () => drive.calls.filter((c) => c.what === 'get' && c.id === unstarted).length;
+    const before = looks();
+    for (const x of [l, waiting]) {
+      x.setVisible(false);
+      assert.deepEqual([...x.jobs.keys()], ['start'], 'hidden: still on its way, and nothing else is read meanwhile');
+      x.setVisible(true);
+    }
+    assert.ok(await until(() => l.state.status === 'live', 1000), 'back on screen it looks at once, and is in');
+    assert.equal(l.state.workspace.id, workspaceId);
+    assert.ok(await until(() => looks() > before, 1000), 'the other looked at once too');
+    assert.deepEqual([waiting.state.status, waiting.jobs.has('start')], ['connecting', true], 'and goes on waiting');
+  } finally {
+    await Promise.all([l.stop(), waiting.stop()]);
   }
 });

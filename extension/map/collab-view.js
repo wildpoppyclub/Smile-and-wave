@@ -300,3 +300,45 @@ export function followBanner({ follow, state, google, now = Date.now() }) {
   }
   return { who, title, note, kind };
 }
+
+// ---------- a call nothing is mapping ----------
+
+/** A call's map starts a moment after the call does, and says so on its own: this long into a call, "not running yet" isn't "off". */
+export const MAP_START_MS = 10000;
+
+/**
+ * What to say while the call that is on isn't being mapped, or null when it is
+ * (or no call is on). Nothing more is shared for this than there was: a call
+ * that is live or paused, whose map state is missing, ended or another call's,
+ * has no map running. A desktop host shares no map state then, the extension
+ * host the one that ended; the Ask bar tests the same (ask-bar.js).
+ * `own` is this device's map setting once it is read, { on, keyed }: it says
+ * why on the host's own page. Someone following can't know why.
+ * @returns {{pill: string, title: string, text: string, settings: {hash: string, text: string}|null}|null}
+ *   `pill` for the title bar while the call is live, `title` and `text` for a
+ *   map view with nothing in it, `settings` the Settings section that helps.
+ */
+export function mapOffView({ callView = null, live = null, following = false, own = null, now = Date.now() } = {}) {
+  if (!callView || !['live', 'paused'].includes(callView.state)) return null;
+  const thisCall = !callView.discussionId || !live?.discussionId || live.discussionId === callView.discussionId;
+  if (live?.state && live.state !== 'ended' && thisCall) return null;
+  const pill = 'Listening · map off';
+  if (following) {
+    // The host's AI notes can be off too (no Claude key runs neither): then only the transcript moves.
+    const still = callView.notes === false ? 'The transcript still updates.' : 'The notes and the transcript still update.';
+    return { pill, title: 'The host’s map is off', text: `The host’s enterprise map isn’t on for this call, so nothing is being mapped. ${still}`, settings: null };
+  }
+  if (now - (Number(callView.startedAt) || 0) < MAP_START_MS) return null;
+  if (own && !own.on) {
+    return { pill, title: 'The map is off', text: 'The enterprise map is off, so this call isn’t being mapped. Turn it on in Settings ▸ Enterprise map.', settings: { hash: 'map', text: 'Open enterprise map settings' } };
+  }
+  if (own && !own.keyed) {
+    return { pill, title: 'The map needs a Claude key', text: 'This call isn’t being mapped: the enterprise map needs a Claude key. Add one in Settings ▸ API keys.', settings: { hash: 'setup', text: 'Open API key settings' } };
+  }
+  return {
+    pill,
+    title: 'This call isn’t being mapped',
+    text: 'The enterprise map isn’t running for this call. It is turned on in Settings ▸ Enterprise map, and it needs a Claude key (Settings ▸ API keys).',
+    settings: { hash: 'map', text: 'Open enterprise map settings' },
+  };
+}

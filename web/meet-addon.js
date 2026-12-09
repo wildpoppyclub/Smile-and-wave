@@ -36,7 +36,16 @@ const KEEP_CALLS = 20;
 
 const meta = (name) => String(document.querySelector(`meta[name="${name}"]`)?.content || '').trim();
 const FRAME = meta('saw-meet-frame') === 'main-stage' ? 'main-stage' : 'side-panel';
-const PROJECT = meta('saw-meet-project');
+// The Google Cloud project that owns the deployment Meet opened this page from.
+// One set of pages serves several organizations' private add-ons: each
+// deployment's sidePanelUrl names its project (?sawProject=<number>); without
+// it, the project built into the page.
+const PROJECT_PARAM = 'sawProject';
+const projectFromUrl = () => {
+  const p = new URLSearchParams(location.search).get(PROJECT_PARAM) || '';
+  return /^\d{6,}$/.test(p) ? p : '';
+};
+const PROJECT = projectFromUrl() || meta('saw-meet-project');
 const $ = (id) => document.getElementById(id);
 const local = () => globalThis.chrome?.storage?.local;
 
@@ -159,8 +168,9 @@ function signInFallback() {
 }
 
 function pageUrl(file, docId) {
-  const u = new URL(file, location.href); // no query: Meet adds its own parameters
+  const u = new URL(file, location.href); // only our own parameter: Meet adds its own
   u.search = '';
+  if (projectFromUrl()) u.searchParams.set(PROJECT_PARAM, PROJECT);
   u.hash = docId;
   return u.href;
 }

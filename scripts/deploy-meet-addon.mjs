@@ -69,6 +69,22 @@ export function projectNumber({ flag = '', env = process.env, config = {} } = {}
   return n;
 }
 
+/**
+ * The deployment with its project number in the side panel's URL
+ * (?sawProject=<number>), so one set of pages serves every organization's
+ * private add-on: the page passes that number to Meet.
+ */
+export function forProject(deployment, project) {
+  const d = JSON.parse(JSON.stringify(deployment));
+  const web = d?.addOns?.meet?.web;
+  if (web?.sidePanelUrl && /^\d+$/.test(String(project || ''))) {
+    const u = new URL(web.sidePanelUrl);
+    u.searchParams.set('sawProject', String(project));
+    web.sidePanelUrl = u.href;
+  }
+  return d;
+}
+
 /** The requests deploy() sends, for a deployment that does or doesn't exist yet. */
 export function plan({ project, id, deployment, exists, etag = '', install = true }) {
   const name = `projects/${project}/deployments/${id}`;
@@ -108,6 +124,7 @@ const apiError = (what, r) => {
 /** Create or replace the deployment, then install it. Returns what was done. */
 export async function deploy({ project, id = DEFAULT_ID, deployment, token, install = true, fetch: fetchFn = globalThis.fetch, log = () => {} }) {
   if (!/^\d+$/.test(String(project || ''))) throw new Error(`The project number must be digits (got “${project || ''}”).`);
+  deployment = forProject(deployment, project);
   const problems = checkManifest(deployment);
   if (problems.length) throw new Error(`The deployment isn't right:\n  ${problems.join('\n  ')}`);
   const name = `projects/${project}/deployments/${id}`;

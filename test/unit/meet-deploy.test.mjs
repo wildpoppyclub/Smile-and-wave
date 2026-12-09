@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { API, checkManifest, deploy, plan, projectNumber } from '../../scripts/deploy-meet-addon.mjs';
+import { API, checkManifest, deploy, forProject, plan, projectNumber } from '../../scripts/deploy-meet-addon.mjs';
 
 const deployment = JSON.parse(await readFile(new URL('../../meet/deployment.json', import.meta.url), 'utf8'));
 
@@ -52,7 +52,8 @@ test('deploy creates a new deployment, then installs it', async () => {
     `POST ${API}/projects/1021267606448/deployments/smile_and_wave_meet:install`,
   ]);
   assert.equal(api.calls[1].body.name, undefined, 'create sends no name: Google refuses one');
-  assert.deepEqual(api.calls[1].body.addOns, deployment.addOns);
+  assert.deepEqual(api.calls[1].body.addOns, forProject(deployment, '1021267606448').addOns);
+  assert.equal(api.calls[1].body.addOns.meet.web.sidePanelUrl, `${deployment.addOns.meet.web.sidePanelUrl}?sawProject=1021267606448`, 'the side panel URL names its project');
   assert.equal(api.calls[2].body, undefined, 'install has an empty body');
   assert.ok(api.calls.every((c) => c.headers.Authorization === 'Bearer tok' && c.headers['x-goog-user-project'] === '1021267606448'));
   assert.equal(r.created, true);

@@ -119,6 +119,14 @@ async function main() {
     check(c?.sessions.length === 1 && c.sessions[0].cloudProjectNumber === PROJECT, `side panel: createAddonSession({ cloudProjectNumber: "${PROJECT}" }) (${JSON.stringify(c?.sessions)})`);
     check(c?.sessions[0]?.loaded === 'complete', 'side panel: the session is created once the page has loaded');
     check(c?.sidePanel === 1 && c.mainStage === 0, 'side panel: createSidePanelClient(), not the main stage’s');
+    {
+      // Another organization's private add-on: its deployment's URL names its own project.
+      const other = await open(context, `${site}meet/side-panel.html?sawProject=987654321012&${MEET_SDK_PARAM}`, 'side other org');
+      await other.waitForFunction(() => (window.__meetCalls?.sessions.length || 0) > 0, null, { timeout: 10000 }).catch(() => {});
+      const oc = await meetCalls(other);
+      check(oc?.sessions[0]?.cloudProjectNumber === '987654321012', `side panel: ?sawProject= picks the project Meet is told (${JSON.stringify(oc?.sessions)})`);
+      await other.close();
+    }
     check(log.some((l) => l.what === 'meet-sdk'), 'side panel: the SDK is loaded from www.gstatic.com at 1.2.0');
     await side.evaluate(() => document.fonts.ready);
     await shot(side, 'meet-side-signin-360');

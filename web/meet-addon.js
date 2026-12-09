@@ -226,7 +226,7 @@ async function sidePanel() {
     } else {
       meetingCalls.set(meetingId, id);
     }
-    ui.status.textContent = 'Follow the call here, then put its map on everyone’s main stage.';
+    ui.status.textContent = id ? 'Follow the call here, then put its map on everyone’s main stage.' : 'Looking for your call…';
   } catch (e) {
     ui.status.textContent = e?.message === 'not-in-meet'
       ? 'Open Smile & Wave from Google Meet’s Activities panel to show the map to everyone in a call.'
@@ -234,9 +234,40 @@ async function sidePanel() {
   }
   await paint();
 
-  // No call linked yet: ask for the link (the follow dialog signs in with Google first).
-  await new Promise((r) => setTimeout(r, 0));
-  if (!linked && !(await followedDocId()) && !$('followDialog')?.open) $('follow')?.click();
+  // No call linked yet: find it. After sign-in the newest live call this
+  // person owns or was given opens by itself; until one is on, the panel waits
+  // and looks again. Pasting a link stays possible from Follow.
+  if (!linked && !(await followedDocId())) findCall();
+}
+
+const FIND_EVERY_MS = 8000;
+
+async function findCall() {
+  const web = globalThis.sawWeb;
+  if (!web?.findCalls) { $('follow')?.click(); return; }
+  const say = (t) => { if (ui.status) ui.status.textContent = t; };
+  try {
+    const me = await web.google.status(); // the sign-in dialog, once
+    if (!me.connected) { say(me.error || 'Google sign-in isn’t set up.'); return; }
+    for (;;) {
+      if (await followedDocId()) return; // linked another way meanwhile
+      let calls = [];
+      try {
+        calls = await web.findCalls();
+      } catch (e) {
+        // Drive refused (the box wasn't ticked, or the API is off): the link still works.
+        say(`Couldn’t look for your call: ${String(e?.message || e)}`);
+        if (!$('followDialog')?.open) $('follow')?.click();
+        return;
+      }
+      const live = calls.find((c) => c.live);
+      if (live) { say(`Opening ${live.title || 'your call'}…`); follow(live.id); return; }
+      say(`No call is on for ${me.email} yet. It opens here by itself when Smile & Wave starts listening.`);
+      await new Promise((r) => setTimeout(r, FIND_EVERY_MS));
+    }
+  } catch (e) {
+    say(String(e?.message || e));
+  }
 }
 
 // ---------- main stage ----------

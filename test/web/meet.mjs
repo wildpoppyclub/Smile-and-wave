@@ -130,13 +130,15 @@ async function main() {
     check(log.some((l) => l.what === 'meet-sdk'), 'side panel: the SDK is loaded from www.gstatic.com at 1.2.0');
     await side.evaluate(() => document.fonts.ready);
     await shot(side, 'meet-side-signin-360');
+    // Signed in with no call on: it waits, and asks for nothing.
+    call.drive.liveCalls = false;
     await signIn(side);
-    await side.waitForSelector('#followDialog[open]', { timeout: 10000 }).catch(() => {});
-    const title = await text(side, '#followDialogTitle');
-    check(await side.$eval('#followDialog', (d) => d.open) && /Paste the call.s Google Doc link/.test(title), `side panel: signed in with no call, it asks for the link (${title})`);
-    await shot(side, 'meet-side-link-360');
-    await side.fill('#followLink', docUrl(call.notesId));
-    await side.click('#followGo');
+    await side.waitForFunction(() => /No call is on/.test(document.getElementById('meetStatus')?.textContent || ''), null, { timeout: 10000 }).catch(() => {});
+    check(/No call is on for .+@/.test(await text(side, '#meetStatus')), `side panel: signed in with no call on, it says so and waits (${await text(side, '#meetStatus')})`);
+    check(!(await side.$eval('#followDialog', (d) => d.open)), 'side panel: no link is asked for');
+    await shot(side, 'meet-side-waiting-360');
+    // The host's call starts: it opens by itself.
+    call.drive.liveCalls = true;
     await followed(side);
     await side.waitForSelector('#callNotes .notes-sec h3', { timeout: 15000 });
     check((await side.$$eval('#callNotes .notes-sec h3', (els) => els.map((e) => e.textContent))).includes('Summary'), 'side panel: the followed call’s AI notes show');
@@ -145,7 +147,9 @@ async function main() {
     check(scroll.doc <= scroll.vw && scroll.body <= scroll.vw, `side panel: no horizontal scroll at 360px (${scroll.doc}/${scroll.vw})`);
     check(new URL(side.url()).search.includes('meet_sdk='), 'side panel: Meet’s query parameter is kept');
     const stored = await side.evaluate(() => JSON.parse(localStorage.getItem('sawMeetCalls') || '{}'));
-    check(stored[MEETING.meetingId]?.doc === call.notesId, `side panel: the link is remembered for meeting ${MEETING.meetingId}`);
+    const linkedId = stored[MEETING.meetingId]?.doc || '';
+    check([call.notesId, call.workspaceId].includes(linkedId), `side panel: the call it found is remembered for meeting ${MEETING.meetingId} (${linkedId})`);
+    check(log.some((l) => l.what === 'drive' && l.path === '/drive/v3/files'), 'side panel: the call was found by searching Drive, not by a pasted link');
     await side.waitForFunction(() => !document.getElementById('meetStage')?.disabled, null, { timeout: 5000 }).catch(() => {});
     await shot(side, 'meet-side-following-360');
 
@@ -154,11 +158,11 @@ async function main() {
     await side.waitForFunction(() => window.__meetCalls.startActivity.length > 0, null, { timeout: 5000 }).catch(() => {});
     c = await meetCalls(side);
     const s = c?.startActivity[0] || {};
-    const wantStage = `${site}meet/main-stage.html#${call.notesId}`;
-    const wantSide = `${site}meet/side-panel.html#${call.notesId}`;
+    const wantStage = `${site}meet/main-stage.html#${linkedId}`;
+    const wantSide = `${site}meet/side-panel.html#${linkedId}`;
     check(s.mainStageUrl === wantStage, `startActivity: mainStageUrl ${s.mainStageUrl}`);
     check(s.sidePanelUrl === wantSide, `startActivity: sidePanelUrl ${s.sidePanelUrl}`);
-    check(JSON.parse(s.additionalData || '{}').doc === call.notesId, 'startActivity: additionalData carries the doc id');
+    check(JSON.parse(s.additionalData || '{}').doc === linkedId, 'startActivity: additionalData carries the doc id');
     check(s.mainStageUrl.length < 512 && s.sidePanelUrl.length < 512, 'startActivity: URLs under 512 characters');
     check(/main stage/.test(await text(side, '#meetStatus')), `side panel: says the map is on the main stage (${await text(side, '#meetStatus')})`);
     await side.close();

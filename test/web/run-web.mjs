@@ -254,11 +254,22 @@ export async function installGoogle(context, drive, log) {
       return fail(route, e);
     }
   });
-  // The follower never needs Drive (sharing stays with the host); answer, and record it.
+  // Drive: only the search that finds the person's calls (names and dates of
+  // the workspace docs they can open). drive.liveCalls = false: none is on yet.
   await context.route('https://www.googleapis.com/drive/**', (route) => {
-    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
-    log.push({ what: 'drive', method: route.request().method(), path: new URL(route.request().url()).pathname });
-    return json(route, 403, { error: { code: 403, message: 'Insufficient Permission: the join page asked only for Google Docs.' } });
+    const req = route.request();
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
+    const url = new URL(req.url());
+    const email = emailOf(req.headers().authorization);
+    log.push({ what: 'drive', method: req.method(), path: url.pathname, email });
+    if (req.method() === 'GET' && url.pathname === '/drive/v3/files' && email) {
+      const at = new Date(Date.now() - (drive.liveCalls === false ? 3600000 : 20000)).toISOString();
+      const files = [...drive.docs.values()]
+        .filter((d) => d.roleOf(email) && / · Smile & Wave workspace$/.test(d.title))
+        .map((d) => ({ id: d.documentId, name: d.title, modifiedTime: at }));
+      return json(route, 200, { files });
+    }
+    return json(route, 403, { error: { code: 403, message: 'Insufficient Permission: the join page only searches Drive.' } });
   });
 }
 

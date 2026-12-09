@@ -38,7 +38,14 @@ const USERINFO = 'https://www.googleapis.com/oauth2/v3/userinfo';
 // follower never calls Drive (sharing stays with the host), so `documents` is
 // the one Google Docs scope; openid, email and profile say who is here.
 export const DOCS_SCOPE = 'https://www.googleapis.com/auth/documents';
-export const WEB_SCOPES = ['openid', 'email', 'profile', DOCS_SCOPE];
+// Finding the call without a link: the newest live call among the docs this
+// person owns or was given (names and dates only; the docs are read with the
+// scope above).
+export const FIND_SCOPE = 'https://www.googleapis.com/auth/drive.metadata.readonly';
+export const WEB_SCOPES = ['openid', 'email', 'profile', DOCS_SCOPE, FIND_SCOPE];
+const DRIVE_FILES = 'https://www.googleapis.com/drive/v3/files';
+const WORKSPACE_NAME = 'Smile & Wave workspace'; // createWorkspace's title ends with it
+export const LIVE_MS = 4 * 60 * 1000; // the host writes at least once a minute while a call is on
 const HINT_KEY = 'sawWebHint';
 const EARLY_MS = 60000; // a token this close to running out is asked for again
 const POPUP_ERRORS = new Set(['popup_failed_to_open', 'popup_closed']);
@@ -204,7 +211,7 @@ async function onToken(resp) {
       throw new SignInError(resp?.error_description || resp?.error || 'Google didn’t sign you in.', resp?.error || '');
     }
     if (auth.oauth2.hasGrantedAllScopes && !auth.oauth2.hasGrantedAllScopes(resp, DOCS_SCOPE)) {
-      throw new SignInError('Following a call needs access to your Google Docs. Sign in again and leave “See, edit, create and delete your Google Docs documents” ticked.', 'scope');
+      throw new SignInError('Following a call needs access to your Google Docs. Sign in again and leave every box ticked.', 'scope');
     }
     if (!auth.email) {
       const me = await whoIs(resp.access_token);
@@ -292,6 +299,36 @@ export const sawWeb = {
         return { ok: false, error: String(e?.message || e) };
       }
     },
+  },
+  /**
+   * The calls this person can open, newest first: [{ id, title, at, live }].
+   * A call is live when its workspace doc changed in the last few minutes
+   * (the host's heartbeat). Throws with Google's reason when Drive refuses.
+   */
+  async findCalls() {
+    const t = await sawWeb.google.token();
+    if (!t.ok) throw new Error(t.error);
+    const q = new URLSearchParams({
+      q: `mimeType = 'application/vnd.google-apps.document' and name contains '${WORKSPACE_NAME}' and trashed = false`,
+      orderBy: 'modifiedTime desc',
+      pageSize: '10',
+      fields: 'files(id,name,modifiedTime)',
+      supportsAllDrives: 'true',
+      includeItemsFromAllDrives: 'true',
+    });
+    const res = await fetch(`${test?.driveBase ? `${test.driveBase}/files` : DRIVE_FILES}?${q}`, { headers: { Authorization: `Bearer ${t.token}` } });
+    if (!res.ok) {
+      let why = '';
+      try { why = (await res.json())?.error?.message || ''; } catch { /* no body */ }
+      throw new Error(why || `Google Drive answered HTTP ${res.status}.`);
+    }
+    const now = Date.now();
+    return ((await res.json())?.files || [])
+      .filter((f) => f?.id && String(f.name || '').endsWith(WORKSPACE_NAME))
+      .map((f) => {
+        const at = Date.parse(f.modifiedTime) || 0;
+        return { id: String(f.id), title: String(f.name).slice(0, -WORKSPACE_NAME.length).replace(/[\s·]+$/, ''), at, live: now - at < LIVE_MS };
+      });
   },
   /** Forget this account and sign in again (a page reload starts the call afresh). */
   switchAccount() {

@@ -172,29 +172,13 @@ export class GoogleDocsClient {
   /**
    * @param {{getToken:(opts?:{force?:boolean})=>Promise<string>, docsBase?:string, driveBase?:string}} o
    */
-  /**
-   * @param {{getToken:(opts?:{force?:boolean})=>Promise<string>, docsBase?:string, driveBase?:string,
-   *   grant?:(documentId:string)=>Promise<boolean>}} o
-   *   grant: with the drive.file scope, a doc the app neither made nor was handed
-   *   is "not found" (or forbidden) until the person hands it over in Google's
-   *   file picker. Called once per doc the first time that happens (never for a
-   *   doc this client has already opened); true: try the request again.
-   */
-  constructor({ getToken, docsBase = DOCS_BASE, driveBase = DRIVE_BASE, grant = null }) {
+  constructor({ getToken, docsBase = DOCS_BASE, driveBase = DRIVE_BASE }) {
     this.getToken = getToken;
     this.docsBase = docsBase.replace(/\/+$/, '');
     this.driveBase = driveBase.replace(/\/+$/, '');
-    this.grant = typeof grant === 'function' ? grant : null;
-    this.opened = new Set(); // docs a request has succeeded on: a 403 there is about the person's role, not the grant
   }
 
-  /** The doc a Docs or Drive API URL is about, or ''. */
-  docOf(url) {
-    const m = String(url).match(/\/(?:v1\/documents|drive\/v3\/files)\/([^/:?]+)/);
-    try { return m ? decodeURIComponent(m[1]) : ''; } catch { return ''; }
-  }
-
-  async request(method, url, body, { retried = false, keepalive = false, granted = false } = {}) {
+  async request(method, url, body, { retried = false, keepalive = false } = {}) {
     const token = await this.getToken({ force: retried });
     this.lastToken = token; // for sendNow
     const json = body ? JSON.stringify(body) : undefined;
@@ -205,14 +189,7 @@ export class GoogleDocsClient {
       // The browser finishes a keepalive request even if the page closes; it takes up to 64 KB.
       ...(keepalive && (json?.length || 0) < 60000 ? { keepalive: true } : {}),
     });
-    if (res.status === 401 && !retried) return this.request(method, url, body, { retried: true, keepalive, granted });
-    const doc = this.docOf(url);
-    if ((res.status === 403 || res.status === 404) && this.grant && !granted && doc && !this.opened.has(doc) && !keepalive) {
-      let ok = false;
-      try { ok = await this.grant(doc); } catch { ok = false; }
-      if (ok) return this.request(method, url, body, { retried, keepalive, granted: true });
-    }
-    if (res.ok && doc) this.opened.add(doc);
+    if (res.status === 401 && !retried) return this.request(method, url, body, { retried: true, keepalive });
     const raw = await res.text();
     let data = null;
     try {

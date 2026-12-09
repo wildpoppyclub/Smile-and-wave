@@ -33,26 +33,18 @@ import { h } from '../map/dom.js';
 const GIS_URL = 'https://accounts.google.com/gsi/client';
 const USERINFO = 'https://www.googleapis.com/oauth2/v3/userinfo';
 // Following reads and writes Google Docs other people shared with this person
-// (the notes doc and the workspace doc). Only per-file access is asked for
-// (drive.file, not all of the person's Docs): the first time a call's doc is
-// opened, the person hands it over in Google's file picker (grant.html, in a
-// window of its own: the picker needs more room than Meet's side panel has).
-// Google remembers that, so it is once per call. openid, email and profile say
-// who is here.
-export const DOCS_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+// (the notes doc and the workspace doc, by id), which drive.file can't: it only
+// opens files this app made or was handed through Google's file picker. The
+// follower never calls Drive (sharing stays with the host), so `documents` is
+// the one Google Docs scope; openid, email and profile say who is here.
+export const DOCS_SCOPE = 'https://www.googleapis.com/auth/documents';
 export const WEB_SCOPES = ['openid', 'email', 'profile', DOCS_SCOPE];
 const HINT_KEY = 'sawWebHint';
-const GRANT_PAGE = '../web/grant.html';
-const GRANT_WINDOW = 'popup,width=820,height=660';
 const EARLY_MS = 60000; // a token this close to running out is asked for again
 const POPUP_ERRORS = new Set(['popup_failed_to_open', 'popup_closed']);
 
 const test = globalThis.__sawWebTest || null;
 const clientId = String(document.querySelector('meta[name="saw-web-client-id"]')?.content || '').trim();
-// Google's file picker: the Cloud project the OAuth client belongs to (its
-// leading digits; drive.file access is granted to that app) and its API key.
-const APP_ID = clientId.match(/^(\d{6,})-/)?.[1] || '';
-const PICKER_KEY = String(document.querySelector('meta[name="saw-web-picker-key"]')?.content || '').trim();
 const hint = {
   get() { try { return localStorage.getItem(HINT_KEY) || ''; } catch { return ''; } },
   set(v) { try { if (v) localStorage.setItem(HINT_KEY, v); else localStorage.removeItem(HINT_KEY); } catch { /* private mode */ } },
@@ -212,7 +204,7 @@ async function onToken(resp) {
       throw new SignInError(resp?.error_description || resp?.error || 'Google didn’t sign you in.', resp?.error || '');
     }
     if (auth.oauth2.hasGrantedAllScopes && !auth.oauth2.hasGrantedAllScopes(resp, DOCS_SCOPE)) {
-      throw new SignInError('Following a call needs access to the Google Docs you choose for it. Sign in again and leave “See, edit, create and delete only the specific Google Drive files you use with this app” ticked.', 'scope');
+      throw new SignInError('Following a call needs access to your Google Docs. Sign in again and leave “See, edit, create and delete your Google Docs documents” ticked.', 'scope');
     }
     if (!auth.email) {
       const me = await whoIs(resp.access_token);
@@ -300,10 +292,6 @@ export const sawWeb = {
         return { ok: false, error: String(e?.message || e) };
       }
     },
-    /** Google won't open this doc for the app yet: ask the person to hand it over. True: try again. */
-    grant(docId) {
-      return grantDoc(docId);
-    },
   },
   /** Forget this account and sign in again (a page reload starts the call afresh). */
   switchAccount() {
@@ -371,111 +359,6 @@ async function signInClicked() {
     ui.go.disabled = false;
   }
 }
-
-// ---------- handing a call's docs over (Google's file picker) ----------
-
-// Each doc is asked for once per page: what the person picked is tried again
-// once; a doc they didn't pick (or Google still won't open) fails as before.
-const grants = new Map(); // doc id → Promise<boolean>, or false once used
-
-function grantDoc(docId) {
-  const id = String(docId || '');
-  if (!id) return Promise.resolve(false);
-  const had = grants.get(id);
-  if (had) return had;
-  if (had === false) return Promise.resolve(false);
-  const p = askGrant(id).then((picked) => {
-    for (const d of picked) if (!grants.has(d) || d === id) grants.set(d, Promise.resolve(true));
-    const ok = picked.includes(id);
-    // Tried again once: after that, a refusal is about the doc, not the picker.
-    setTimeout(() => { for (const d of new Set([id, ...picked])) grants.set(d, false); }, 0);
-    return ok;
-  });
-  grants.set(id, p);
-  return p;
-}
-
-const grantUi = {};
-let grantJob = null; // { id, resolve } while the dialog or the picker window is open
-
-function buildGrantDialog() {
-  if (grantUi.dialog) return;
-  grantUi.go = h('button', { type: 'button', class: 'btn btn-primary', id: 'grantGo' }, 'Choose the doc');
-  grantUi.not = h('button', { type: 'button', class: 'btn btn-secondary', id: 'grantNot' }, 'Not now');
-  grantUi.error = h('p', { class: 'dialog-status is-error', id: 'grantError', role: 'alert' });
-  grantUi.dialog = h('dialog', { id: 'grantDialog', class: 'dialog sign-in', 'aria-labelledby': 'grantTitle', 'aria-describedby': 'grantLede' },
-    h('div', { class: 'dialog-in' },
-      h('div', { class: 'dialog-head' }, h('h2', { id: 'grantTitle' }, 'Open the call’s Google Doc')),
-      h('p', { class: 'dialog-lede', id: 'grantLede' },
-        'Smile & Wave only opens the Google Docs you hand it, not the rest of your Drive. Google’s file picker opens in a small window with the call’s doc already there: select it and press Select. You do this once per call.'),
-      h('div', { class: 'dialog-body dialog-end' },
-        h('div', { class: 'grant-buttons' }, grantUi.go, grantUi.not),
-        grantUi.error,
-        h('p', { class: 'sign-in-fine' }, 'Nothing shows in the picker? The call’s doc hasn’t been shared with this Google account: ask the host to share it.'))));
-  grantUi.dialog.addEventListener('cancel', () => endGrant([]));
-  grantUi.not.addEventListener('click', () => endGrant([]));
-  grantUi.go.addEventListener('click', openPicker);
-  document.body.append(grantUi.dialog);
-}
-
-function askGrant(id) {
-  return new Promise((resolve) => {
-    // One at a time: a second doc waits for the first.
-    const start = () => {
-      grantJob = { id, resolve, win: null, timer: 0 };
-      buildGrantDialog();
-      grantUi.error.textContent = '';
-      grantUi.go.disabled = false;
-      if (!grantUi.dialog.open) grantUi.dialog.showModal();
-      grantUi.go.focus();
-    };
-    if (!grantJob) start();
-    else grantQueue.push(start);
-  });
-}
-const grantQueue = [];
-
-function endGrant(picked) {
-  const job = grantJob;
-  if (!job) return;
-  grantJob = null;
-  clearInterval(job.timer);
-  try { if (job.win && !job.win.closed) job.win.close(); } catch { /* gone */ }
-  if (grantUi.dialog?.open) grantUi.dialog.close();
-  job.resolve(Array.isArray(picked) ? picked.map(String) : []);
-  grantQueue.shift()?.();
-}
-
-async function openPicker() {
-  const job = grantJob;
-  if (!job) return;
-  grantUi.error.textContent = '';
-  if (test?.picker) { endGrant(await test.picker(job.id)); return; } // unit-test seam
-  // Opened at once, in the click: a window opened later is blocked.
-  const win = window.open(GRANT_PAGE, 'sawGrant', GRANT_WINDOW);
-  if (!win) {
-    grantUi.error.textContent = 'Your browser blocked the file picker’s window. Allow pop-ups for this page, then press Choose the doc again.';
-    return;
-  }
-  job.win = win;
-  grantUi.go.disabled = true;
-  clearInterval(job.timer);
-  job.timer = setInterval(() => { if (grantJob === job && win.closed) endGrant([]); }, 500);
-}
-
-// The picker window (grant.html) says it is ready, then what was picked.
-window.addEventListener('message', async (e) => {
-  const job = grantJob;
-  if (!job?.win || e.source !== job.win || e.origin !== location.origin) return;
-  const m = e.data || {};
-  if (m.type === 'saw-grant-ready') {
-    const t = await sawWeb.google.token();
-    if (!t.ok) { endGrant([]); return; }
-    job.win.postMessage({ type: 'saw-grant-start', doc: job.id, token: t.token, appId: APP_ID, key: PICKER_KEY }, location.origin);
-  } else if (m.type === 'saw-grant-done') {
-    endGrant(m.picked);
-  }
-});
 
 // Who is signed in, and a way to switch: a guest signed in with the wrong account sees nothing of the call.
 function showAccount() {

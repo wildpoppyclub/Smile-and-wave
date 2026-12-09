@@ -58,8 +58,7 @@ export async function pageGoogle({ docsBase, driveBase } = {}) {
       return r.token;
     };
     return {
-      // Per-file access (drive.file): a call's docs are handed over in Google's file picker the first time.
-      client: new GoogleDocsClient({ getToken, ...(web.google.bases || {}), ...bases, ...(web.google.grant ? { grant: (id) => web.google.grant(id) } : {}) }),
+      client: new GoogleDocsClient({ getToken, ...(web.google.bases || {}), ...bases }),
       me: { id: await presenceId(st.email), name: String(st.name || '').trim().slice(0, 60) || (await myName(st.email)) },
       email: st.email || '',
       canFollow: true,

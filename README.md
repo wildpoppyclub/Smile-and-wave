@@ -316,7 +316,6 @@ Google Docs doesn't show comments to people who can only view; their workspace s
 A guest doesn't need the extension or the app to follow your call. Send them a join link, `https://wildpoppyclub.github.io/Smile-and-wave/join/#` followed by the call's Google Doc link (or just its id). It opens the workspace in their browser.
 
 - **Open the link** and press **Sign in with Google**, with the Google account you shared the call with.
-- **Hand the call's doc over, once.** The page asks Google only for the files you choose for it (`drive.file`), not all your Google Docs. The first time you follow a call, Google's file picker opens in a small window with just that call's doc in it, then its workspace doc: select each and press **Select**. Google remembers it, so the next time it opens straight away.
 - **Follow the call** as in the workspace: the live AI notes, the transcript and the map, a few seconds behind.
 - **Comment and type team notes** if you gave them *Can edit* (comments need *Can comment*), the same as the [table above](#the-workspace-the-whole-call-in-one-window-shared-like-a-google-doc).
 
@@ -327,9 +326,8 @@ Nothing is installed, and it works on phones and tablets too. The part after `#`
 1. On GitHub, this repository's **Settings** ▸ **Pages** ▸ **Source**: **GitHub Actions**. The *Join page* workflow then publishes the page whenever it changes (or run it by hand: Actions ▸ *Join page* ▸ **Run workflow**).
 2. In the [Google Cloud console](https://console.cloud.google.com/apis/credentials), **APIs & Services** ▸ **Credentials** ▸ **Create credentials** ▸ **OAuth client ID** ▸ **Web application**. Under **Authorized JavaScript origins** add `https://wildpoppyclub.github.io` (no path, no trailing slash). No redirect URI is needed. Copy the **Client ID**. You can use the same project as the [desktop app's sign-in](#google-sign-in-one-time-setup).
 3. On GitHub, **Settings** ▸ **Secrets and variables** ▸ **Actions** ▸ **Variables** ▸ **New repository variable**: `SAW_WEB_CLIENT_ID` = that client ID. It is a variable, not a secret: the ID is visible in the page anyway. Run the workflow again to build it in.
-4. Check the [Google Docs API](https://console.cloud.google.com/apis/library/docs.googleapis.com) and the [Google Picker API](https://console.cloud.google.com/apis/library/picker.googleapis.com) are enabled in the same project.
-5. The file picker needs an API key of that project: **Credentials** ▸ **Create credentials** ▸ **API key**, then restrict it to **Websites** `https://wildpoppyclub.github.io/*` and to the **Google Picker API**. Put it in `web/config.json` as `"pickerApiKey"` (or the build's `SAW_WEB_PICKER_KEY`). Restricted like that it is safe in the page, like the client ID.
-6. While the app is in *Testing* (Google Auth Platform ▸ **Audience**), only the test users listed there can sign in: add each guest's Google address under **Test users** (up to 100). Or press **Publish app** to put it *In production*. The join page asks only for `drive.file` (and who you are), which Google classes as non-sensitive, so it needs no verification; up to 100 people can sign in while it is unverified.
+4. Check the [Google Docs API](https://console.cloud.google.com/apis/library/docs.googleapis.com) is enabled in the same project.
+5. While the app is in *Testing* (Google Auth Platform ▸ **Audience**), only the test users listed there can sign in: add each guest's Google address under **Test users** (up to 100). Or press **Publish app** to put it *In production*. The join page asks to edit Google Docs, which Google counts as a sensitive scope, so Google then verifies the app before strangers can sign in, and that can take weeks.
 
 ## Google Meet add-on
 
@@ -340,7 +338,7 @@ Inside a Google Meet call, people can open Smile & Wave from **Meeting tools** (
 The add-on follows a call; it doesn't hear one. The host still runs the desktop app (or the Chrome extension) to transcribe the call, soften it and build the map.
 
 
-- **Sign in with Google**, then **paste the call's Google Doc link** (the one the host shared). The first time, **Choose the doc** opens Google's file picker in a small window (Meet's side panel is too narrow for it): select the call's doc, then its workspace doc. Smile & Wave remembers the call for this meeting in this browser, so reopening the add-on goes straight back to it.
+- **Sign in with Google**, then **paste the call's Google Doc link** (the one the host shared). Smile & Wave remembers it for this meeting in this browser, so reopening the add-on goes straight back to the call.
 - The side panel shows the call's live AI notes, transcript, comments, team notes and the enterprise map, in the phone layout (pick a pane at the bottom).
 - **Show the map to everyone** puts the map on the main stage for everyone in the meeting (Meet asks the others to join the activity). Each person signs in with their own Google account, and sees what the call's doc is shared with them for.
 
@@ -355,7 +353,7 @@ The pages are `meet/side-panel.html` and `meet/main-stage.html` on the same GitH
 1. Enable the [Google Workspace Add-ons API](https://console.cloud.google.com/apis/library/gsuiteaddons.googleapis.com) and the [Google Workspace Marketplace SDK](https://console.cloud.google.com/apis/library/appsmarket-component.googleapis.com) (the SDK, not the *Marketplace API*).
 2. Create the deployment and install it for yourself (it shows in your own meetings while it is unpublished): with [gcloud](https://cloud.google.com/sdk/docs/install) signed in as a project owner (`gcloud auth login`), run `npm run deploy:meet -- --project 15879350240` (or set `GOOGLE_OAUTH_ACCESS_TOKEN` instead of using gcloud; `-- --dry-run` prints the requests; `-- --project <number>` for another project). It sends `meet/deployment.json` to the Google Workspace Add-ons API: create (or replace) `projects/<number>/deployments/smile_and_wave_meet`, then `:install`.
 3. In the console, **Google Workspace Marketplace SDK** ▸ **App configuration**: under **App integration** pick **Google Workspace add-on** ▸ **Deploy using cloud deployment resource** and choose `smile_and_wave_meet`. Fill in the app's name, logo and developer links. To let others install it, publish it (privately to your domain, or publicly after Google's review) from **Store listing**.
-4. Meet add-ons that call Google APIs list their scopes in **App configuration** ▸ **OAuth scopes** too: add `openid`, `https://www.googleapis.com/auth/userinfo.email`, `https://www.googleapis.com/auth/userinfo.profile` and `https://www.googleapis.com/auth/drive.file`, the same as the page asks for.
+4. Meet add-ons that call Google APIs list their scopes in **App configuration** ▸ **OAuth scopes** too: add `openid`, `email`, `profile` and `https://www.googleapis.com/auth/documents`, the same as the OAuth consent screen.
 
 The Google Cloud project number can be changed with `SAW_MEET_PROJECT_NUMBER` (build and deploy) or `"meetProjectNumber"` in `web/config.json`.
 

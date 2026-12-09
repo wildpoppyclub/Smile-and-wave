@@ -25,6 +25,14 @@
 //   web/config.json, else the number the OAuth client ID starts with.
 //
 // meet/deployment.json and scripts/deploy-meet-addon.mjs register it with Meet.
+// Both Meet pages carry their classes on <html> from the start (saw-meet, and
+// saw-meet-side or saw-meet-stage): the page words and lays itself out by them
+// at its first render, before web/meet-addon.js has run.
+//
+// web/listen.html (with web/listen.js and web/listen.css, copied as they are) is
+// the window the side panel's Start listening opens: a page of this site, on its
+// own, that hands the desktop app's link to the browser. Meet lets the add-on's
+// frame show nothing but https pages of this site, so the frame can't.
 
 import { readFile, writeFile, mkdir, rm, copyFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -35,7 +43,7 @@ const EXT = path.join(ROOT, 'extension');
 const WEB = path.join(ROOT, 'web');
 
 // Entry modules, as published.
-const ENTRIES = ['web/web-shim.js', 'map/map.js', 'web/meet-addon.js'];
+const ENTRIES = ['web/web-shim.js', 'map/map.js', 'web/meet-addon.js', 'web/listen.js'];
 
 // Google's Meet add-ons SDK, pinned (web/meet-addon.js loads it).
 export const MEET_SDK_URL = 'https://www.gstatic.com/meetjs/addons/1.2.0/meet.addons.js';
@@ -46,7 +54,8 @@ const csp = (scripts = '') => [
   "style-src 'self' https://accounts.google.com/gsi/style",
   "font-src 'self'",
   "img-src 'self' data:",
-  "connect-src 'self' https://docs.googleapis.com https://www.googleapis.com https://accounts.google.com/gsi/",
+  // …/revoke: where Google's script (google.accounts.oauth2.revoke) sends a token to be ended, for Switch account.
+  "connect-src 'self' https://docs.googleapis.com https://www.googleapis.com https://accounts.google.com/gsi/ https://oauth2.googleapis.com/revoke",
   'frame-src https://accounts.google.com/gsi/',
   "object-src 'none'",
   "base-uri 'none'",
@@ -107,6 +116,9 @@ export function joinPageHtml(mapHtml, { clientId = '', meet = null } = {}) {
     ] : []),
     '    <meta name="description" content="Follow a shared Smile &amp; Wave call in your browser: its live AI notes, transcript, comments, team notes and enterprise map." />',
   ].join('\n'));
+  // In Meet the page is worded and laid out by these classes, from its first render. (web/web-shim.js
+  // adds them as well, from the meta tag above: a browser may still hold a page built without them.)
+  if (meet) swap('<html lang="en">', `<html lang="en" class="saw-meet ${meet.frame === 'main-stage' ? 'saw-meet-stage' : 'saw-meet-side'}">`);
   const title = meet ? (meet.frame === 'main-stage' ? 'Smile &amp; Wave · Map' : 'Smile &amp; Wave') : 'Smile &amp; Wave · Join a call';
   swap('<title>Smile &amp; Wave workspace</title>', `<title>${title}</title>\n    <link rel="icon" href="../icons/icon.svg" type="image/svg+xml" />`);
   swap('<link rel="stylesheet" href="map.css" />', `<link rel="stylesheet" href="../map/map.css" />\n    <link rel="stylesheet" href="../web/web.css" />${meet ? '\n    <link rel="stylesheet" href="../web/meet.css" />' : ''}`);
@@ -162,7 +174,7 @@ export async function buildWeb(out = path.join(ROOT, 'dist-web'), { clientId, me
   await mkdir(out, { recursive: true });
   const modules = await moduleGraph();
   for (const rel of modules) await copyTo(out, rel);
-  for (const rel of ['map/map.css', 'ui/base.css', 'web/web.css', 'web/meet.css', 'icons/icon.svg', 'icons/icon128.png', 'icons/icon48.png', 'icons/icon32.png']) await copyTo(out, rel);
+  for (const rel of ['map/map.css', 'ui/base.css', 'web/web.css', 'web/meet.css', 'web/listen.html', 'web/listen.css', 'icons/icon.svg', 'icons/icon128.png', 'icons/icon48.png', 'icons/icon32.png']) await copyTo(out, rel);
   for (const f of await readdir(path.join(EXT, 'ui', 'fonts'))) await copyTo(out, `ui/fonts/${f}`);
   const mapHtml = await readFile(path.join(EXT, 'map', 'map.html'), 'utf8');
   await mkdir(path.join(out, 'join'), { recursive: true });
@@ -179,7 +191,7 @@ export async function buildWeb(out = path.join(ROOT, 'dist-web'), { clientId, me
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const out = path.resolve(process.argv[2] || path.join(ROOT, 'dist-web'));
   buildWeb(out).then((r) => {
-    console.log(`Built ${path.relative(ROOT, r.out) || r.out}: join/index.html, meet/side-panel.html, meet/main-stage.html and ${r.modules.length} modules.`);
+    console.log(`Built ${path.relative(ROOT, r.out) || r.out}: join/index.html, meet/side-panel.html, meet/main-stage.html, web/listen.html and ${r.modules.length} modules.`);
     if (!r.meetProjectNumber) console.warn('No Google Cloud project number for the Meet add-on (SAW_MEET_PROJECT_NUMBER, web/config.json or the client ID).');
     if (!r.clientId) console.warn('No OAuth client ID (SAW_WEB_CLIENT_ID or web/config.json): the page will say sign-in isn’t set up.');
   }).catch((e) => { console.error(e); process.exit(1); });

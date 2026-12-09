@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Smile &amp; Wave · Start listening</title>
+    <link rel="icon" href="../icons/icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="../ui/base.css" />
+    <link rel="stylesheet" href="web.css" />
+    <link rel="stylesheet" href="listen.css" />
+  </head>
+  <body class="landing listen">
+    <main>
+      <h1>Smile &amp; Wave</h1>
+      <p id="listenSay" role="status" aria-live="polite">Press Open Smile &amp; Wave to start listening.</p>
+      <p><a class="btn btn-primary" id="listenOpen" href="smileandwave://listen">Open Smile &amp; Wave</a></p>
+      <p class="listen-fine" id="listenAllow">If your browser asks, choose <strong>Open Smile &amp; Wave</strong>.</p>
+      <p class="listen-fine" id="listenFor" hidden></p>
+      <p class="listen-fine" id="listenGetLine">Nothing happens? Smile &amp; Wave for your computer does the listening: <a id="listenGet" href="https://github.com/wildpoppyclub/Smile-and-wave/releases/latest" target="_blank" rel="noopener noreferrer">get the desktop app</a>, open it once, then press <strong>Open Smile &amp; Wave</strong> here.</p>
+      <p class="listen-fine" id="listenClose">You can close this window once Smile &amp; Wave is listening.</p>
+    </main>
+    <script type="module" src="listen.js"></script>
+  </body>
+</html>

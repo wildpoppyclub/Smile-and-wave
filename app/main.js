@@ -14,8 +14,10 @@ import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { LISTEN_SCHEME, listenLinkFromArgv, parseListenLink } from '../extension/lib/listen-link.js';
 import { BUNDLED, CableInstaller, compareVersions } from './cable.js';
 import { GoogleSignIn } from './google-signin.js';
+import { claimsLink, cleanMeetStore, confirmSeam, MeetAccounts, shareQuestion } from './listen-accounts.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ORIGIN = 'app://smile';
@@ -46,6 +48,10 @@ let storePath = '';
 let saving = Promise.resolve();
 // Google sign-in, kept out of the pages' storage: { client, account } (secrets encrypted on disk).
 let googleStore = { client: null, account: null };
+// The Google accounts every call is also shared with, so the Google Meet add-on can open your
+// calls when it is signed in as another of your accounts: { owner, accounts } (listen-accounts.js).
+// Kept out of the pages' storage like the sign-in: a page can read it and shorten it, never add to it.
+let meetStore = { owner: '', accounts: [] };
 let bundledGoogle = null; // app/google-client.json, written into release builds (see README)
 // Tests: never open a real browser or program; "visit" Google's sign-in page instead.
 const FAKE_BROWSER = process.env.SAW_FAKE_BROWSER === '1';
@@ -92,6 +98,7 @@ async function loadStore() {
     const client = g.client?.clientId ? { clientId: String(g.client.clientId), clientSecret: reveal(g.client.clientSecret) } : null;
     const account = g.account ? { ...g.account, refreshToken: reveal(g.account.refreshToken) } : null;
     googleStore = { client: client?.clientSecret ? client : null, account: account?.refreshToken ? account : null };
+    meetStore = cleanMeetStore(raw.meet);
   } catch {
     localStore = {};
   }
@@ -116,7 +123,7 @@ function persistStore() {
   };
   saving = saving
     .then(() => mkdir(path.dirname(storePath), { recursive: true }))
-    .then(() => writeFile(storePath, JSON.stringify({ version: 1, local: copy, google }, null, 2), { mode: 0o600 }))
+    .then(() => writeFile(storePath, JSON.stringify({ version: 1, local: copy, google, meet: meetStore }, null, 2), { mode: 0o600 }))
     .catch((e) => console.error('Could not save settings:', e.message));
   return saving;
 }
@@ -235,7 +242,8 @@ async function handleHttps(req) {
   if (!apiHosts().has(host)) return net.fetch(req, { bypassCustomProtocolHandlers: true });
   const cors = {
     'access-control-allow-origin': ORIGIN,
-    'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
+    // PATCH: Drive changes a share's role with it (keeping a workspace doc's sharing in step with its notes).
+    'access-control-allow-methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     'access-control-allow-headers': req.headers.get('access-control-request-headers') || '*',
     'access-control-expose-headers': '*',
     'access-control-max-age': '600',
@@ -437,30 +445,53 @@ function openMap() {
 
 function showControl() {
   if (!controlWin || controlWin.isDestroyed()) createControlWindow();
+  if (controlWin.isMinimized()) controlWin.restore(); // a question on a minimized window would stay out of sight
   controlWin.show();
   controlWin.focus();
 }
 
-// A link that starts the app listening: smileandwave://listen. The Google Meet
-// add-on's "Start listening" button opens it, so a call is started from inside
-// the call. Windows and Linux pass it as an argument (to this copy when it is
-// the first, else through second-instance); macOS sends open-url.
-const LISTEN_SCHEME = 'smileandwave';
-const isListenLink = (a) => /^smileandwave:\/\/listen(?![\w-])/i.test(String(a || ''));
-let listenWanted = process.argv.some(isListenLink);
+// A link that starts the app listening: smileandwave://listen, with the Google account the Meet
+// add-on is signed in as when it comes from there (extension/lib/listen-link.js). The add-on's
+// Start listening opens it, so a call is started from inside the call. Windows and Linux pass it
+// as an argument (to this copy when it is the first, else through second-instance); macOS sends
+// open-url. Any web page can open such a link, so only what the strict reader keeps of it is
+// used: { as, m, dropped }, or null when it is not a listen link at all.
+let listenWanted = listenLinkFromArgv(process.argv); // asked for before the main window exists
+let listenSeq = 0;
 
-/** Start listening once the main window can hear it (asked again while it loads: 'listen' does nothing twice). */
-function listenNow() {
-  listenWanted = false;
+/**
+ * Start listening for a link the operating system delivered. The main window is only told the
+ * link's account when that is the connected account or an approved one. Any other is asked about
+ * here, at once, in a system dialog that no page can raise or answer; listening does not wait
+ * for the answer.
+ */
+function listenNow(link) {
+  listenWanted = null;
   if (!controlWin || controlWin.isDestroyed()) createControlWindow();
-  const go = () => sendCommand('listen');
+  const { as, m } = link;
+  const trusted = meet.trusts(as);
+  // A start that a web page caused is never out of sight: a hidden window comes up, without taking
+  // the keyboard from the call. (A window that is still loading shows itself when it is ready.)
+  if ((!controlWin.isVisible() || controlWin.isMinimized()) && !controlWin.webContents.isLoading()) controlWin.showInactive();
+  sendListen({ as: trusted ? as : '', m, trusted, dropped: Boolean(link.dropped) });
+  meet.ask(as)?.then((share) => {
+    // Share: the account is approved now, so the call that is on goes to it, as every later one will.
+    if (share) sendListen({ as, m, trusted: true, dropped: false });
+  });
+}
+
+/** Each request has a number: it is sent again while the window loads, and the window takes each number once. */
+function sendListen(request) {
+  if (!controlWin || controlWin.isDestroyed()) return;
+  const cmd = { ...request, id: ++listenSeq };
+  const go = () => sendCommand('listen', cmd);
   if (controlWin.webContents.isLoading()) controlWin.webContents.once('did-finish-load', go);
   else go();
   for (const ms of [1500, 4000]) setTimeout(go, ms);
 }
 
-function sendCommand(type) {
-  if (controlWin && !controlWin.isDestroyed()) controlWin.webContents.send('app:command', { type });
+function sendCommand(type, extra = {}) {
+  if (controlWin && !controlWin.isDestroyed()) controlWin.webContents.send('app:command', { ...extra, type });
 }
 
 function updateTray() {
@@ -641,6 +672,8 @@ const google = new GoogleSignIn({
   load: () => googleStore.account,
   save: async (account) => {
     googleStore.account = account;
+    // Another Google account: the accounts approved for the last one's calls go (Disconnect keeps them).
+    await meet.ownerChanged().catch((e) => console.error('Could not clear the Google Meet accounts:', e.message));
     await persistStore();
     broadcast('google:changed', google.status());
   },
@@ -649,6 +682,34 @@ const google = new GoogleSignIn({
 function googleResult(e) {
   return { ok: false, reason: e?.reason || 'failed', error: e?.message || String(e), ...google.status() };
 }
+
+// ---------------------------------------------------------------------------
+// The accounts calls are also shared with for the Google Meet add-on (see listen-accounts.js,
+// which holds the rules). Only the question below, raised for a link the operating system
+// delivered (listenNow), can add one.
+
+/** Ask whether to share calls with the account a link named. True only for Share. */
+async function askToShare({ as, owner }) {
+  // Tests, in a test profile only: every question is noted, and SAW_MEET_CONFIRM answers it with no dialog.
+  if (process.env.SAW_USER_DATA) (globalThis.__sawMeetAsked ||= []).push({ as, owner });
+  const answer = confirmSeam(process.env);
+  if (answer) return answer(as);
+  showControl(); // in front: never behind the browser, or on a window hidden in the tray
+  const r = await dialog.showMessageBox(controlWin, shareQuestion({ as, owner }));
+  return r.response === 0;
+}
+
+const meet = new MeetAccounts({
+  load: () => meetStore,
+  save: (value) => {
+    meetStore = value;
+    return persistStore();
+  },
+  confirm: askToShare,
+  // Connected means signed in with a known address: the question names it, and the list belongs to it.
+  owner: () => (googleStore.account?.refreshToken ? String(googleStore.account.email || '') : ''),
+  onChange: (accounts) => broadcast('meet:changed', accounts),
+});
 
 // ---------------------------------------------------------------------------
 // The Chrome extension (optional): Chrome only loads extensions from the Web
@@ -852,6 +913,8 @@ function registerIpc() {
     return { ok: true };
   });
   ipcMain.handle('app:open-settings', (_e, hash) => openSettings(hash || ''));
+  // The main window asks to be seen: a link started a call and something there needs your eye.
+  ipcMain.handle('app:show', () => showControl());
   ipcMain.handle('app:open-map', () => {
     openMap();
     return { ok: true };
@@ -924,6 +987,8 @@ function registerIpc() {
     // Tests: treat this fake input as the virtual cable; update the enterprise map every couple of lines.
     testCable: process.env.SAW_TEST_CABLE_LABEL || '',
     fastMap: process.env.SAW_FAST_MAP === '1',
+    // Whether this copy takes smileandwave:// links (tests check that theirs does not).
+    link: claimsLink({ packaged: app.isPackaged, env: process.env }),
   }));
 
   // Google
@@ -963,6 +1028,11 @@ function registerIpc() {
     return { ok: true, ...google.status() };
   });
 
+  // The Google Meet add-on's accounts: a page can read the list and take an account off it.
+  // There is no call that adds one (see askToShare).
+  ipcMain.handle('meet:accounts', () => meet.accounts());
+  ipcMain.handle('meet:forget', (_e, email) => meet.forget(email));
+
   // Chrome extension, updates
   ipcMain.handle('chrome:add', async () => {
     try {
@@ -994,14 +1064,18 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', (_e, argv) => {
-    if ((argv || []).some(isListenLink)) listenNow(); // from the call: start, without taking the screen
+    const link = listenLinkFromArgv(argv);
+    // Still starting (the main window isn't made yet): a link is kept for when it is, and the window shows itself.
+    if (!controlWin) listenWanted = link || listenWanted;
+    else if (link) listenNow(link); // from the call: start, without taking the keyboard
     else showControl();
   });
   app.on('open-url', (e, url) => {
-    if (!isListenLink(url)) return;
+    const link = parseListenLink(url);
+    if (!link) return;
     e.preventDefault();
-    if (app.isReady() && controlWin) listenNow();
-    else listenWanted = true;
+    if (app.isReady() && controlWin) listenNow(link);
+    else listenWanted = link;
   });
 
   app.whenReady().then(async () => {
@@ -1018,10 +1092,15 @@ if (!app.requestSingleInstanceLock()) {
     tray = new Tray(nativeImage.createFromPath(path.join(ROOT, 'app', 'assets', process.platform === 'darwin' ? 'trayTemplate.png' : 'tray.png')));
     tray.on('click', showControl);
     updateTray();
-    // Windows keeps this per user (HKCU); a development copy needs its script named too.
-    if (app.isPackaged) app.setAsDefaultProtocolClient(LISTEN_SCHEME);
-    else if (process.argv[1]) app.setAsDefaultProtocolClient(LISTEN_SCHEME, process.execPath, [path.resolve(process.argv[1])]);
-    if (listenWanted) listenNow();
+    // Only the installed app takes smileandwave:// links, and it says so again on every start:
+    // Windows keeps the link per user (HKCU) and the installer does not write it. A copy run from
+    // source or by a test never registers, or the link would open that copy from then on. On
+    // Windows "--" goes between the program and the link ("…\Smile & Wave.exe" -- "%1"), so
+    // nothing inside a link can be read as a switch.
+    if (claimsLink({ packaged: app.isPackaged, env: process.env })) {
+      app.setAsDefaultProtocolClient(LISTEN_SCHEME, ...(process.platform === 'win32' ? [process.execPath, ['--']] : []));
+    }
+    if (listenWanted) listenNow(listenWanted);
     if (!globalShortcut.register(SHORTCUT, () => sendCommand('toggle'))) console.warn(`Shortcut ${SHORTCUT} is taken by another app.`);
     await setUpUpdates().catch((e) => console.warn('Updates are off:', e.message));
     setTimeout(checkForUpdates, process.env.SAW_UPDATE_FAKE ? 1500 : 15000);

@@ -122,7 +122,7 @@ async function main() {
       ...(SHOTS ? ['--force-device-scale-factor=2'] : []), // sharp screenshots for the docs
       ...(packaged ? [] : [root]),
     ],
-    env: { ...process.env, SAW_USER_DATA: path.join(tmp, 'userdata'), SAW_SAVE_DIR: path.join(tmp, 'saved'), SAW_CHROME_HAS_EXTENSION: '1', ...env },
+    env: { ...process.env, SAW_USER_DATA: path.join(tmp, 'userdata'), SAW_SAVE_DIR: path.join(tmp, 'saved'), SAW_CHROME_HAS_EXTENSION: '1', SAW_NO_LINK: '1', ...env },
     timeout: 30000,
   });
   const pageErrors = [];

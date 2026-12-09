@@ -130,6 +130,8 @@ contextBridge.exposeInMainWorld('sawApp', {
   },
   openSoundSettings: () => ipcRenderer.invoke('app:sound-settings'),
   openUrl: (url) => ipcRenderer.invoke('tabs:create', String(url)),
+  // Bring the main window forward (a link started a call and something there needs your eye).
+  show: () => ipcRenderer.invoke('app:show'),
   // Google sign-in for live notes. Pages only ever get short-lived access tokens.
   google: {
     status: () => ipcRenderer.invoke('google:status'),
@@ -140,6 +142,16 @@ contextBridge.exposeInMainWorld('sawApp', {
     setClient: (clientId, clientSecret) => ipcRenderer.invoke('google:set-client', { clientId: String(clientId || ''), clientSecret: String(clientSecret || '') }),
     onChange: (fn) => {
       ipcRenderer.on('google:changed', (_e, s) => fn(s));
+    },
+  },
+  // The Google accounts calls are also shared with for the Google Meet add-on. They are approved
+  // in a system dialog only the main process can raise: a page reads the list and can take an
+  // account off it, and has no call that adds one.
+  meet: {
+    accounts: () => ipcRenderer.invoke('meet:accounts'),
+    forget: (email) => ipcRenderer.invoke('meet:forget', String(email || '')),
+    onChange: (fn) => {
+      ipcRenderer.on('meet:changed', (_e, list) => fn(list));
     },
   },
   // The optional Chrome extension.

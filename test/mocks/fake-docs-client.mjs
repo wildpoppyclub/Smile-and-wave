@@ -16,12 +16,15 @@ export class FakeApiError extends Error {
 
 const COMMENT_MODES = ['COMMENTS_VIEW_MODE_DEFAULT_FOR_CURRENT_ACCESS', 'COMMENTS_VIEW_MODE_INCLUDED'];
 
+// A permission as the API answers it: a copy, without what only this stand-in keeps (see share).
+const asAnswered = ({ notified, ...p }) => p;
+
 export class FakeDrive {
   constructor() {
     this.docs = new Map();
-    this.calls = []; // { who, what, id }
+    this.calls = []; // { who, what, id }, in order; a share also has { notify, notified } (see share)
     this.nextPerm = 1;
-    this.fail = null; // (what, who, params) => Error|null: make a call fail
+    this.fail = null; // (what, who, params, id) => Error|null: make a call fail
   }
 
   client(email, opts = {}) {
@@ -54,12 +57,13 @@ export class FakeDocsClient {
     this.delay = delay;
   }
 
-  async call(what, id, fn, params) {
-    this.drive.calls.push({ who: this.email, what, id });
+  async call(what, id, fn, params, note = {}) {
+    const entry = { who: this.email, what, id, ...note };
+    this.drive.calls.push(entry);
     if (this.delay) await new Promise((r) => setTimeout(r, this.delay));
     const injected = this.drive.fail?.(what, this.email, params, id);
     if (injected) throw injected;
-    return fn();
+    return fn(entry);
   }
 
   open(id) {
@@ -134,30 +138,43 @@ export class FakeDocsClient {
   }
 
   listShares(id) {
-    return this.call('listShares', id, () => this.editorOf(id).d.permissions.map((p) => ({ ...p })));
+    return this.call('listShares', id, () => this.editorOf(id).d.permissions.map(asAnswered));
   }
 
-  share(id, { email, role = 'writer' }) {
-    return this.call('share', id, () => {
+  // Google emails the person unless `notify` is false. Whether it did is kept
+  // for tests to ask: `notified` on the doc's permission, and in the calls log
+  // `notify` (what was asked) and `notified` (an email went: the share worked).
+  share(id, { email, role = 'writer', notify = true }) {
+    return this.call('share', id, (entry) => {
       if (!ROLES[role]) throw new Error(`Unknown role ${role}`);
       const { d } = this.ownerOf(id);
+      entry.notified = Boolean(notify);
       const had = d.permissions.find((p) => p.type === 'user' && p.emailAddress === email);
       if (had) {
         had.role = role;
-        return { ...had };
+        had.notified = Boolean(had.notified) || Boolean(notify);
+        return asAnswered(had);
       }
-      const p = { id: `perm-${this.drive.nextPerm++}`, type: 'user', role, emailAddress: email };
+      const p = { id: `perm-${this.drive.nextPerm++}`, type: 'user', role, emailAddress: email, notified: Boolean(notify) };
       d.permissions.push(p);
-      return { ...p };
-    });
+      return asAnswered(p);
+    }, undefined, { notify: Boolean(notify), notified: false });
   }
 
+  // No email, ever. As in Drive, someone who has a permission gets no second
+  // one (two mirrors at once would each add theirs): the one there is
+  // answered, with the role now asked for, as in share() above.
   addPermission(id, { type, role, emailAddress, domain }) {
     return this.call('addPermission', id, () => {
       const { d } = this.ownerOf(id);
+      const had = d.permissions.find((p) => p.type === type && (p.emailAddress || '') === (emailAddress || '') && (p.domain || '') === (domain || ''));
+      if (had) {
+        if (had.role !== 'owner') had.role = role;
+        return asAnswered(had);
+      }
       const p = { id: `perm-${this.drive.nextPerm++}`, type, role, ...(emailAddress ? { emailAddress } : {}), ...(domain ? { domain } : {}) };
       d.permissions.push(p);
-      return { ...p };
+      return asAnswered(p);
     });
   }
 

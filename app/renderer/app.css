@@ -156,6 +156,24 @@ label.row { cursor: pointer; }
 .conn-text small { font-size: 12px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conn.ok .conn-text small { color: var(--accent-text); }
 .conn .btn { flex: none; }
+/* The line under a row's title, as a button (the map row: it opens the workspace). It looks like the
+   small text of the other rows; only the row's switch turns anything on or off. */
+.conn-link { appearance: none; border: 0; background: none; padding: 0; margin: 0; justify-self: start; max-width: 100%; font: inherit; font-size: 12px; color: var(--text-3); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.conn-link:hover { text-decoration: underline; text-underline-offset: 2px; }
+.conn-link:focus-visible { outline: 2px solid var(--text-3); outline-offset: 2px; border-radius: 3px; }
+.conn.ok .conn-link { color: var(--accent-text); }
+/* Google Meet add-on: whether calls are shared, said in full (it says what to turn on), and the
+   accounts every call is shared with, under its row */
+#connMeetState { white-space: normal; }
+.meet-accounts { list-style: none; margin: 0; padding: 0 12px 8px 30px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; font-size: 12px; color: var(--text-2); }
+/* An address is never cut short: its end says whose it is, and this is where you check who gets your
+   calls. Stop sharing stays level with its first line (baseline: the two line heights differ). */
+.meet-accounts li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 10px; min-width: 0; min-height: 26px; }
+.meet-accounts span { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; user-select: text; }
+.meet-accounts .link { flex: none; font-size: 12px; }
+/* Google refused this account the call that is on: said under the address, on a line of its own. */
+.meet-accounts .meet-refused { order: 1; flex-basis: 100%; color: var(--warn); overflow-wrap: anywhere; user-select: text; }
+.meet-accounts + .row { border-top: 1px solid var(--line); }
 .client-form { display: grid; gap: 6px; }
 .client-form input { height: 30px; min-height: 30px; padding: 4px 9px; font-size: 12px; }
 .client-form .btn { justify-self: start; }

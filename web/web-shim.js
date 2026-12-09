@@ -9,12 +9,27 @@
 //                 fragment, #<doc id or Google Docs link>, and is kept in step
 //                 with it: the doc id never reaches a server log.
 //   sawWeb        Google sign-in with Google Identity Services' token model,
-//                 for pageGoogle() (../lib/workspace-page.js). Access tokens
-//                 live in this module's memory only (this origin is shared with
-//                 other github.io pages, so nothing is stored but the address
-//                 last signed in with, as a hint). When a token runs out it is
-//                 asked for again without a prompt; a browser that blocks that
-//                 popup gets a Continue button, whose click is allowed to.
+//                 for pageGoogle() (../lib/workspace-page.js). On the join page
+//                 access tokens live in this module's memory only (this origin
+//                 is shared with other github.io pages, so nothing is stored
+//                 but the address last signed in with, as a hint). When a token
+//                 runs out it is asked for again without a prompt; a browser
+//                 that blocks that popup gets a Continue button, whose click is
+//                 allowed to.
+//
+//                 The Google Meet add-on's pages (the ones built with a
+//                 saw-meet-frame meta tag) also keep the sign-in for the
+//                 browser tab: Meet makes the panel's page anew every time the
+//                 panel is opened, and it would ask each time. What is kept is
+//                 the one-hour access token with its expiry, the address and
+//                 the name, in sessionStorage (sawWebSession), never
+//                 localStorage and never anything that renews itself. It is
+//                 dropped by Switch account, when Google refuses it and when it
+//                 runs out; closing the tab ends it. Where storage is off the
+//                 token stays in memory, as on the join page.
+//
+//                 sawWeb.findCalls(), for the Meet side panel: the calls this
+//                 account can open, and which of them is on now.
 //
 // Only the follower's side of the workspace runs here: hosting a call stays in
 // the extension and the desktop app.
@@ -26,7 +41,8 @@
 //
 // Paths are as published (dist-web/web/ beside dist-web/map/ and dist-web/lib/).
 
-import { docIdFromLink, docUrl } from '../lib/gdocs.js';
+import { DOCS_BASE, docIdFromLink, docUrl } from '../lib/gdocs.js';
+import { WORKSPACE_FIELDS, readWorkspace } from '../lib/workspace-share.js';
 import { FOLLOW_KEY } from '../map/collab-view.js';
 import { h } from '../map/dom.js';
 
@@ -47,17 +63,23 @@ const DRIVE_FILES = 'https://www.googleapis.com/drive/v3/files';
 const WORKSPACE_NAME = 'Smile & Wave workspace'; // createWorkspace's title ends with it
 export const LIVE_MS = 4 * 60 * 1000; // the host writes at least once a minute while a call is on
 const HINT_KEY = 'sawWebHint';
+const SESSION_KEY = 'sawWebSession'; // the Meet pages' sign-in, kept for the tab: { v, client, token, exp, email, name }
 const EARLY_MS = 60000; // a token this close to running out is asked for again
 const POPUP_ERRORS = new Set(['popup_failed_to_open', 'popup_closed']);
 
 const test = globalThis.__sawWebTest || null;
 const clientId = String(document.querySelector('meta[name="saw-web-client-id"]')?.content || '').trim();
+// The Google Meet add-on's pages say which they are in a meta tag (scripts/build-web.mjs): '' on the join page.
+const meetFrame = String(document.querySelector('meta[name="saw-meet-frame"]')?.content || '').trim();
 const hint = {
   get() { try { return localStorage.getItem(HINT_KEY) || ''; } catch { return ''; } },
   set(v) { try { if (v) localStorage.setItem(HINT_KEY, v); else localStorage.removeItem(HINT_KEY); } catch { /* private mode */ } },
 };
 
-document.documentElement.classList.add('saw-web');
+// In Meet the page is worded and laid out by its classes, and they go on here,
+// before map.js draws anything: web/meet-addon.js only runs after the first
+// render, and what was drawn by then (the join page's empty state) stays.
+document.documentElement.classList.add('saw-web', ...(meetFrame ? ['saw-meet', meetFrame === 'main-stage' ? 'saw-meet-stage' : 'saw-meet-side'] : []));
 
 // ---------- chrome.* ----------
 
@@ -184,6 +206,66 @@ const auth = {
 let markSignedIn;
 auth.signedIn = new Promise((resolve) => { markSignedIn = resolve; });
 
+// The sign-in, kept for the tab on the Google Meet add-on's pages. Meet makes
+// the side panel's page anew whenever the panel is opened, and the main stage
+// is one more page in the same tab: without this, each of them asks to sign in.
+// sessionStorage lasts as long as the tab and no other tab sees it. Every use is
+// guarded: where storage is off (a browser set to block it in embedded pages)
+// the token stays in memory and the page asks as it always did.
+const KEEP = Boolean(meetFrame);
+let leaving = false; // Switch account is on its way to the reload: nothing is kept from here on
+const kept = {
+  /** The stored copy if this page may use it (made for this client, good for a while yet), else null. */
+  read() {
+    if (!KEEP) return null;
+    try {
+      const v = JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null');
+      const ok = v && v.v === 1 && v.client === clientId && typeof v.token === 'string' && v.token
+        && typeof v.email === 'string' && v.email && Number(v.exp) - EARLY_MS > Date.now();
+      return ok ? { token: v.token, exp: Number(v.exp), email: v.email, name: String(v.name || '').slice(0, 60) } : null;
+    } catch {
+      return null;
+    }
+  },
+  save() {
+    if (!KEEP || leaving) return;
+    try {
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify({ v: 1, client: clientId, token: auth.token, exp: auth.exp, email: auth.email, name: auth.name }));
+    } catch { /* storage is off: memory only */ }
+  },
+  clear() {
+    if (!KEEP) return;
+    try { sessionStorage.removeItem(SESSION_KEY); } catch { /* storage is off */ }
+  },
+  /**
+   * Drop the stored copy only if it is still `token`, this page's own. The
+   * other Meet frame of the tab may have stored a newer sign-in since (the
+   * person signed in again there): removing that would send that frame back
+   * to the sign-in dialog (its storage listener), and again at every refusal.
+   */
+  drop(token) {
+    if (token && kept.read()?.token === token) kept.clear();
+  },
+};
+const restored = clientId ? kept.read() : null;
+if (restored) {
+  Object.assign(auth, restored);
+  markSignedIn();
+} else {
+  kept.clear(); // about to run out, another build's, or not ours at all
+}
+// The side panel and the main stage of one Meet tab are two pages with one kept
+// sign-in. When the other one signs out, or signs in as someone else, this one
+// starts again from what is kept: it would otherwise carry on as the account
+// that was left, and put it back with its next new token.
+if (KEEP) {
+  window.addEventListener('storage', (e) => {
+    if (leaving || (e.key !== SESSION_KEY && e.key !== null)) return; // null: the whole storage was emptied
+    try { if (e.storageArea !== sessionStorage) return; } catch { return; }
+    if ((kept.read()?.email || '') !== auth.email) location.reload();
+  });
+}
+
 class SignInError extends Error {
   constructor(message, type = '') {
     super(message);
@@ -223,6 +305,7 @@ async function onToken(resp) {
     }
     auth.token = resp.access_token;
     auth.exp = Date.now() + (Number(resp.expires_in) || 3600) * 1000;
+    kept.save();
     settle((w) => w.resolve(auth.token));
     const next = auth.next;
     auth.next = [];
@@ -231,6 +314,8 @@ async function onToken(resp) {
     closeDialog();
     showAccount();
   } catch (e) {
+    // Google no longer gives what following needs: a page opened later in this tab must ask afresh.
+    if (e?.type === 'scope' || e?.type === 'email') kept.clear();
     settle((w) => w.reject(e));
   }
 }
@@ -280,6 +365,33 @@ function freshToken() {
   return auth.refreshing;
 }
 
+/** A GET as this Google account. A request that never got there becomes words a person can act on. */
+async function googleGet(url, token) {
+  try {
+    return await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  } catch {
+    throw new Error('Google couldn’t be reached. Check your connection.');
+  }
+}
+
+// The hosts' heartbeats as this page last saw them: workspace doc id → { at, changedAt }.
+const beats = new Map();
+
+/**
+ * Is this call's host still writing? `at` is the time in its snapshot, by the
+ * host's own clock; the host writes one at least every minute while the call
+ * is on. Seen for the first time it counts from that time (never from the
+ * future); after that, from when this page saw it move. So a host whose clock
+ * is off neither makes its call flicker on and off nor keeps it "on" after the
+ * host has stopped.
+ */
+function hostAlive(id, at, now) {
+  const before = beats.get(id);
+  const changedAt = !before ? Math.min(now, at) : before.at === at ? before.changedAt : now;
+  beats.set(id, { at, changedAt });
+  return now - changedAt < LIVE_MS;
+}
+
 export const sawWeb = {
   clientId,
   google: {
@@ -294,6 +406,9 @@ export const sawWeb = {
     async token({ force = false } = {}) {
       try {
         if (!force && auth.token && auth.exp - EARLY_MS > Date.now()) return { ok: true, token: auth.token };
+        // Refused by Google (force) or run out: a page opened later in this tab must not start from it.
+        // Only this page's own copy goes (a copy run out is never taken up anyway).
+        kept.drop(auth.token);
         return { ok: true, token: await freshToken() };
       } catch (e) {
         return { ok: false, error: String(e?.message || e) };
@@ -301,13 +416,30 @@ export const sawWeb = {
     },
   },
   /**
-   * The calls this person can open, newest first: [{ id, title, at, live }].
-   * A call is live when its workspace doc changed in the last few minutes
-   * (the host's heartbeat). Throws with Google's reason when Drive refuses.
+   * The calls this person can open, newest first: [{ id, title, at, live, state }].
+   *
+   * `live` says the call is on now, by its host's own word. Google Drive only
+   * says which workspace docs changed lately, and that is not the same thing:
+   * everyone who has a call open keeps writing "I'm here" into its doc after it
+   * has ended, and a doc made a moment ago has no call in it yet. So each doc
+   * that changed in the last few minutes is read. `state` is 'starting' while
+   * the host has written nothing into it, else the host's own 'live', 'paused'
+   * or 'ended' ('' for a doc that wasn't looked at); and a call is live only
+   * while its host's heartbeat keeps coming (hostAlive). A doc that can't be
+   * read just now is not live this time round: its state is 'unread', which
+   * says nothing about the call.
+   *
+   * "Changed in the last few minutes" is by Google's clock: the search's own
+   * Date header against the docs' modifiedTime, both Google's, so a computer
+   * whose clock is off still finds the call.
+   *
+   * Throws when the search itself fails, with Google's reason, its HTTP
+   * `status`, and `scope: true` when Google Drive wasn't allowed at sign-in.
    */
   async findCalls() {
     const t = await sawWeb.google.token();
     if (!t.ok) throw new Error(t.error);
+    let { token } = t;
     const q = new URLSearchParams({
       q: `mimeType = 'application/vnd.google-apps.document' and name contains '${WORKSPACE_NAME}' and trashed = false`,
       orderBy: 'modifiedTime desc',
@@ -316,25 +448,70 @@ export const sawWeb = {
       supportsAllDrives: 'true',
       includeItemsFromAllDrives: 'true',
     });
-    const res = await fetch(`${test?.driveBase ? `${test.driveBase}/files` : DRIVE_FILES}?${q}`, { headers: { Authorization: `Bearer ${t.token}` } });
-    if (!res.ok) {
-      let why = '';
-      try { why = (await res.json())?.error?.message || ''; } catch { /* no body */ }
-      throw new Error(why || `Google Drive answered HTTP ${res.status}.`);
+    const url = `${test?.driveBase ? `${test.driveBase}/files` : DRIVE_FILES}?${q}`;
+    let res = await googleGet(url, token);
+    if (res.status === 401) {
+      // Refused: kept from an earlier open of the page and ended since, most likely. Once more, with a new one.
+      const again = await sawWeb.google.token({ force: true });
+      if (!again.ok) throw new Error(again.error);
+      token = again.token;
+      res = await googleGet(url, token);
     }
-    const now = Date.now();
-    return ((await res.json())?.files || [])
+    if (!res.ok) {
+      let err = {};
+      try { err = (await res.json())?.error || {}; } catch { /* no body */ }
+      const reasons = [err.errors, err.details].flatMap((list) => (Array.isArray(list) ? list : [])).map((x) => String(x?.reason || ''));
+      const scope = res.status === 403 && (reasons.includes('ACCESS_TOKEN_SCOPE_INSUFFICIENT') || reasons.includes('insufficientPermissions')
+        || /insufficient (authentication )?scopes?/i.test(String(err.message || '')));
+      if (scope) {
+        // The Google Drive box was left unticked at sign-in. Kept, this sign-in would bring the same refusal
+        // back every time the panel is opened; dropped, the next one asks again and the box can be ticked.
+        // Only if the copy is still this token: one the main stage stored since is the person's new sign-in.
+        kept.drop(token);
+        throw Object.assign(new Error('Google Drive wasn’t allowed at sign-in. Press Switch account and tick every box, or paste the call’s link.'), { status: 403, scope: true });
+      }
+      throw Object.assign(new Error(String(err.message || '') || `Google Drive answered HTTP ${res.status}.`), { status: res.status });
+    }
+    // Google's "now" (its Date header, which Google's APIs let a page read) against Google's modifiedTime:
+    // this computer's clock four minutes fast would otherwise find no call ever changed lately.
+    const listed = Date.parse(res.headers.get('date') || '') || Date.now();
+    const calls = ((await res.json())?.files || [])
       .filter((f) => f?.id && String(f.name || '').endsWith(WORKSPACE_NAME))
-      .map((f) => {
-        const at = Date.parse(f.modifiedTime) || 0;
-        return { id: String(f.id), title: String(f.name).slice(0, -WORKSPACE_NAME.length).replace(/[\s·]+$/, ''), at, live: now - at < LIVE_MS };
-      });
+      .map((f) => ({ id: String(f.id), title: String(f.name).slice(0, -WORKSPACE_NAME.length).replace(/[\s·]+$/, ''), at: Date.parse(f.modifiedTime) || 0, live: false, state: '' }));
+    await Promise.all(calls.filter((c) => listed - c.at < LIVE_MS).map(async (c) => {
+      try {
+        const r = await googleGet(`${test?.docsBase || DOCS_BASE}/v1/documents/${encodeURIComponent(c.id)}?fields=${encodeURIComponent(WORKSPACE_FIELDS)}`, token);
+        if (!r.ok) {
+          c.state = 'unread'; // Google busy, or refusing just now: not live this time round
+          return;
+        }
+        const snap = readWorkspace(await r.json()).snapshot;
+        if (!snap || !(Number(snap.at) > 0) || !docIdFromLink(snap.doc?.id || '')) {
+          c.state = 'starting';
+          return;
+        }
+        c.state = snap.call.state;
+        c.live = c.state !== 'ended' && hostAlive(c.id, Number(snap.at), Date.now());
+      } catch {
+        c.state = 'unread'; // offline for a moment: not live this time round
+      }
+    }));
+    return calls;
   },
-  /** Forget this account and sign in again (a page reload starts the call afresh). */
+  /**
+   * Forget this account and sign in again (a page reload starts the call afresh).
+   *
+   * Google is not asked to revoke the token. Google's revoke ends everything
+   * the account granted this OAuth app (every scope, and by Google's rules for
+   * clients of one Cloud project possibly the desktop app's sign-in too, in the
+   * middle of a call), not this one token. Forgotten here, the token runs out
+   * by itself within the hour.
+   */
   switchAccount() {
-    const token = auth.token;
+    if (leaving) return;
+    leaving = true;
+    kept.clear(); // first: the reload would bring this account straight back
     hint.set('');
-    try { if (token) auth.oauth2?.revoke?.(token, () => {}); } catch { /* best effort */ }
     location.reload();
   },
 };
@@ -350,8 +527,10 @@ function buildDialog() {
   ui.lede = h('p', { class: 'dialog-lede', id: 'signInLede' });
   ui.go = h('button', { type: 'button', class: 'btn btn-primary', id: 'signInGo' });
   ui.error = h('p', { class: 'dialog-status is-error', id: 'signInError', role: 'alert' });
-  ui.fine = h('p', { class: 'sign-in-fine' },
-    'Use the Google account the call was shared with. There is no Smile & Wave server: this page reads the call’s Google Docs straight from Google, and forgets your sign-in when you close the tab.');
+  // What it says about the sign-in is what this page does with it: kept for the tab in Meet, in memory elsewhere.
+  ui.fine = h('p', { class: 'sign-in-fine' }, KEEP
+    ? 'Use the Google account the call was shared with. There is no Smile & Wave server: this page reads the call’s Google Docs straight from Google. Your sign-in is kept in this browser tab only, for up to an hour, and is forgotten when you close the tab.'
+    : 'Use the Google account the call was shared with. There is no Smile & Wave server: this page reads the call’s Google Docs straight from Google, and forgets your sign-in when you close the tab.');
   ui.dialog = h('dialog', { id: 'signInDialog', class: 'dialog sign-in', 'aria-labelledby': 'signInTitle', 'aria-describedby': 'signInLede' },
     h('div', { class: 'dialog-in' },
       h('div', { class: 'dialog-head' }, ui.title),
@@ -404,8 +583,14 @@ function showAccount() {
     el = h('span', { class: 'web-account', id: 'webAccount' },
       h('span', { class: 'web-account-email' }),
       h('button', { type: 'button', class: 'link', title: 'Sign in with another Google account' }, 'Switch account'));
-    el.querySelector('button').addEventListener('click', () => sawWeb.switchAccount());
+    el.querySelector('button').addEventListener('click', (e) => {
+      e.currentTarget.disabled = true; // the page reloads in a moment
+      sawWeb.switchAccount();
+    });
     document.querySelector('.titlebar')?.append(el);
   }
   el.querySelector('.web-account-email').textContent = auth.email;
 }
+
+// A sign-in taken from the tab: who it is shows from the start, with the way to switch.
+if (restored) showAccount();

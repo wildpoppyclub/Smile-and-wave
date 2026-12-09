@@ -14,7 +14,7 @@ import { MapSession } from '/extension/lib/map-session.js';
 import { MicScribe } from '/extension/lib/mic-scribe.js';
 import { NotesComposer } from '/extension/lib/notes-composer.js';
 import { buildOdt, odtFilename } from '/extension/lib/odt.js';
-import { WorkspacePublisher, buildSnapshot, createWorkspace } from '/extension/lib/workspace-share.js';
+import { WorkspacePublisher, buildSnapshot, createWorkspace, shareWithAccount } from '/extension/lib/workspace-share.js';
 import { Pipeline } from '/extension/lib/pipeline.js';
 import { loadSettings, missingKeys, normalizeSettings, overlayPrefs, saveSettings } from '/extension/lib/settings.js';
 import { formatTranscript, transcriptFilename } from '/extension/lib/transcript.js';
@@ -57,6 +57,12 @@ let session = null;
 let transcript = [];
 let busy = false;
 let preview = null;
+let previewing = Promise.resolve(); // the input preview being opened: Start waits for it (see startPreview)
+let markReady = null;
+// init() is done: prefs, settings, Google's status and the device list are in. Start waits for it.
+const ready = new Promise((resolve) => {
+  markReady = resolve;
+});
 let cableLabel = null; // the virtual cable's input label, once one is found
 let timerId = 0;
 let cableInfo = null; // what the main process knows about VB-CABLE (Windows)
@@ -67,6 +73,7 @@ let mic = null; // writes down your own microphone during a call (MicScribe)
 let micSeq = 0;
 let liveDoc = null; // the call's Google Doc (LiveDoc)
 let docState = null; // { documentId, state, title, url, lines, message } for the doc line
+let docStarting = Promise.resolve(); // the call's Google Doc being made (see startDoc)
 let mapSession = null; // the call's enterprise map (MapSession)
 let lastNotes = ''; // the call's latest AI notes (from its Google Doc)
 let lastCall = null; // { startedAt, endedAt, host, discussionId } of the call that ended
@@ -81,6 +88,14 @@ let showGoogleSetup = false;
 let updateState = { state: 'idle', version: '', percent: 0 };
 let updateAsked = false; // the version was clicked: say what the check found
 let loudFrames = 0; // the cable carried sound for this many frames in a row
+let listenSeen = 0; // the number of the last Start listening link taken (the main process sends each a few times)
+let listenChain = Promise.resolve(); // one link at a time
+// Your other Google accounts that every call is shared with, so the Google Meet add-on can open
+// calls as them. The list is the main process's: an account gets on it only through its system dialog.
+let meetAccounts = [];
+// Who this call's docs went to, and whom Google refused them (with Google's message).
+let meetShared = { key: '', done: new Set(), failed: new Map() };
+let shareChain = Promise.resolve(); // one share run at a time (see shareWithMeet)
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -286,9 +301,12 @@ function noticeCallSound(level) {
 }
 
 /**
- * During a call: if nothing comes in through the cable for a while, the call
- * app isn't playing into it (its speaker is still your speakers or headset),
- * so nothing can be rewritten, voiced, written down or mapped. Say so.
+ * During a call: if nothing has come in through the cable yet, the call app
+ * isn't playing into it (its speaker is still your speakers or headset), so
+ * nothing from the other side can be rewritten, voiced, written down or mapped.
+ * Your own microphone still is. Say so, and only that. Once the cable has
+ * carried sound in this call it is connected: a quiet stretch after that is
+ * nobody else talking, and the warning does not come back.
  */
 const SILENT_CALL_MS = 20000;
 function watchCallSound(level) {
@@ -302,9 +320,10 @@ function watchCallSound(level) {
     }
     return;
   }
-  if (session.callSilent || now - Math.max(session.startedAt, session.callHeardAt || 0) < SILENT_CALL_MS) return;
+  if (session.callSilent || session.callHeardAt || now - session.startedAt < SILENT_CALL_MS) return;
   session.callSilent = true;
-  showNotice(`Nothing is coming in from the call, so nothing can be rewritten or mapped. In your call app, set the speaker to ${cableHelp().speaker} (Google Meet: ⋮ ▸ Settings ▸ Audio ▸ Speaker), and wear headphones. For Google Meet in Chrome, the Chrome extension needs no cable.`, 30000);
+  const mine = mic ? ` What you say is still written down${mapSession ? ' and mapped' : ''}.` : '';
+  showNotice(`No sound from the other side yet, so there is nothing to rewrite.${mine} If they are talking, set your call app's speaker to ${cableHelp().speaker} (Google Meet: ⋮ ▸ Settings ▸ Audio ▸ Speaker), and wear headphones. For Google Meet in Chrome, the Chrome extension needs no cable.`, 30000);
   render();
 }
 
@@ -330,7 +349,16 @@ async function openInput() {
   });
 }
 
-async function startPreview() {
+/**
+ * Open the input preview (the waveform). One at a time, and Start waits for the one being
+ * opened: two opened at once would leave an input stream open that nothing ever closes.
+ */
+function startPreview() {
+  previewing = previewing.catch(() => {}).then(openPreview);
+  return previewing;
+}
+
+async function openPreview() {
   stopPreview();
   try {
     const stream = await openInput();
@@ -1028,6 +1056,75 @@ function renderConnect() {
 }
 
 // ---------------------------------------------------------------------------
+// Google Meet add-on: your other Google accounts that every call is shared with,
+// so the add-on can open your calls when it is signed in as one of them
+
+function setMeetAccounts(list) {
+  meetAccounts = Array.isArray(list) ? list.filter((a) => a && typeof a === 'string') : [];
+}
+
+/** The approved accounts Google refused the call that is on (account → Google's message). */
+function meetRefused() {
+  const d = docState;
+  if (!d?.documentId || meetShared.key !== `${d.documentId} ${d.workspaceId}`) return new Map(); // PROVE fault F2
+  return meetShared.failed;
+}
+
+let meetDrawn = null; // what the row last showed: render() runs with every caption, the list is only rebuilt when it changed
+function renderMeet() {
+  // A call is only shared when it is written into a Google Doc with the workspace doc the add-on
+  // follows: the row says so when a setting keeps that from happening (a call started by hand is
+  // made as the settings say; Start listening in Meet turns them on). The list is kept meanwhile.
+  let off = '';
+  if (!google.connected) off = 'Not shared while Google is not connected:';
+  else if (!prefs.liveNotes) off = 'Not shared while live notes are off:';
+  else if (settings?.liveNotesWorkspace === false) off = 'Not shared while following is off in Settings:';
+  const refused = meetRefused();
+  const drawn = JSON.stringify([off, meetAccounts, [...refused]]);
+  if (drawn === meetDrawn) return;
+  meetDrawn = drawn;
+  const n = meetAccounts.length;
+  let text = 'wildpoppy.ai: follow calls inside Meet, no install';
+  if (n) text = off || "Each call's docs are also shared with:";
+  $('connMeetState').textContent = text;
+  $('connMeetState').title = text;
+  // Green only while calls really go to every account on the list.
+  $('connMeet').className = `row conn ${n && !off && !refused.size ? 'ok' : ''}`;
+  $('meetAccounts').hidden = !n;
+  $('meetAccounts').replaceChildren(...meetAccounts.map((email) => {
+    const li = document.createElement('li');
+    const who = document.createElement('span');
+    who.textContent = email;
+    who.title = email;
+    const stop = document.createElement('button');
+    stop.type = 'button';
+    stop.className = 'link';
+    stop.dataset.forget = email;
+    stop.textContent = 'Stop sharing';
+    stop.setAttribute('aria-label', `Stop sharing with ${email}`); // one such button per account
+    stop.title = `Stop sharing new calls with ${email}. Calls already shared stay shared: to change that, use Share in the workspace, or in Google Docs.`;
+    li.append(who);
+    if (refused.has(email)) {
+      // Google said no to this call for this account: it stays said after the notice has gone.
+      const why = document.createElement('small');
+      why.className = 'meet-refused';
+      const message = refused.get(email);
+      why.textContent = message ? `Couldn't share this call with it: ${message}` : "Couldn't share this call with it.";
+      li.append(why);
+    }
+    li.append(stop);
+    return li;
+  }));
+}
+
+/** Stop sharing: new calls no longer go to this account. What it already has, it keeps. */
+async function forgetMeetAccount(email) {
+  setMeetAccounts(await sawApp.meet.forget(email));
+  showNotice(`New calls are no longer shared with ${email}. Calls already shared stay shared: to change that, use Share in the workspace, or in Google Docs.`, 15000);
+  render();
+}
+
+// ---------------------------------------------------------------------------
 // Your own microphone, written down as "You" (never rewritten, never played)
 
 async function startMic() {
@@ -1105,8 +1202,17 @@ async function googleToken({ force = false } = {}) {
   return r.token;
 }
 
-async function startDoc() {
-  if (liveDoc || docState?.state === 'creating' || !pipeline || !session || !google.connected || !prefs.liveNotes) return;
+/**
+ * Start the call's Google Doc, unless it has one or can't have one. Resolves once the doc that
+ * is being made (by this call or an earlier one) is ready, or could not be made.
+ */
+function startDoc() {
+  if (liveDoc || docState?.state === 'creating' || !pipeline || !session || !google.connected || !prefs.liveNotes) return docStarting;
+  docStarting = makeDoc();
+  return docStarting;
+}
+
+async function makeDoc() {
   const run = session;
   const started = new Date(run.startedAt);
   const when = `${started.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })} ${pad2(started.getHours())}:${pad2(started.getMinutes())}`;
@@ -1177,6 +1283,12 @@ function startPublisher({ client, run, documentId, url, title, workspaceId, note
     notesId: documentId,
     workspaceId,
     emit: (ev) => {
+      if (ev.state === 'published' && docState?.documentId === documentId && docState.workspaceId === workspaceId && !docState.published) {
+        // The workspace doc now says which call it is: the accounts approved for Google Meet get the
+        // call (every call, however it was started). Opened earlier, the doc could not be followed.
+        docState = { ...docState, published: true };
+        shareWithMeet();
+      }
       if (ev.state === 'error' && !warned) {
         warned = true; // once: it keeps trying
         showNotice(ev.message);
@@ -1213,6 +1325,72 @@ function startPublisher({ client, run, documentId, url, title, workspaceId, note
     },
   });
   publisher.start();
+}
+
+/**
+ * A call whose doc has no workspace doc gets one now (the doc was made with following off, or
+ * the workspace doc could not be made then): the Google Meet add-on finds calls by it.
+ */
+async function ensureWorkspace() {
+  const d = docState;
+  const run = session;
+  const client = liveDoc?.client;
+  if (!client || !run || !d?.documentId || d.workspaceId || d.makingWorkspace) return;
+  docState = { ...d, makingWorkspace: true };
+  try {
+    const workspaceId = await createWorkspace(client, { notesId: d.documentId, notesTitle: d.title });
+    if (session !== run || !liveDoc || docState?.documentId !== d.documentId) return; // the call or its doc ended meanwhile
+    docState = { ...docState, workspaceId };
+    startPublisher({ client, run, documentId: d.documentId, url: d.url, title: d.title, workspaceId, notes: Boolean(d.notes) });
+  } catch (e) {
+    showNotice(`The shared workspace could not be made, so Google Meet can't open this call (${e.message}).`, 20000);
+    sawApp.show();
+  } finally {
+    if (docState?.documentId === d.documentId) docState = { ...docState, makingWorkspace: false };
+    render();
+  }
+}
+
+/**
+ * Share this call's two docs with the accounts approved for the Google Meet add-on (your other
+ * Google accounts, which the add-on opens calls as): as an editor, with no email, once per call
+ * and account, and only once the workspace doc holds its first snapshot. The accounts are the
+ * main process's list and nothing else: an address from a link is never shared with here.
+ * One run at a time, each after the one before: two runs at once would write permissions to the
+ * same doc together, and Drive keeps only the last of changes made together, so an account could
+ * be counted as shared and never get the call.
+ * @param {boolean} [o.again] try the accounts again that Google refused before (a new link asked)
+ */
+function shareWithMeet(o) {
+  shareChain = shareChain.then(() => shareRun(o)).catch((e) => console.warn('Sharing for Google Meet:', e));
+  return shareChain;
+}
+
+async function shareRun({ again = false } = {}) {
+  const d = docState;
+  const client = liveDoc?.client;
+  if (!session || !client || !google.connected || !d?.documentId || !d.workspaceId || !d.published) return;
+  const key = `${d.documentId} ${d.workspaceId}`;
+  if (meetShared.key !== key) meetShared = { key, done: new Set(), failed: new Map() };
+  const s = meetShared;
+  const mine = String(google.email || '').toLowerCase();
+  for (const account of [...meetAccounts]) {
+    // Not the connected account (it owns the call), and not one taken off the list a moment ago.
+    if (account === mine || !meetAccounts.includes(account)) continue;
+    if (s.done.has(account) || (s.failed.has(account) && !again)) continue;
+    try {
+      await shareWithAccount(client, { notesId: d.documentId, workspaceId: d.workspaceId }, account);
+      s.done.add(account);
+      s.failed.delete(account);
+    } catch (e) {
+      // Google said no (an organisation that keeps its files in, a limit): the call carries on. Said
+      // where it is seen, as when the workspace doc can't be made, and the row keeps it (renderMeet).
+      s.failed.set(account, String(e?.message || ''));
+      showNotice(`Couldn't share this call with ${account}, so Google Meet can't open it as that account: ${e.message}`, 20000);
+      sawApp.show();
+    }
+  }
+  render();
 }
 
 /** @param {Promise<string>} mapDone the call's final map text, written under the AI notes before the doc closes */
@@ -1279,7 +1457,10 @@ async function startMap() {
   const run = session;
   const m = new MapSession({
     mapper: new EnterpriseMapper({ apiKey: settings.anthropicApiKey, baseURL: settings.anthropicBaseUrl, model: settings.mapModel }),
-    store: mapStore,
+    // The map's live state is one stored value, for the call shown. The last call can still be making
+    // its final update when a new call starts: from then on what it says is dropped, or its "ended"
+    // would read as "map off" for the new call (as onMapEvent drops its events).
+    store: { ...mapStore, live: (state) => { if (!mapShown || mapShown === m) mapStore.live(state); } },
     discussion: { id: `d-${run.startedAt}`, title: callTitle(run.startedAt), host: run.host || 'desktop app' },
     emit: (ev) => onMapEvent(m, ev),
     timing: info.fastMap ? { minLines: 2, minIntervalMs: 1500, maxWaitMs: 3000 } : {},
@@ -1338,8 +1519,15 @@ function renderMapRow() {
   if (!keyed) text = 'Needs your Claude key (Settings)';
   else if (mapSummary) text = mapSummary;
   else text = 'Value streams, capabilities and who does what';
+  // A button (see openMapSummary): it opens what it describes, and never moves the switch.
   $('mapSummary').textContent = text;
-  $('mapSummary').title = text;
+  $('mapSummary').title = keyed ? `${text}. Opens the workspace.` : `${text}. Opens Settings at the API keys.`;
+}
+
+/** A click on the line under "Map the business as people talk": the map itself, or the missing key. */
+function openMapSummary() {
+  if (settings?.anthropicApiKey) sawApp.openMap();
+  else sawApp.openSettings('#setup'); // the API keys section of the settings page
 }
 
 function renderMap() {
@@ -1493,12 +1681,18 @@ function onEvent(ev) {
   render();
 }
 
-async function start() {
+/** @param {{fromLink?: boolean}} [opts] fromLink: a Start listening link asked (see listenFromMeet) */
+async function start(opts) {
   if (busy || pipeline) return;
   busy = true;
   showError('');
   render();
   try {
+    // A start right after the app opens (a link that opened it, a quick press): wait for the device
+    // list, or "Listen to" is still empty and the system's default microphone would be opened; and
+    // for the preview being opened, or a second one would leave an input open for good.
+    await ready;
+    await previewing;
     settings = await loadSettings();
     if (!settings.deepgramApiKey) throw new Error('Add your Deepgram key first. It powers the live transcription.');
     if (!preview) await startPreview();
@@ -1507,6 +1701,8 @@ async function start() {
     // A microphone is a test: never play your own voice back to you, and don't
     // transcribe while the polite voice is speaking (speakers would loop it).
     const fromCable = CABLE.test(selectedLabel($('inputDevice')));
+    // Checked again where the mode is decided ("Listen to" may have changed since the link was looked at).
+    if (opts?.fromLink && !fromCable) throw new Error(`Not started from the link: ${linkBlocked()}`);
     const p = new Pipeline({
       stream: preview.stream.clone(), // the waveform keeps the original
       settings,
@@ -1548,7 +1744,8 @@ async function start() {
     mapShown = null;
     mapState = null;
     startMap();
-    offerChrome();
+    // Not for a start from a link: the Chrome steps would cover the window that says what the link did.
+    if (!opts?.fromLink) offerChrome();
   } catch (e) {
     showError(e.message);
   } finally {
@@ -1580,6 +1777,157 @@ function togglePause() {
   if (!pipeline) return;
   if (session?.paused) pipeline.resume();
   else pipeline.pause();
+}
+
+// ---------------------------------------------------------------------------
+// A Start listening link (smileandwave://listen). The Google Meet add-on's Start listening
+// opens one, and so can any other web page, so the main process reads the link and passes on
+// only what is safe to act on: { id, as, m, trusted, dropped } (and answered, unasked: see
+// takeListen). trusted: the link named the Google account connected here, or one approved in the
+// main process's system dialog. Only then are settings turned on, a paused call resumed and the
+// call's docs given out, and only to the approved accounts (see shareWithMeet). m, the meeting's
+// code, is a label nobody checked: nothing is decided by it.
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function listenFromMeet(cmd) {
+  const id = cmd?.id;
+  // Each link is sent a few times while the window loads; an older one never comes back.
+  if (!Number.isSafeInteger(id) || id <= listenSeen) return;
+  listenSeen = id;
+  listenChain = listenChain.then(() => takeListen(cmd)).catch((e) => {
+    showError(e?.message || String(e));
+    sawApp.show();
+  });
+}
+
+/**
+ * Why a link can't start a call now ('' when it can). Listening to a microphone is the test that
+ * says your own words back to you: a link never starts that.
+ */
+function linkBlocked(listed = true) {
+  if (listeningToCable()) return '';
+  if (!listed) return 'Smile & Wave is still waiting for its audio devices. If your computer asks, allow the microphone, then press Start listening.';
+  if (cableLabel) return `“Listen to” is a microphone, and Smile & Wave would rewrite what you say. Choose ${cableLabel} there, then press Start listening.`;
+  return 'Smile & Wave needs the virtual cable to hear a call. Click Setup at the top.';
+}
+
+/**
+ * Setup open over the main window hides everything a link did or why it was refused (the status,
+ * the notice, the error): it steps aside. Not saved as closed, so setup left half way comes back
+ * at the next start; without a Deepgram key or a cable, setup is what is needed, and it stays.
+ */
+function uncoverForLink() {
+  if (!wz.open || !keyReady() || !cableLabel) return;
+  closeWizard(); // PROVE fault F1
+}
+
+// Why main.js did not ask about the link's account (it never says which account).
+const UNASKED = {
+  open: "Smile & Wave did not ask about this link's account: another question is open. Answer that one first (Share only if that account is yours), then press Start listening in Meet again.",
+  many: "Smile & Wave did not ask about this link's account: it has already asked about five other accounts since it was opened. Quit Smile & Wave and reopen it, then press Start listening in Meet again.",
+};
+
+/**
+ * @param {object} cmd from main.js: trusted (the link's account is yours), dropped (its details
+ *   could not be read), answered (the request that follows Share in the question: it can come long
+ *   after the link) and unasked (why the question the link's account needs was not asked)
+ */
+async function takeListen({ trusted = false, dropped = false, answered = false, unasked = '' }) {
+  // A link that opened the app arrives before the prefs, Google's status and the device list are in.
+  const listed = await Promise.race([ready.then(() => true), sleep(20000).then(() => false)]);
+  while (busy) await sleep(100); // a start already on its way (the button, the shortcut)
+  // Share was chosen after the call the link started was stopped: the account is approved for the
+  // calls to come, and nothing starts now.
+  if (answered === true && !pipeline) return;
+  const blocked = pipeline ? '' : linkBlocked(listed);
+  if (blocked) {
+    uncoverForLink();
+    showError(`Not started from the link: ${blocked}`);
+    sawApp.show();
+    return;
+  }
+  const on = [];
+  if (trusted === true) {
+    // An account of yours asked: the call should be one Google Meet can show, so it is written into
+    // a Google Doc, with the workspace doc the add-on follows, and mapped. Saved: the switches show it.
+    if (!prefs.liveNotes) {
+      await savePrefs({ liveNotes: true });
+      on.push('live notes');
+    }
+    const patch = {};
+    if (settings?.liveNotesWorkspace === false) {
+      patch.liveNotesWorkspace = true;
+      on.push('the shared workspace');
+    }
+    if (!settings?.enterpriseMap) {
+      patch.enterpriseMap = true;
+      on.push(settings?.anthropicApiKey ? 'the map' : 'the map (it still needs your Claude key, in Settings)');
+    }
+    if (Object.keys(patch).length) await update(patch);
+  }
+  const turnedOn = on.length > 1 ? `${on.slice(0, -1).join(', ')} and ${on.at(-1)}` : on[0] || '';
+  const said = [];
+  if (!pipeline) {
+    await start({ fromLink: true });
+    while (busy) await sleep(100);
+    if (!pipeline) {
+      // It could not start: the error box says why (no Deepgram key, no audio input).
+      uncoverForLink();
+      if (turnedOn) showNotice(`A Start listening link turned on ${turnedOn}.`, 20000);
+      sawApp.show();
+      return;
+    }
+    if (session) session.fromLink = true;
+    said.push('Listening: started by a Start listening link.');
+  } else if (session?.paused) {
+    // Only a link from an account of yours takes a call off Pause. Any web page can open a link, and
+    // choosing Share approves an account: neither resumes a call by itself.
+    if (trusted === true && answered !== true) {
+      pipeline.resume();
+      said.push('Listening again: a Start listening link resumed this call.');
+    } else {
+      said.push(answered === true ? 'This call is paused: press Resume to go on.' : 'A Start listening link came in while the call is paused: press Resume to go on.');
+    }
+  } else {
+    said.push(session?.fromLink ? 'Listening: started by a Start listening link.' : 'Already listening when a Start listening link came in.');
+  }
+  const notAsked = Object.hasOwn(UNASKED, unasked) ? UNASKED[unasked] : '';
+  if (notAsked) said.push(notAsked);
+  if (turnedOn) said.push(`Turned on for it: ${turnedOn}.`);
+  if (dropped) said.push("The link's account details could not be read, so this call was not shared with anyone new.");
+  if (!google.connected) {
+    said.push('To see this call in Google Meet, connect Google here, then press Start listening in Meet again.');
+    sawApp.show();
+  }
+  uncoverForLink();
+  // Not brought forward for a question that was not asked (a page could keep doing that): it is
+  // there for longer instead, since Meet's panel tells the person to look here after 12 s.
+  showNotice(said.join(' '), notAsked ? 60000 : 20000);
+  render();
+  // Not waited for: Google can be slow, and the next link must not queue behind it.
+  if (trusted === true && google.connected) openInMeet();
+}
+
+/**
+ * The call a trusted link asked for becomes one the Google Meet add-on can open: its Google Doc
+ * (if live notes were off until now), the workspace doc the add-on follows (if this call's doc
+ * has none), and both shared with the approved accounts.
+ */
+async function openInMeet() {
+  try {
+    await startDoc(); // nothing new when the call has its doc, or it is being made
+    if (docState?.state === 'error') {
+      sawApp.show(); // the doc line says why
+      return;
+    }
+    await ensureWorkspace();
+    setMeetAccounts(await sawApp.meet.accounts());
+    render();
+    await shareWithMeet({ again: true });
+  } catch (e) {
+    console.warn('Start listening link:', e);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1678,6 +2026,7 @@ function render() {
   renderWizard();
   renderCableBanners();
   renderConnect();
+  renderMeet();
   renderMic();
   renderDoc();
   renderMap();
@@ -1687,8 +2036,9 @@ function render() {
   $('stage').dataset.state = running ? (status === 'paused' ? 'paused' : 'running') : 'idle';
   const silent = running && session?.callSilent && status !== 'paused';
   $('statusDot').className = `dot ${status === 'paused' ? 'paused' : status === 'reconnecting' || silent ? 'warn' : running ? 'live' : ''}`;
+  // What stays on screen after the notice has gone: it keeps the instruction.
   $('statusText').textContent = silent
-    ? `No sound from the call: set its speaker to ${cableHelp().speaker}`
+    ? `No sound from the other side yet: is the call's speaker ${cableHelp().speaker}?`
     : { idle: 'Ready', starting: 'Starting…', paused: 'Paused', reconnecting: 'Reconnecting…' }[status] || 'Listening';
   $('timer').hidden = !running;
   $('inputName').hidden = running;
@@ -1735,7 +2085,7 @@ function render() {
 // ---------------------------------------------------------------------------
 
 function wire() {
-  $('startBtn').addEventListener('click', start);
+  $('startBtn').addEventListener('click', () => start());
   $('stopBtn').addEventListener('click', () => stop('user'));
   $('pauseBtn').addEventListener('click', togglePause);
   $('openSettings').addEventListener('click', () => sawApp.openSettings());
@@ -1769,6 +2119,16 @@ function wire() {
   $('version').addEventListener('click', checkUpdates);
   $('addChrome').addEventListener('click', () => openWizard('chrome-open'));
   $('meetAddonBtn').addEventListener('click', () => sawApp.openUrl(meetAddonUrl(google.email)));
+  $('meetAccounts').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-forget]');
+    if (b) forgetMeetAccount(b.dataset.forget);
+  });
+  // An account was approved in the main process's dialog, or taken off the list: one just approved gets the call that is on.
+  sawApp.meet.onChange((list) => {
+    setMeetAccounts(list);
+    render();
+    shareWithMeet();
+  });
   sawApp.google.onChange((g) => {
     google = { ...google, ...g };
     render();
@@ -1801,6 +2161,7 @@ function wire() {
   });
   $('origVol').addEventListener('change', (e) => update({ originalVolume: Number(e.target.value) / 100 }));
   $('mapOn').addEventListener('change', (e) => update({ enterpriseMap: e.target.checked }));
+  $('mapSummary').addEventListener('click', openMapSummary);
   for (const id of ['mapOpen', 'mapOpenAll']) $(id).addEventListener('click', () => sawApp.openMap());
   $('exportTxt').addEventListener('click', exportTxt);
   $('exportOdt').addEventListener('click', exportOdt);
@@ -1830,13 +2191,19 @@ function wire() {
       stopMap({ abandon: true });
       mapShown = null;
       mapState = null;
+      // Said here, so it is said whichever window's switch did it: a call that stops being mapped
+      // without a word is how a whole call went unmapped.
+      showNotice(settings.enterpriseMap
+        ? 'This call is no longer mapped: the map needs your Claude key (Settings).'
+        : 'The map is off: this call is no longer mapped. Turn it on again to carry on.');
     }
     render();
   });
 
-  sawApp.onCommand(({ type }) => {
+  sawApp.onCommand((cmd) => {
+    const type = cmd?.type;
     if (type === 'toggle') return pipeline ? stop('user') : start();
-    if (type === 'listen') return pipeline ? undefined : start(); // from the Meet add-on's Start listening
+    if (type === 'listen') return listenFromMeet(cmd); // a Start listening link (the Google Meet add-on's button)
     if (type === 'stop') return stop('user');
     if (type === 'pause' && pipeline && !session?.paused) return pipeline.pause();
     if (type === 'resume' && pipeline && session?.paused) return pipeline.resume();
@@ -1886,6 +2253,7 @@ async function init() {
   refreshMapSummary().catch(() => {});
   cableInfo = await sawApp.cable.info();
   google = { ...google, ...(await sawApp.google.status()) };
+  setMeetAccounts(await sawApp.meet.accounts().catch(() => []));
   updateState = await sawApp.updates.state();
   render();
   await unlockDeviceLabels();
@@ -1894,4 +2262,5 @@ async function init() {
   autoCable().catch((e) => console.warn('VB-CABLE check failed:', e));
 }
 
-init();
+// Start (the button, the shortcut, a link) waits for this; if init stops half way it still goes on.
+init().finally(markReady);

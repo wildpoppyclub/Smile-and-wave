@@ -1,7 +1,9 @@
 // End-to-end test for the desktop app: launches the real Electron app with a
 // fake audio input (standing in for BlackHole / VB-CABLE) that plays speech,
 // points the AI and voice APIs at the local mock services, and checks the
-// whole loop plus the captions window, pause/stop, exports and settings.
+// whole loop plus the captions window, pause/stop, exports and settings, and
+// the Start listening links of the Google Meet add-on (handed to the running
+// app by a second copy of it or as macOS's open-url event, and at a cold start).
 //
 //   npm run test:app            (Linux needs a display: xvfb-run -a npm run test:app)
 //   SHOTS=dir npm run test:app  (also save screenshots)
@@ -11,7 +13,7 @@
 //                               (also save a screenshot of each setup wizard screen)
 
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -19,6 +21,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeSpeechWav } from '../e2e/helpers.mjs';
 import { KEYS, startMockServer, U1 } from '../e2e/mock-server.mjs';
+import { buildListenLink, LISTEN_LINK } from '../../extension/lib/listen-link.js';
 import { readWorkspace } from '../../extension/lib/workspace-share.js';
 
 const require = createRequire(import.meta.url);
@@ -48,6 +51,26 @@ const tmp = mkdtempSync(path.join(os.tmpdir(), 'saw-app-e2e-'));
 const HOSTS = ['api.anthropic.com', 'api.deepgram.com', 'api.elevenlabs.io', 'accounts.google.com', 'oauth2.googleapis.com', 'docs.googleapis.com', 'www.googleapis.com'];
 const MIC_LINE = /\d\d:\d\d {2}You {2}Are you guys completely incompetent\?/; // your own microphone, as said
 const FIRST_POLITE = "I've mentioned three times now that the invoice is wrong";
+// Start listening links (smileandwave://listen?as=<Google account>&m=<meeting>), as the Google Meet add-on opens them.
+const OWNER = 'sam@example.com'; // the Google account the app connects as: it writes the calls
+const MEET_ACCOUNT = 'sam.meet@example.org'; // another account of the same person, the one Google Meet uses: answered Share
+const STRANGER = 'eve@example.net'; // an account nobody here approves: answered Don't share
+const HOME_ACCOUNT = 'sam.home@example.org'; // a third account of the same person: Share is chosen only after its call was stopped
+const MEET_CODE = 'abc-defg-hij';
+const CABLE_INPUT = 'Fake Audio Input 1'; // the fake input that stands in for the virtual cable
+const LINK_STARTED = 'Listening: started by a Start listening link.';
+const LINK_RESUMED = 'Listening again: a Start listening link resumed this call.';
+// What the main window says when a link's account needs the question but another account's is open.
+const NOT_ASKED_OPEN = "Smile & Wave did not ask about this link's account: another question is open. Answer that one first (Share only if that account is yours), then press Start listening in Meet again.";
+const SHARED_WITH = "Each call's docs are also shared with:"; // the Google Meet add-on row, while calls are shared
+
+// PROVE: each wrapped check must fail on the app with a deliberate fault.
+const proofs = [];
+const short = (e) => String(e?.message || e).replace(/\s+/g, ' ').slice(0, 320);
+async function caught(what, check) {
+  try { await check(); } catch (e) { proofs.push([what, true]); console.log(`      CAUGHT: ${what} :: ${short(e)}`); return; }
+  proofs.push([what, false]); console.log(`      NOT CAUGHT: ${what}`);
+}
 
 let step = 0;
 function log(msg) {
@@ -86,6 +109,104 @@ async function wizardShot(page, name) {
 }
 
 const prefsOf = (page) => page.evaluate(async () => (await chrome.storage.local.get('appDevices')).appDevices || {});
+const settingsOf = (page) => page.evaluate(async () => (await chrome.storage.local.get('settings')).settings || {});
+// Settings changed as the Settings window saves them: every window hears the change.
+const setSettings = (page, patch) => page.evaluate(async (p) => {
+  const { settings: now } = await chrome.storage.local.get('settings');
+  await chrome.storage.local.set({ settings: { ...now, ...p } });
+}, patch);
+const noticeOf = (page) => page.locator('#noticeBox').textContent();
+
+// The Google Meet add-on row of the main window: what it says above its list, and whether it is green.
+const meetRow = async (page) => ({
+  says: await page.locator('#connMeetState').textContent(),
+  green: await page.locator('#connMeet').evaluate((row) => row.classList.contains('ok')),
+});
+
+// The three things a link from an account of your own turns on, as they are saved.
+async function linkSettings(page) {
+  const { liveNotesWorkspace, enterpriseMap } = await settingsOf(page);
+  return { liveNotes: (await prefsOf(page)).liveNotes, workspace: liveNotesWorkspace, map: enterpriseMap };
+}
+
+// What the main process tells the main window about each Start listening link. It sends every
+// request three times with one number (at once, after 1.5 s and after 4 s); this hears them
+// beside the app's own listener.
+const hearLinks = (page) => page.evaluate(() => {
+  window.__sawLinks = [];
+  sawApp.onCommand((cmd) => {
+    if (cmd?.type === 'listen') window.__sawLinks.push({ ...cmd, heardAt: Date.now() });
+  });
+});
+const linksHeard = (page) => page.evaluate(() => window.__sawLinks);
+
+/** The requests numbered above `after`, each once, as the main window was sent them. */
+async function requestsAfter(page, after) {
+  const byId = new Map();
+  for (const { type, heardAt, ...request } of await linksHeard(page)) {
+    if (request.id > after) byId.set(request.id, request);
+  }
+  return [...byId.values()].sort((a, b) => a.id - b.id);
+}
+
+// Every "Share your calls with …?" question the main process raised in this run of the app. With a
+// test profile and SAW_MEET_CONFIRM set, it notes each question and answers it without a dialog.
+const askedBy = (app) => app.evaluate(() => globalThis.__sawMeetAsked || []);
+
+// Outside tests the question is a system dialog. A native dialog can't be pressed from here, so
+// Electron's message box is replaced by one that notes what the app asks, and on which window,
+// and waits for an answer (the number of the button). What leads to it and what follows is the app's own.
+const holdQuestions = (app) => app.evaluate(({ dialog }) => {
+  globalThis.__sawQuestions = [];
+  dialog.showMessageBox = (win, options) => new Promise((resolve) => {
+    globalThis.__sawQuestions.push({ on: win.webContents.getURL(), options, answer: (response) => resolve({ response }) });
+  });
+});
+const questionsBy = (app) => app.evaluate(() => (globalThis.__sawQuestions || []).map(({ on, options }) => ({ on, options })));
+const answerQuestion = (app, button) => app.evaluate((_, response) => globalThis.__sawQuestions.at(-1).answer(response), button);
+
+// macOS hands a link to the app as an open-url event, not as an argument. No Mac runs this test,
+// so the app's handler for that event is given the link by hand. Returns whether the app took it.
+const openUrlEvent = (app, url) => app.evaluate(({ app: a }, link) => {
+  let taken = false;
+  a.emit('open-url', { preventDefault: () => { taken = true; } }, link);
+  return taken;
+}, url);
+
+// The main window as the main process has it: 'hide' it (what closing it to the tray does), or ask whether it is 'shown'.
+const mainWindow = (app, what) => app.evaluate(({ BrowserWindow }, w) => {
+  const win = BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().endsWith('/app/renderer/index.html'));
+  return w === 'hide' ? win.hide() : win.isVisible();
+}, what);
+
+async function hideMain(app) {
+  await mainWindow(app, 'hide');
+  await waitFor(async () => !(await mainWindow(app, 'shown')), { what: 'the main window to be hidden' });
+}
+
+// From here on, note each time the main process brings the main window up without taking the
+// keyboard (showInactive) or to the front (show, then focus). A virtual display has no window
+// manager to ask which window is in front, so the app's own calls are what is checked.
+// frontCalls takes what was noted since the last look.
+const watchFront = (app) => app.evaluate(({ BrowserWindow }) => {
+  const win = BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().endsWith('/app/renderer/index.html'));
+  globalThis.__sawFront = [];
+  for (const name of ['showInactive', 'show', 'focus']) {
+    const real = win[name];
+    win[name] = function noted(...args) {
+      globalThis.__sawFront.push(name);
+      return real.apply(this, args);
+    };
+  }
+});
+const frontCalls = (app) => app.evaluate(() => globalThis.__sawFront.splice(0));
+
+async function stopCall(page, { doc = false } = {}) {
+  await page.locator('#stopBtn').click();
+  await page.locator('#statusText', { hasText: 'Ready' }).waitFor({ timeout: 10000 });
+  // A call that went into a Google Doc: its last lines are written before the next thing happens.
+  if (doc) await page.locator('#docText', { hasText: 'Saved in Google Docs' }).waitFor({ timeout: 40000 });
+}
 
 async function main() {
   console.log('Smile & Wave desktop app end-to-end test');
@@ -108,22 +229,53 @@ async function main() {
 
   const packaged = process.env.SAW_APP_BIN ? path.resolve(process.env.SAW_APP_BIN) : null;
   if (packaged) log(`testing the packaged app: ${path.relative(root, packaged)}`);
-  const launchApp = (env = {}) => _electron.launch({
-    executablePath: packaged || electronPath,
-    args: [
-      ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []), // containers run as root
-      '--use-fake-device-for-media-stream',
-      '--use-fake-ui-for-media-stream',
-      `--use-file-for-fake-audio-capture=${wav}`,
-      `--host-resolver-rules=${HOSTS.map((h) => `MAP ${h} 127.0.0.1:${mock.port}`).join(', ')}`,
-      '--no-proxy-server', // talk to the local mocks directly, not through a system proxy
-      '--ignore-certificate-errors',
-      '--autoplay-policy=no-user-gesture-required',
-      ...(SHOTS ? ['--force-device-scale-factor=2'] : []), // sharp screenshots for the docs
+  let launchEnv = {}; // the environment of the copy that is running
+  // With a link: the app is not running and is started for it, the way the operating system
+  // starts the installed app ("--", then the link).
+  const launchApp = (env = {}, link = '') => {
+    launchEnv = { ...process.env, SAW_USER_DATA: path.join(tmp, 'userdata'), SAW_SAVE_DIR: path.join(tmp, 'saved'), SAW_CHROME_HAS_EXTENSION: '1', SAW_NO_LINK: '1', ...env };
+    return _electron.launch({
+      executablePath: packaged || electronPath,
+      args: [
+        ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []), // containers run as root
+        '--use-fake-device-for-media-stream',
+        '--use-fake-ui-for-media-stream',
+        `--use-file-for-fake-audio-capture=${wav}`,
+        `--host-resolver-rules=${HOSTS.map((h) => `MAP ${h} 127.0.0.1:${mock.port}`).join(', ')}`,
+        '--no-proxy-server', // talk to the local mocks directly, not through a system proxy
+        '--ignore-certificate-errors',
+        '--autoplay-policy=no-user-gesture-required',
+        ...(SHOTS ? ['--force-device-scale-factor=2'] : []), // sharp screenshots for the docs
+        ...(packaged ? [] : [root]),
+        ...(link ? ['--', link] : []),
+      ],
+      env: launchEnv,
+      timeout: 30000,
+    });
+  };
+  // A link opened while the app is running: the operating system starts a second copy (same
+  // program, same environment, same profile) with the link as its argument. That copy hands its
+  // arguments to the running one and exits by itself. 1.6.14 registers the link with "--"
+  // before it ("…\Smile & Wave.exe" -- "%1"); 1.6.13 had none.
+  const copies = new Set();
+  const openLink = (link, { dashes = true } = {}) => new Promise((resolve, reject) => {
+    const copy = spawn(packaged || electronPath, [
+      ...(process.platform === 'linux' ? ['--no-sandbox'] : []), // as Playwright starts the first copy on Linux
       ...(packaged ? [] : [root]),
-    ],
-    env: { ...process.env, SAW_USER_DATA: path.join(tmp, 'userdata'), SAW_SAVE_DIR: path.join(tmp, 'saved'), SAW_CHROME_HAS_EXTENSION: '1', ...env },
-    timeout: 30000,
+      ...(dashes ? ['--'] : []),
+      link,
+    ], { env: launchEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+    copies.add(copy);
+    let said = '';
+    for (const out of [copy.stdout, copy.stderr]) out.on('data', (d) => { said = (said + d).slice(-2000); });
+    const timer = setTimeout(() => copy.kill('SIGKILL'), 20000); // it stayed open, as an app of its own
+    copy.on('error', reject);
+    copy.on('exit', (code, signal) => {
+      clearTimeout(timer);
+      copies.delete(copy);
+      if (code === 0) resolve();
+      else reject(new Error(`The second copy did not hand over ${link} and exit by itself (exit code ${code}, signal ${signal}):\n${said}`));
+    });
   });
   const pageErrors = [];
   const consoleLines = [];
@@ -137,8 +289,53 @@ async function main() {
   const watchApp = (a) => {
     for (const w of a.windows()) watch(w);
     a.on('window', watch);
+    a.on('console', (m) => consoleLines.push(`[${m.type()}] main process: ${m.text()}`));
     return a;
   };
+
+  // A call is one stream to Deepgram (the call, told apart by speaker) and, when it comes in
+  // through the cable, a second one for your own microphone. With a microphone as the input
+  // (the test that says your own words back) there is no second stream.
+  const streamsOpened = () => ({
+    calls: mock.log.listen.filter((c) => c.url.searchParams.get('diarize') === 'true').length,
+    mics: mock.log.listen.filter((c) => !c.url.searchParams.has('diarize')).length,
+  });
+
+  /** One call more than `before` is on, and it listens to the cable. */
+  async function listeningOnCable(page, before) {
+    await page.locator('#statusText', { hasText: 'Listening' }).waitFor({ timeout: 20000 });
+    await waitFor(() => streamsOpened().mics === before.mics + 1, { what: 'your microphone to be written down beside the call (the call is on the cable)' });
+    assert.deepEqual(streamsOpened(), { calls: before.calls + 1, mics: before.mics + 1 }, 'one call was started');
+    assert.equal(await page.locator('#inputDevice option:checked').textContent(), CABLE_INPUT);
+  }
+
+  /** The two Google Docs of a call made after `known` was noted: the call notes, and the workspace doc beside them. */
+  async function callDocs(known) {
+    const fresh = () => [...mock.google.docs.values()].filter((d) => !known.has(d.documentId));
+    const notes = await waitFor(() => fresh().find((d) => d.title.startsWith('Call notes ·') && !d.title.endsWith('· Smile & Wave workspace')), { what: "the call's Google Doc" });
+    const workspace = await waitFor(() => fresh().find((d) => d.title === `${notes.title} · Smile & Wave workspace`), { what: "the call's workspace doc" });
+    return { notes, workspace };
+  }
+
+  // Both docs of a call went to the account as an editor: one permission request each, the call
+  // notes first, and each told Google to send no email (left out, Drive sends one). The workspace
+  // doc was shared once it said which call it is: the Google Meet add-on finds calls by it.
+  async function sharedQuietly({ notes, workspace }, account) {
+    await waitFor(() => notes.roleOf(account) === 'writer' && workspace.roleOf(account) === 'writer', { timeout: 20000, what: `the call's two docs to be shared with ${account}` });
+    const sent = mock.log.docsCalls;
+    const requests = sent.filter((c) => c.op === 'share' && c.to === account && [notes.documentId, workspace.documentId].includes(c.id));
+    assert.deepEqual(
+      requests.map((c) => [c.id, c.email, c.role, c.sendNotificationEmail]),
+      [[notes.documentId, OWNER, 'writer', 'false'], [workspace.documentId, OWNER, 'writer', 'false']],
+      'one permission request per doc, the call notes first, each with sendNotificationEmail=false',
+    );
+    const published = sent.findIndex((c) => c.op === 'batchUpdate' && c.id === workspace.documentId && c.kinds.includes('replaceNamedRangeContent'));
+    assert.ok(published >= 0 && published < sent.indexOf(requests[0]), 'shared once the workspace doc held its first snapshot of the call');
+    const { snapshot } = readWorkspace(workspace.toJSON());
+    assert.ok(snapshot.at > 0);
+    assert.deepEqual([snapshot.doc.id, snapshot.call.host], [notes.documentId, CABLE_INPUT], 'the workspace doc names the call notes, and the call was heard on the cable');
+  }
+
   let app = watchApp(await launchApp({ SAW_CHROME_HAS_EXTENSION: '0' })); // Chrome here, without the extension
 
   try {
@@ -163,6 +360,11 @@ async function main() {
     }));
     assert.deepEqual(served, { inside: 200, outside: 404 });
     log('the app serves only its own app/ and extension/ files');
+
+    // A copy run by a test (its own profile, and SAW_NO_LINK=1) must not take the computer's
+    // smileandwave:// links for itself: the system would open this copy for them from then on.
+    assert.equal((await control.evaluate(() => sawApp.info())).link, false);
+    log('this run leaves smileandwave:// links alone: app:info says it does not take them (only the installed app registers the link)');
 
     // Deepgram key: required (no Skip, no close, Esc does nothing); Back works; a key in the
     // wrong box is caught; a good key is saved and the next screen comes up by itself.
@@ -489,16 +691,20 @@ async function main() {
     log('the next open does not install again (the cable screen still asks for the restart; Esc closes it); an older VB-CABLE driver is offered the update');
 
     // A computer with the cable (one fake input stands in for CABLE Output), Google sign-in
-    // built in, a browser that is already signed in to Google, and an update waiting.
-    await app.close();
-    app = watchApp(await launchApp({
-      SAW_TEST_CABLE_LABEL: 'Fake Audio Input 1',
+    // built in, a browser that is already signed in to Google, and an update waiting. For the
+    // Start listening links further down, the app's question "Share your calls with …?" (a
+    // system dialog) is answered by the app's own stand-in in this run: Share for one account,
+    // Don't share for any other.
+    const withCable = {
+      SAW_TEST_CABLE_LABEL: CABLE_INPUT,
       SAW_GOOGLE_CLIENT_ID: 'mock-desktop.apps.googleusercontent.com',
       SAW_GOOGLE_CLIENT_SECRET: 'mock-secret',
       SAW_FAKE_BROWSER: '1',
       SAW_UPDATE_FAKE: 'ready:9.9.9',
       SAW_FAST_MAP: '1',
-    }));
+    };
+    await app.close();
+    app = watchApp(await launchApp({ ...withCable, SAW_MEET_CONFIRM: MEET_ACCOUNT }));
     const main = await windowByPath(app, '/app/renderer/index.html');
     await main.locator('#startBtn:not([disabled])').waitFor({ state: 'attached', timeout: 10000 });
     await main.locator('#appwin').waitFor({ state: 'visible', timeout: 5000 });
@@ -764,29 +970,419 @@ async function main() {
     await main.locator('#wizard').waitFor({ state: 'hidden', timeout: 5000 });
     log('Chrome extension (optional): its wizard screens copy it to a folder, open Chrome\'s extensions page (its address on the clipboard), then put the folder path on the clipboard and show it');
 
-    await main.locator('#googleBtn', { hasText: 'Disconnect' }).click();
-    await main.locator('#googleBtn', { hasText: 'Connect' }).waitFor({ timeout: 5000 });
+    // Only the switch turns live notes, or the map, on or off: the words beside it and the row
+    // do nothing, and the line under the map's title opens the workspace. (The map's row was one
+    // label, so a click on that line switched the map off for the whole call.) Every move of a
+    // switch is counted: two clicks inside one label would put it back where it was.
+    await main.evaluate(() => {
+      window.__sawFlips = [];
+      for (const id of ['liveNotes', 'mapOn']) document.getElementById(id).addEventListener('change', () => window.__sawFlips.push(id));
+    });
+    await main.locator('#notesLabel').click();
+    await main.locator('#notesRow').click({ position: { x: 4, y: 4 } }); // the row itself, beside its words
+    await main.locator('#mapLabel').click();
+    await main.locator('#mapSummary').click();
+    const opened = await windowByPath(app, '/extension/map/map.html');
+    await opened.locator('#view', { hasText: 'Bill Customer' }).waitFor({ timeout: 15000 });
+    await opened.close();
+    assert.deepEqual(await main.evaluate(() => window.__sawFlips), [], 'no click beside a switch moves it');
+    assert.deepEqual(
+      [await main.locator('#liveNotes').isChecked(), (await prefsOf(main)).liveNotes, await main.locator('#mapOn').isChecked(), (await settingsOf(main)).enterpriseMap],
+      [true, true, true, true],
+      'live notes and the map stay on',
+    );
+    await main.locator('#liveNotes').click();
+    await main.locator('#mapOn').click();
+    await waitFor(async () => (await prefsOf(main)).liveNotes === false && (await settingsOf(main)).enterpriseMap === false, { what: 'the switches to turn live notes and the map off' });
+    assert.deepEqual(await main.evaluate(() => window.__sawFlips), ['liveNotes', 'mapOn'], 'each switch moved once, at its own click');
+    assert.deepEqual([await main.locator('#liveNotes').isChecked(), await main.locator('#mapOn').isChecked()], [false, false]);
+    log("only the switches turn live notes and the map on or off: a click on their words or their rows does not, and the line under the map's title opens the workspace");
+
+    // Start listening links. The Google Meet add-on's Start listening opens
+    // smileandwave://listen?as=<the account it is signed in as>&m=<the meeting>, and the
+    // operating system hands that to the app. Any web page can open such a link, so the main
+    // process reads it and decides alone what it may do. Live notes and the map are off from the
+    // step above; the shared workspace goes off too (as the Settings window saves it), so that
+    // what a link turns on can be seen.
+    await setSettings(main, { liveNotesWorkspace: false });
+    const storeFile = path.join(tmp, 'userdata', 'smile-and-wave.json');
+    await hearLinks(main);
+
+    // A link as 1.6.13 registered it (no "--"; its add-on's link named no account), handed over
+    // while the main window is closed to the tray.
+    await hideMain(app);
+    let before = streamsOpened();
+    await openLink(LISTEN_LINK, { dashes: false });
+    await listeningOnCable(main, before);
+    assert.equal(await mainWindow(app, 'shown'), true, 'the hidden main window comes up: a call nobody pressed Start for is not left out of sight');
+    await waitFor(async () => (await noticeOf(main)) === LINK_STARTED, { what: 'the main window to say that a link started the call' });
+    assert.deepEqual(await requestsAfter(main, 0), [{ id: 1, as: '', m: '', trusted: false, dropped: false }]);
+    assert.deepEqual(await askedBy(app), [], 'no account in the link: nothing to ask');
+    assert.deepEqual(await linkSettings(main), { liveNotes: false, workspace: false, map: false }, 'and nothing is turned on');
+    log(`a Start listening link handed over by a second copy of the app, as 1.6.13 registered it (no "--"): the copy exits by itself, the hidden main window comes up and listening starts on the cable (${CABLE_INPUT}); it names no account, so nothing is asked or turned on`);
+
+    // The main process sends each request again after 1.5 s and 4 s (the window may still be
+    // loading), and the window takes each number once: after Stop, a repeat starts nothing.
+    // Meanwhile, two links that are not Start listening links start nothing either.
+    await stopCall(main);
+    const stoppedAt = Date.now();
+    await openLink('smileandwave://other');
+    await openLink(`${LISTEN_LINK}?as=${encodeURIComponent(STRANGER)}&m=${'a'.repeat(600)}`.slice(0, 600));
+    await waitFor(async () => (await linksHeard(main)).length >= 3, { timeout: 10000, what: 'the first link to have been sent three times' });
+    await new Promise((r) => setTimeout(r, 300)); // long enough for a call to start, had a repeat been taken for a new link
+    const heard = await linksHeard(main);
+    assert.deepEqual(heard.map((c) => c.id), [1, 1, 1], 'the first link was sent three times with one number; the other two are not Start listening links and were not passed on');
+    assert.equal(await main.locator('#statusText').textContent(), 'Ready', 'the call that was stopped stays stopped');
+    assert.deepEqual(streamsOpened(), { calls: before.calls + 1, mics: before.mics + 1 }, 'the link started one call, once');
+    assert.deepEqual(await askedBy(app), []);
+    log(`the link was sent to the main window three times and taken once: Stop is not undone (${heard.filter((c) => c.heardAt > stoppedAt).length} of the repeats came after it); smileandwave://other and a 600-character link start nothing and ask nothing`);
+
+    // An account nobody approved: the main process asks (here the answer is Don't share), and
+    // does not wait for the answer to start listening. An untrusted link gets nothing else.
+    before = streamsOpened();
+    const docsMade = mock.google.docs.size;
+    await openLink(buildListenLink({ as: STRANGER, m: MEET_CODE }));
+    await listeningOnCable(main, before);
+    assert.deepEqual(await askedBy(app), [{ as: STRANGER, owner: OWNER }], 'asked once, by the main process, naming the account and the one the calls are written as');
+    assert.deepEqual(await requestsAfter(main, 1), [{ id: 2, as: '', m: MEET_CODE, trusted: false, dropped: false }], 'the main window is told to listen, and not for whom');
+    assert.equal(await noticeOf(main), LINK_STARTED);
+    assert.deepEqual(await linkSettings(main), { liveNotes: false, workspace: false, map: false }, 'nothing is turned on for an account nobody approved');
+    assert.deepEqual(await main.evaluate(() => sawApp.meet.accounts()), []);
+    assert.equal(await main.locator('#meetAccounts').isVisible(), false);
+    const told = await main.evaluate(async (who) => document.documentElement.outerHTML.includes(who)
+      || JSON.stringify([await chrome.storage.local.get(null), await chrome.storage.session.get(null)]).includes(who), STRANGER);
+    assert.equal(told, false, 'the address reaches neither the main window nor the storage the windows share');
+    assert.equal(readFileSync(storeFile, 'utf8').includes(STRANGER), false, 'and a refusal is not kept');
+    await stopCall(main);
+    assert.equal(mock.google.docs.size, docsMade, 'no doc was made, so nothing was shared');
+    log(`a link for an account nobody approved (${STRANGER}), answered Don't share: asked once, by the main process; listening starts all the same, but nothing is turned on, nothing is shared, and the main window never learns the address`);
+
+    // Another account of yours, answered Share: it is approved from here on. Listening started
+    // before the answer; with it, the three settings go on and the call's docs go to the account.
+    before = streamsOpened();
+    let known = new Set(mock.google.docs.keys());
+    await openLink(buildListenLink({ as: MEET_ACCOUNT, m: MEET_CODE }));
+    await listeningOnCable(main, before);
+    await waitFor(async () => (await noticeOf(main)) === `${LINK_STARTED} Turned on for it: live notes, the shared workspace and the map.`, { what: 'the main window to say what the link turned on' });
+    assert.deepEqual(await askedBy(app), [{ as: STRANGER, owner: OWNER }, { as: MEET_ACCOUNT, owner: OWNER }], 'asked once');
+    assert.deepEqual(await requestsAfter(main, 2), [
+      { id: 3, as: '', m: MEET_CODE, trusted: false, dropped: false }, // at once: listening does not wait for the answer
+      // After Share, marked as the answer: it shares the call that is on, and never starts or resumes one.
+      { id: 4, as: MEET_ACCOUNT, m: MEET_CODE, trusted: true, dropped: false, answered: true },
+    ]);
+    assert.deepEqual(await linkSettings(main), { liveNotes: true, workspace: true, map: true }, 'live notes, the shared workspace and the map are on, and saved');
+    assert.deepEqual([await main.locator('#liveNotes').isChecked(), await main.locator('#mapOn').isChecked()], [true, true], 'the switches moved');
+    await main.locator('#mapText', { hasText: 'Enterprise map' }).waitFor({ timeout: 5000 });
+    const shared = await callDocs(known);
+    await sharedQuietly(shared, MEET_ACCOUNT);
+    assert.deepEqual(await meetRow(main), { says: SHARED_WITH, green: true });
+    assert.deepEqual(
+      await main.locator('#meetAccounts li').evaluateAll((items) => items.map((li) => [li.querySelector('span').textContent, li.querySelector('button').textContent, li.querySelector('button').dataset.forget])),
+      [[MEET_ACCOUNT, 'Stop sharing', MEET_ACCOUNT]],
+    );
+    assert.equal(await main.locator('#meetAccounts button').isVisible(), true);
+    assert.deepEqual(await main.evaluate(() => sawApp.meet.accounts()), [MEET_ACCOUNT]);
+    const onDisk = JSON.parse(readFileSync(storeFile, 'utf8'));
+    assert.deepEqual(onDisk.meet, { owner: OWNER, accounts: [MEET_ACCOUNT] }, 'kept by the main process, beside the Google sign-in');
+    assert.equal(JSON.stringify(onDisk.local).includes(MEET_ACCOUNT), false, 'and not in the storage the windows can write');
+    log(`a link for another account of yours (${MEET_ACCOUNT}), answered Share: asked once; listening starts on the cable, live notes, the shared workspace and the map are turned on, and the call's two docs go to the account as an editor with no email; the Google Meet add-on row lists it with Stop sharing`);
+
+    // A paused call. Any web page can open a link: one that is not from an account of yours leaves
+    // the pause alone and says so. The approved account is not asked about again, and its link
+    // resumes the call. A link that names the connected account itself (in any letter case) is never
+    // asked about: it owns the calls. That one arrives the way macOS delivers links.
+    const during = streamsOpened();
+    await main.locator('#pauseBtn').click();
+    await main.locator('#statusText', { hasText: 'Paused' }).waitFor({ timeout: 5000 });
+    await openLink(LISTEN_LINK);
+    await waitFor(async () => (await noticeOf(main)) === 'A Start listening link came in while the call is paused: press Resume to go on.', { what: 'the main window to say that a link came in while the call is paused' });
+    assert.deepEqual([await main.locator('#statusText').textContent(), await main.locator('#pauseBtn').textContent()], ['Paused', 'Resume'], 'the call stays paused');
+    await openLink(buildListenLink({ as: MEET_ACCOUNT, m: MEET_CODE }));
+    await main.locator('#statusText', { hasText: 'Listening' }).waitFor({ timeout: 10000 });
+    await waitFor(async () => (await noticeOf(main)) === LINK_RESUMED, { what: 'the main window to say that the link resumed the call' });
+    assert.equal(await openUrlEvent(app, `${LISTEN_LINK}?as=${encodeURIComponent('Sam@Example.com')}&m=${MEET_CODE}`), true, 'the app takes a Start listening link for its own');
+    await waitFor(async () => (await noticeOf(main)) === LINK_STARTED, { what: 'the link that names the connected account to reach the main window' });
+    assert.equal(await openUrlEvent(app, 'smileandwave://other'), false, 'and leaves any other link alone');
+    assert.deepEqual(await requestsAfter(main, 4), [
+      { id: 5, as: '', m: '', trusted: false, dropped: false },
+      { id: 6, as: MEET_ACCOUNT, m: MEET_CODE, trusted: true, dropped: false },
+      { id: 7, as: OWNER, m: MEET_CODE, trusted: true, dropped: false },
+    ]);
+    assert.equal((await askedBy(app)).length, 2, 'none of them is asked about');
+    assert.deepEqual(streamsOpened(), during, 'the call that is on carries on');
+    assert.deepEqual(await main.evaluate(() => sawApp.meet.accounts()), [MEET_ACCOUNT], 'the connected account is never on the list');
+    await sharedQuietly(shared, MEET_ACCOUNT); // still one request per doc
+    assert.equal(mock.log.docsCalls.some((c) => c.op === 'share' && String(c.to).toLowerCase() === OWNER), false, 'and nothing is ever shared with the account that owns the calls');
+    log('a link that is not from an account of yours leaves a paused call paused, and says so; the approved account is not asked about again, and its link resumes the call; a link that names the connected account itself, handed over as an open-url event (the macOS way), is never asked about or shared with');
+
+    // Between calls: the Google Meet add-on row says the docs are shared, and is green, only while
+    // they are. With following off in Settings a call gets no workspace doc, so Google Meet has
+    // nothing to open; with live notes off it gets no doc at all. The list is kept meanwhile.
+    await stopCall(main, { doc: true });
+    assert.deepEqual(await meetRow(main), { says: SHARED_WITH, green: true });
+    await setSettings(main, { liveNotesWorkspace: false });
+    await waitFor(async () => (await meetRow(main)).says === 'Not shared while following is off in Settings:', { timeout: 5000, what: 'the Google Meet add-on row to say that calls are not shared while following is off' });
+    assert.equal((await meetRow(main)).green, false, 'and it is not green');
+    await setSettings(main, { liveNotesWorkspace: true });
+    await main.locator('#liveNotes').click();
+    await waitFor(async () => (await meetRow(main)).says === 'Not shared while live notes are off:', { timeout: 5000, what: 'the Google Meet add-on row to say that calls are not shared while live notes are off' });
+    assert.equal((await meetRow(main)).green, false, 'and it is not green');
+    assert.deepEqual(await main.locator('#meetAccounts li span').allTextContents(), [MEET_ACCOUNT], 'the list is kept');
+    await main.locator('#liveNotes').click();
+    await waitFor(async () => (await meetRow(main)).green, { timeout: 5000, what: 'the row to be green again with live notes and following on' });
+    assert.deepEqual(await meetRow(main), { says: SHARED_WITH, green: true });
+    assert.deepEqual(await linkSettings(main), { liveNotes: true, workspace: true, map: true });
+    log('the Google Meet add-on row says when calls are not shared: with following off in Settings (no workspace doc for Google Meet to open) or with live notes off, it says so and is not green, and the list is kept');
+
+    // Links whose details cannot be read: something that is not an address, and two accounts at
+    // once (one of them approved). Each still starts or keeps the call, untrusted, and nobody is asked.
+    before = streamsOpened();
+    known = new Set(mock.google.docs.keys());
+    const unread = `${LINK_STARTED} The link's account details could not be read, so this call was not shared with anyone new.`;
+    await openLink(`${LISTEN_LINK}?as=not-an-address`);
+    await listeningOnCable(main, before);
+    await waitFor(async () => (await noticeOf(main)) === unread, { what: 'the main window to say that the link could not be read' });
+    await openLink(`${LISTEN_LINK}?as=${encodeURIComponent(MEET_ACCOUNT)}&as=${encodeURIComponent(STRANGER)}`);
+    await waitFor(async () => (await requestsAfter(main, 7)).length === 2, { what: 'the link with two accounts to reach the main window' });
+    assert.deepEqual(await requestsAfter(main, 7), [
+      { id: 8, as: '', m: '', trusted: false, dropped: true },
+      { id: 9, as: '', m: '', trusted: false, dropped: true },
+    ], 'neither is trusted, not even the one that names an approved account beside another');
+    assert.equal(await noticeOf(main), unread);
+    assert.equal((await askedBy(app)).length, 2, 'nobody is asked about a link that cannot be read');
+    assert.deepEqual(await main.evaluate(() => sawApp.meet.accounts()), [MEET_ACCOUNT]);
+    const unreadCall = await callDocs(known);
+    await sharedQuietly(unreadCall, MEET_ACCOUNT);
+    assert.deepEqual([unreadCall.notes, unreadCall.workspace].map((d) => d.permissions.map((p) => p.emailAddress)), [[OWNER, MEET_ACCOUNT], [OWNER, MEET_ACCOUNT]], 'the call went to the approved account, as every call does, and to nobody new');
+    await stopCall(main, { doc: true });
+    log('links whose details cannot be read (as=not-an-address, two as= values): the call starts, nobody is asked, and it is shared with nobody new: only the approved account gets it, as it gets every call');
+
+    // Cold start: the app is not running, and the system starts it for a link. It waits for its
+    // devices before it listens (or it would open the default microphone), and the account that
+    // was approved before the restart gets the call without a new question. Setup was left half
+    // way (at the speaker screen), so it opens again over the main window, where it would hide
+    // what the link did: it steps aside for it, and is not saved as closed. This copy runs
+    // without the app's stand-in for the question: Electron's message box is held instead.
+    await main.evaluate(async () => {
+      const { appDevices } = await chrome.storage.local.get('appDevices');
+      await chrome.storage.local.set({ appDevices: { ...appDevices, wizard: { step: 'speaker', closed: false } } });
+    });
+    await app.close();
+    before = streamsOpened();
+    known = new Set(mock.google.docs.keys());
+    app = watchApp(await launchApp(withCable, buildListenLink({ as: MEET_ACCOUNT, m: MEET_CODE })));
+    const cold = await windowByPath(app, '/app/renderer/index.html');
+    await hearLinks(cold);
+    await holdQuestions(app);
+    await waitFor(async () => (await noticeOf(cold)) === LINK_STARTED && (await cold.locator('#noticeBox').isVisible()), { timeout: 20000, what: 'the main window to show that a link started the call, with setup out of the way' });
+    assert.deepEqual([await cold.locator('#wizard').isVisible(), await cold.locator('#appwin').isVisible()], [false, true], 'setup steps aside for the main window');
+    const screens = await cold.locator('#wizard .wz-screen').evaluateAll((els) => els.filter((e) => !e.hidden).map((e) => e.dataset.screen));
+    assert.deepEqual(screens, ['speaker'], 'setup had opened at the start, where it was left');
+    await caught("F1: setup is not saved as closed when it steps aside for a link", async () => {
+    assert.deepEqual((await prefsOf(cold)).wizard, { step: 'speaker', closed: false }, 'and it is not saved as closed: it comes back at the next start');
+    });
+    await listeningOnCable(cold, before);
+    const coldCall = await callDocs(known);
+    await sharedQuietly(coldCall, MEET_ACCOUNT);
+    assert.deepEqual([await askedBy(app), await questionsBy(app)], [[], []], 'approved before the restart: not asked about again');
+    await waitFor(async () => (await linksHeard(cold)).length > 0, { timeout: 10000, what: 'the request to be sent to the main window again' });
+    assert.deepEqual(await requestsAfter(cold, 0), [{ id: 1, as: MEET_ACCOUNT, m: MEET_CODE, trusted: true, dropped: false }]);
+    assert.deepEqual(await cold.locator('#meetAccounts li span').allTextContents(), [MEET_ACCOUNT]);
+    log('cold start: started by a link while it was not running, the app waits for its devices and listens on the cable; setup, left half way, opens and steps aside so that what the link did is seen (it is not saved as closed); the account approved before the restart gets the call, and nothing is asked');
+
+    // Stop sharing takes the account off the list. The call that is on stays shared.
+    await cold.locator(`#meetAccounts button[data-forget="${MEET_ACCOUNT}"]`).click();
+    await waitFor(async () => (await noticeOf(cold)) === `New calls are no longer shared with ${MEET_ACCOUNT}. Calls already shared stay shared: to change that, use Share in the workspace, or in Google Docs.`, { what: 'the main window to say what Stop sharing does' });
+    assert.deepEqual(await cold.evaluate(() => sawApp.meet.accounts()), []);
+    assert.equal(await cold.locator('#meetAccounts').isVisible(), false);
+    assert.deepEqual(JSON.parse(readFileSync(storeFile, 'utf8')).meet, { owner: OWNER, accounts: [] });
+    assert.deepEqual([coldCall.notes.roleOf(MEET_ACCOUNT), coldCall.workspace.roleOf(MEET_ACCOUNT)], ['writer', 'writer'], 'the call that is on stays shared');
+    await stopCall(cold, { doc: true });
+    log('Stop sharing takes the account off the list: new calls no longer go to it, and the call that is on stays shared');
+
+    // The account's next link is asked about again, and this time by the app's own question:
+    // on the main window, which comes up for it, while the call it started is already on.
+    await hideMain(app);
+    await watchFront(app);
+    before = streamsOpened();
+    known = new Set(mock.google.docs.keys());
+    await openLink(buildListenLink({ as: MEET_ACCOUNT, m: MEET_CODE }));
+    await listeningOnCable(cold, before);
+    assert.deepEqual(await askedBy(app), [{ as: MEET_ACCOUNT, owner: OWNER }], 'asked again');
+    const [question, ...more] = await questionsBy(app);
+    assert.deepEqual(more, [], 'one question');
+    assert.ok(question.on.endsWith('/app/renderer/index.html'), 'on the main window');
+    assert.equal(await mainWindow(app, 'shown'), true, 'which is brought up for it');
+    assert.deepEqual(await frontCalls(app), ['showInactive', 'show', 'focus'], 'up without the keyboard for the link, then to the front for the question');
+    assert.deepEqual(
+      { message: question.options.message, buttons: question.options.buttons, defaultId: question.options.defaultId, cancelId: question.options.cancelId, noLink: question.options.noLink },
+      { message: `Share your calls with ${MEET_ACCOUNT}?`, buttons: ['Share', "Don't share"], defaultId: 1, cancelId: 1, noLink: true },
+      "Enter and Esc both choose Don't share",
+    );
+    assert.equal(question.options.detail.split('\n')[0], MEET_ACCOUNT, 'the address stands on a line of its own');
+    assert.ok(question.options.detail.includes(`writes your calls into Google Docs as ${OWNER}.`) && question.options.detail.includes('No email is sent.'));
+    // While the question is open, the same account's next link is answered with it: it is not
+    // asked twice, and its question comes to the front again (by now it may be behind the call).
+    await openLink(buildListenLink({ as: MEET_ACCOUNT, m: MEET_CODE }));
+    await waitFor(async () => (await requestsAfter(cold, 2)).length === 1, { what: 'the second link to reach the main window' });
+    assert.deepEqual([(await questionsBy(app)).length, (await askedBy(app)).length], [1, 1], 'not asked twice');
+    assert.deepEqual(await frontCalls(app), ['show', 'focus'], 'the question is brought to the front again');
+    // A link for another account is not asked about while that question is open, and does not pull
+    // it to the front. The main window says why no question came, without naming the account.
+    await openLink(buildListenLink({ as: STRANGER, m: MEET_CODE }));
+    await waitFor(async () => (await noticeOf(cold)) === `${LINK_STARTED} ${NOT_ASKED_OPEN}`, { what: 'the main window to say why the other account was not asked about' });
+    assert.deepEqual(await requestsAfter(cold, 1), [
+      ...[2, 3].map((id) => ({ id, as: '', m: MEET_CODE, trusted: false, dropped: false })),
+      { id: 4, as: '', m: MEET_CODE, trusted: false, dropped: false, unasked: 'open' },
+    ], 'unanswered, none of them is trusted; the third says why it was not asked about, and not who');
+    assert.deepEqual([(await questionsBy(app)).length, (await askedBy(app)).length], [1, 1], 'one question at a time');
+    assert.deepEqual(await frontCalls(app), [], 'nothing is brought forward for it');
+    // Don't share: nothing is approved, and the call that is on (it has its docs) goes to nobody.
+    const waiting = await callDocs(known);
+    await waitFor(() => readWorkspace(waiting.workspace.toJSON()).snapshot?.at > 0, { what: "the call's first snapshot" });
+    await answerQuestion(app, 1);
+    await openLink(buildListenLink({ as: MEET_ACCOUNT, m: MEET_CODE }));
+    await waitFor(async () => (await questionsBy(app)).length === 2, { what: 'the account to be asked about again after a refusal' });
+    assert.deepEqual(await cold.evaluate(() => sawApp.meet.accounts()), []);
+    assert.deepEqual([waiting.notes, waiting.workspace].map((d) => d.permissions.map((p) => p.emailAddress)), [[OWNER], [OWNER]], 'nothing was shared on a refusal');
+    // Share, chosen while the call is paused: the account is approved and the call that is on goes
+    // to it at once, but it stays paused. Choosing Share never takes a call off Pause.
+    await cold.locator('#pauseBtn').click();
+    await cold.locator('#statusText', { hasText: 'Paused' }).waitFor({ timeout: 5000 });
+    await answerQuestion(app, 0);
+    await waitFor(async () => (await noticeOf(cold)) === 'This call is paused: press Resume to go on.', { what: 'the main window to say that the call is still paused' });
+    assert.deepEqual([await cold.locator('#statusText').textContent(), await cold.locator('#pauseBtn').textContent()], ['Paused', 'Resume'], 'the call stays paused');
+    await cold.locator('#meetAccounts li', { hasText: MEET_ACCOUNT }).waitFor({ timeout: 10000 });
+    await sharedQuietly(waiting, MEET_ACCOUNT);
+    assert.deepEqual(await requestsAfter(cold, 4), [
+      { id: 5, as: '', m: MEET_CODE, trusted: false, dropped: false },
+      { id: 6, as: MEET_ACCOUNT, m: MEET_CODE, trusted: true, dropped: false, answered: true },
+    ]);
+    assert.deepEqual(await askedBy(app), [{ as: MEET_ACCOUNT, owner: OWNER }, { as: MEET_ACCOUNT, owner: OWNER }]);
+    assert.deepEqual(JSON.parse(readFileSync(storeFile, 'utf8')).meet, { owner: OWNER, accounts: [MEET_ACCOUNT] });
+    assert.deepEqual(streamsOpened(), { calls: before.calls + 1, mics: before.mics + 1 }, 'one call all along');
+    await stopCall(cold, { doc: true });
+    log(`the account's next link is asked about again, by the app's own question (Electron's message box stands in for the dialog): on the main window, with Don't share for Enter and Esc; listening does not wait for the answer; one question is open at a time: the same account's next link brings it to the front again and is not asked twice, and another account's link is not asked about, pulls nothing forward and is told why; a refusal shares nothing; Share chosen while the call is paused sends it to the account and leaves it paused`);
+
+    // Share chosen only after the call its link started was stopped (the answer can come long after
+    // the link): the account is approved for the calls to come, and nothing starts.
+    before = streamsOpened();
+    known = new Set(mock.google.docs.keys());
+    await openLink(buildListenLink({ as: HOME_ACCOUNT, m: MEET_CODE }));
+    await listeningOnCable(cold, before);
+    await waitFor(async () => (await questionsBy(app)).length === 3, { what: 'the question about a third account' });
+    await callDocs(known);
+    await stopCall(cold, { doc: true });
+    const stopped = { streams: streamsOpened(), docs: mock.google.docs.size };
+    await cold.evaluate(() => {
+      // Each status the main window shows from now on other than Ready: a start says "Starting…" at once.
+      const status = document.getElementById('statusText');
+      window.__sawStatuses = [];
+      new MutationObserver(() => status.textContent !== 'Ready' && window.__sawStatuses.push(status.textContent))
+        .observe(status, { childList: true, characterData: true, subtree: true });
+    });
+    await answerQuestion(app, 0);
+    await waitFor(async () => (await requestsAfter(cold, 7)).length === 1, { what: 'the request that follows Share to reach the main window' });
+    await new Promise((r) => setTimeout(r, 1000)); // the window acts on a request at once: a start would be under way
+    assert.deepEqual(await requestsAfter(cold, 6), [
+      { id: 7, as: '', m: MEET_CODE, trusted: false, dropped: false },
+      { id: 8, as: HOME_ACCOUNT, m: MEET_CODE, trusted: true, dropped: false, answered: true },
+    ]);
+    assert.deepEqual([await cold.evaluate(() => window.__sawStatuses), await cold.locator('#statusText').textContent()], [[], 'Ready'], 'nothing starts: the main window stays Ready');
+    assert.deepEqual([streamsOpened(), mock.google.docs.size], [stopped.streams, stopped.docs], 'no call, no doc');
+    assert.deepEqual(await cold.evaluate(() => sawApp.meet.accounts()), [MEET_ACCOUNT, HOME_ACCOUNT], 'the account is approved for the calls to come');
+    assert.deepEqual(await cold.locator('#meetAccounts li span').allTextContents(), [MEET_ACCOUNT, HOME_ACCOUNT]);
+    log(`Share chosen only after the call was stopped (${HOME_ACCOUNT}): the account is approved for the calls to come, and nothing starts: the main window stays Ready, with no new call and no new doc`);
+
+    // Google refuses one of the approved accounts a call (an organisation that keeps its files in).
+    // The call carries on and goes to the other account; the main window comes forward to say so,
+    // once, and the row says it under that account, not green, while the call is on.
+    const refusal = 'Sharing outside of the organization is turned off.';
+    mock.google.refuseShare.set(HOME_ACCOUNT, refusal);
+    before = streamsOpened();
+    known = new Set(mock.google.docs.keys());
+    await frontCalls(app); // only what comes from here on
+    await cold.locator('#startBtn').click(); // a call started by hand is shared like any other
+    await listeningOnCable(cold, before);
+    const refusedCall = await callDocs(known);
+    await sharedQuietly(refusedCall, MEET_ACCOUNT);
+    await waitFor(async () => (await noticeOf(cold)) === `Couldn't share this call with ${HOME_ACCOUNT}, so Google Meet can't open it as that account: ${refusal}`, { what: 'the main window to say that Google refused the call to one account' });
+    const front = [];
+    await waitFor(async () => front.push(...(await frontCalls(app))) >= 2, { timeout: 5000, what: 'the main window to come forward for it' });
+    assert.deepEqual(front, ['show', 'focus'], 'the main window comes forward for it');
+    const refusedRow = async () => ({ ...(await meetRow(cold)), accounts: await cold.locator('#meetAccounts li').evaluateAll((items) => items.map((li) => [li.querySelector('span').textContent, li.querySelector('.meet-refused')?.textContent || ''])) });
+    await waitFor(async () => (await refusedRow()).accounts[1]?.[1], { timeout: 5000, what: 'the row to say that Google refused the call to the account' });
+    assert.deepEqual(await refusedRow(), { says: SHARED_WITH, green: false, accounts: [[MEET_ACCOUNT, ''], [HOME_ACCOUNT, `Couldn't share this call with it: ${refusal}`]] }, 'said under that account, and the row is not green');
+    assert.deepEqual(mock.log.docsCalls.filter((c) => c.op === 'share-refused').map((c) => [c.id, c.to]), [[refusedCall.notes.documentId, HOME_ACCOUNT]], 'asked once, for the call notes (the workspace doc follows them)');
+    assert.deepEqual([refusedCall.notes, refusedCall.workspace].map((d) => d.permissions.map((p) => p.emailAddress)), [[OWNER, MEET_ACCOUNT], [OWNER, MEET_ACCOUNT]]);
+    assert.equal(await cold.locator('#statusText').textContent(), 'Listening', 'the call carries on');
+    await stopCall(cold, { doc: true });
+    await caught("F2: once the call is over, Google's refusal is no longer said under the account", async () => {
+    assert.deepEqual(await refusedRow(), { says: SHARED_WITH, green: true, accounts: [[MEET_ACCOUNT, ''], [HOME_ACCOUNT, '']] }, 'once the call is over, the row is as before');
+    });
+    mock.google.refuseShare.clear();
+    log("Google refuses a call to one approved account: the call carries on and goes to the other, the main window comes forward once to say so, and the Google Meet add-on row says it under that account, not green, until the call is over");
+
+    // Disconnect keeps the approved accounts (nothing is shared while Google is not connected),
+    // and a link for an account nobody approved is not asked about then.
+    await cold.locator('#googleBtn', { hasText: 'Disconnect' }).click();
+    await cold.locator('#googleBtn', { hasText: /^Connect$/ }).waitFor({ timeout: 5000 });
+    await waitFor(() => mock.google.revoked.length > 0, { what: 'the Google sign-in to be revoked' });
     assert.deepEqual(mock.google.revoked, ['1//mock-refresh-1']);
-    await main.locator('#updateBtn:not([disabled])').click();
+    assert.deepEqual(await meetRow(cold), { says: 'Not shared while Google is not connected:', green: false });
+    assert.deepEqual(await cold.evaluate(() => sawApp.meet.accounts()), [MEET_ACCOUNT, HOME_ACCOUNT], 'the approved accounts are kept across Disconnect');
+    before = streamsOpened();
+    await openLink(buildListenLink({ as: STRANGER, m: MEET_CODE }));
+    await listeningOnCable(cold, before);
+    await waitFor(async () => (await noticeOf(cold)) === `${LINK_STARTED} To see this call in Google Meet, connect Google here, then press Start listening in Meet again.`, { what: 'the main window to say that Google is not connected' });
+    assert.deepEqual([(await questionsBy(app)).length, (await askedBy(app)).length], [3, 3], 'nothing is asked while Google is not connected');
+    await stopCall(cold);
+    log('Disconnect revokes the Google sign-in and keeps the approved accounts (nothing is shared meanwhile); a link is not asked about while Google is not connected, and the main window says to connect it');
+
+    // A link never starts the test that says your own words back: with a microphone as
+    // "Listen to", nothing starts and the main window says what to choose. (Last of the links:
+    // the choice of input is kept.)
+    await cold.locator('#inputDevice').selectOption('default');
+    before = streamsOpened();
+    await openLink(LISTEN_LINK);
+    await waitFor(async () => (await cold.locator('#errorBox').textContent()) === `Not started from the link: “Listen to” is a microphone, and Smile & Wave would rewrite what you say. Choose ${CABLE_INPUT} there, then press Start listening.`, { what: 'the main window to say why the link did not start a call' });
+    assert.equal(await cold.locator('#statusText').textContent(), 'Ready');
+    assert.deepEqual(streamsOpened(), before, 'nothing was started');
+    log('with a microphone as "Listen to", a link starts nothing (it would say your own words back): the main window says to choose the cable');
+
+    await cold.locator('#updateBtn:not([disabled])').click();
     await waitFor(() => app.evaluate(() => globalThis.__sawInstalled === true), { what: 'the update to install' });
     const notes = await app.evaluate(() => globalThis.__sawNotified || []);
     assert.equal(notes.length, 1, 'one system notification per downloaded update');
     assert.match(notes[0].title, /Smile & Wave 9\.9\.9 is ready/);
     assert.match(notes[0].body, /restart/i);
-    log('Disconnect revokes the Google sign-in; a system notification says the update is ready; after the call, Restart to update installs it');
+    log('a system notification says the update is ready; after the call, Restart to update installs it');
 
+    // Over the whole run, calls were shared with the approved account only (and with marco, by
+    // hand, in the workspace's Share dialog).
+    assert.deepEqual([...new Set(mock.log.docsCalls.filter((c) => c.op === 'share').map((c) => c.to))].sort(), ['marco@example.com', MEET_ACCOUNT]);
     assert.deepEqual(pageErrors, [], 'no page errors');
-    console.log(`\nAll checks passed (${step} steps).`);
+    const missed = proofs.filter(([, ok]) => !ok).map(([w]) => w);
+    console.log(`\nPROVE: ${proofs.length - missed.length} of ${proofs.length} checks failed where they must; every other check passed (${step} steps).`);
+    if (missed.length) {
+      console.log('PROVE: these did NOT fail:\n' + missed.join('\n'));
+      process.exitCode = 1;
+    }
   } catch (e) {
     const control = app.windows().find((w) => w.url().endsWith('/app/renderer/index.html'));
     if (control) {
-      const shown = await control.evaluate(() => ({ error: document.getElementById('errorBox').textContent, notice: document.getElementById('noticeBox').textContent })).catch(() => null);
+      const shown = await control.evaluate(() => ({ error: document.getElementById('errorBox').textContent, notice: document.getElementById('noticeBox').textContent, status: document.getElementById('statusText').textContent, statuses: window.__sawStatuses, setup: !document.getElementById('wizard').hidden, links: window.__sawLinks })).catch(() => null);
       if (shown) console.error('Main window error box:', JSON.stringify(shown));
     }
+    const asked = await askedBy(app).catch(() => []);
+    if (asked.length) console.error('Asked to share with:', JSON.stringify(asked));
+    const front = await app.evaluate(() => globalThis.__sawFront).catch(() => null);
+    if (front) console.error('Main window brought up since the last look:', JSON.stringify(front));
     if (consoleLines.length) console.error('Console:\n' + consoleLines.slice(-30).join('\n'));
     if (pageErrors.length) console.error('Page errors:\n' + pageErrors.join('\n'));
     throw e;
   } finally {
+    for (const copy of copies) copy.kill('SIGKILL');
     await app.close().catch(() => {});
     await mock.close();
     rmSync(tmp, { recursive: true, force: true });

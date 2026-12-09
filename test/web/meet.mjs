@@ -178,6 +178,14 @@ async function main() {
     check(!(await again.$eval('#followDialog', (d) => d.open)), 'side panel again: no link dialog');
     await again.close();
 
+    // 3b. Opened on a call linked earlier (here by its notes doc): the call that is on now takes over.
+    const stale = await open(context, `${site}meet/side-panel.html?${MEET_SDK_PARAM}#${call.notesId}`, 'side stale');
+    await signIn(stale);
+    const took = await stale.waitForFunction((id) => location.hash === `#${id}`, call.workspaceId, { timeout: 15000 }).then(() => true, () => false);
+    check(took, `side panel: the live call replaces one linked earlier (${new URL(stale.url()).hash})`);
+    await followed(stale);
+    await stale.close();
+
     // 4. The main stage, from startActivity's URL, wide.
     const stageCtx = await newContext({ width: 1280, height: 720 });
     const stage = await open(stageCtx.context, `${s.mainStageUrl.replace('#', `?${MEET_SDK_PARAM}#`)}`, 'stage');

@@ -208,7 +208,7 @@ async function sidePanel() {
   const paint = async () => {
     const id = await followedDocId();
     ui.stage.disabled = !client || !id;
-    ui.stage.hidden = !client || !ui.listen.hidden;
+    ui.stage.hidden = !client || (!id && !ui.listen.hidden);
     return id;
   };
   globalThis.chrome?.storage?.onChanged?.addListener((changes, area) => {
@@ -259,7 +259,8 @@ async function sidePanel() {
   // No call linked yet: find it. After sign-in the newest live call this
   // person owns or was given opens by itself; until one is on, the panel waits
   // and looks again. Pasting a link stays possible from Follow.
-  if (!linked && !(await followedDocId())) findCall();
+  // Always: a call remembered from earlier may have ended, and the one on now wins.
+  findCall();
 }
 
 const FIND_EVERY_MS = 8000;
@@ -268,7 +269,6 @@ const FIND_SOON_MS = 2500; // just after Start listening: the call is about to a
 /** No call is on: Start listening takes the place of Show the map to everyone. */
 function waiting(on) {
   if (ui.listen) ui.listen.hidden = !on;
-  if (ui.stage && on) ui.stage.hidden = true;
   if (!on && ui.get) ui.get.hidden = true;
 }
 
@@ -280,21 +280,35 @@ async function findCall() {
     const me = await web.google.status(); // the sign-in dialog, once
     if (!me.connected) { say(me.error || 'Google sign-in isn’t set up.'); return; }
     for (;;) {
-      if (await followedDocId()) { waiting(false); return; } // linked another way meanwhile
+      const now = await followedDocId();
       let calls = [];
       try {
         calls = await web.findCalls();
       } catch (e) {
         // Drive refused (the box wasn't ticked, or the API is off): the link still works.
+        if (now) return;
         say(`Couldn’t look for your call: ${String(e?.message || e)}`);
         if (!$('followDialog')?.open) $('follow')?.click();
         return;
       }
-      const live = calls.find((c) => c.live);
-      if (live) { waiting(false); say(`Opening ${live.title || 'your call'}…`); follow(live.id); return; }
+      const lives = calls.filter((c) => c.live);
+      if (lives.length) {
+        waiting(false);
+        // The call that is on now wins over one linked or remembered earlier
+        // (it may have ended, or be another account's). One of several live
+        // calls that is already open stays.
+        if (!lives.some((c) => c.id === now)) {
+          say(`Opening ${lives[0].title || 'your call'}…`);
+          follow(lives[0].id);
+        } else if (/^(Opening|Starting|Not listening|Looking)/.test(ui.status.textContent)) {
+          say('Follow the call here, then put its map on everyone’s main stage.');
+        }
+        await new Promise((r) => setTimeout(r, FIND_EVERY_MS));
+        continue;
+      }
       waiting(true);
       const justAsked = Date.now() - (ui.asked || 0) < 60000;
-      if (!justAsked) say(`Not listening to this call yet (${me.email}). Press Start listening.`);
+      if (!justAsked) say(now ? `The call shown has ended. Press Start listening for this one (${me.email}).` : `Not listening to this call yet (${me.email}). Press Start listening.`);
       await new Promise((r) => setTimeout(r, justAsked ? FIND_SOON_MS : FIND_EVERY_MS));
     }
   } catch (e) {

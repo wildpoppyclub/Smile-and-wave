@@ -53,7 +53,7 @@ const OUT = path.resolve(process.argv[2] || path.join(ROOT, 'screenshots-tmp', '
 export const DIST = path.resolve(process.env.SAW_WEB_OUT || path.join(ROOT, 'dist-web'));
 const BUILD = path.join(ROOT, 'scripts', 'build-web.mjs');
 export const PREFIX = '/Smile-and-wave/'; // served under a prefix, as on GitHub Pages
-const CLIENT_ID = 'test-client-id.apps.googleusercontent.com';
+const CLIENT_ID = '424242424242-test-client-id.apps.googleusercontent.com';
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.txt': 'text/plain',
@@ -70,7 +70,7 @@ export function skip(why) {
 
 // ---------- build and serve ----------
 
-export function build(env = { SAW_WEB_CLIENT_ID: CLIENT_ID }) {
+export function build(env = { SAW_WEB_CLIENT_ID: CLIENT_ID, SAW_WEB_PICKER_KEY: 'test-picker-key' }) {
   if (!existsSync(BUILD)) skip('scripts/build-web.mjs is not there yet, so there is no join page to test.');
   const r = spawnSync(process.execPath, [BUILD, DIST], {
     cwd: ROOT, encoding: 'utf8', env: { ...process.env, ...env }, timeout: 120000,
@@ -200,6 +200,39 @@ const FAKE_GIS = `(() => {
   };
 })();`;
 
+// Runs in grant.html as https://apis.google.com/js/api.js: Google's file picker,
+// showing the docs it is given (setFileIds); it "picks" those this person can
+// open (the fake API decides) and cancels when there are none.
+const FAKE_PICKER = `(() => {
+  const P = {
+    ViewId: { DOCUMENTS: 'documents' }, DocsViewMode: { LIST: 'list' }, Feature: { MULTISELECT_ENABLED: 'multi' },
+    Response: { ACTION: 'action', DOCUMENTS: 'docs' }, Action: { PICKED: 'picked', CANCEL: 'cancel' }, Document: { ID: 'id' },
+  };
+  P.DocsView = class { setFileIds(ids) { this.ids = String(ids || ''); return this; } setMode() { return this; } };
+  P.PickerBuilder = class {
+    constructor() { this.o = {}; }
+    addView(v) { this.o.view = v; return this; }
+    enableFeature() { return this; }
+    setOAuthToken(t) { this.o.token = t; return this; }
+    setTitle(t) { this.o.title = t; return this; }
+    setSize() { return this; }
+    setCallback(f) { this.o.cb = f; return this; }
+    setAppId(a) { this.o.appId = a; return this; }
+    setDeveloperKey(k) { this.o.key = k; return this; }
+    build() {
+      const o = this.o;
+      return { setVisible() {
+        fetch('https://www.googleapis.com/__fakepicker?' + new URLSearchParams({ ids: o.view.ids, appId: o.appId || '', title: o.title || '' }), { headers: { Authorization: 'Bearer ' + o.token } })
+          .then((r) => r.json())
+          .then((r) => o.cb(r.picked.length ? { action: 'picked', docs: r.picked.map((id) => ({ id })) } : { action: 'cancel' }));
+      } };
+    }
+  };
+  window.google = window.google || {};
+  window.google.picker = P;
+  window.gapi = { load(name, o) { setTimeout(() => (o.callback || o)(), 10); } };
+})();`;
+
 const emailOf = (auth) => {
   const m = String(auth || '').match(/^Bearer fake\.([A-Za-z0-9_-]+)\.\d+$/);
   if (!m) return '';
@@ -209,6 +242,9 @@ const emailOf = (auth) => {
 const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, PATCH, DELETE, OPTIONS' };
 
 export async function installGoogle(context, drive, log) {
+  // Per-file access (drive.file): what each person handed over in the picker. Google keeps it, so it outlives a page.
+  drive.handedOver ||= new Map(); // email → Set of doc ids
+  const handed = (email) => { if (!drive.handedOver.has(email)) drive.handedOver.set(email, new Set()); return drive.handedOver.get(email); };
   const json = (route, status, body) => route.fulfill({ status, headers: { ...CORS, 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const fail = (route, e) => {
     const status = e instanceof FakeApiError ? e.status : 500;
@@ -242,6 +278,8 @@ export async function installGoogle(context, drive, log) {
     const client = drive.client(email);
     try {
       const m = url.pathname.match(/^\/v1\/documents\/([^/:]+)(:batchUpdate)?$/);
+      // Not handed over in the picker: Google says it isn't there.
+      if (m && !handed(email).has(decodeURIComponent(m[1]))) return json(route, 404, { error: { code: 404, message: 'Requested entity was not found.' } });
       if (m && m[2] && req.method() === 'POST') {
         const body = JSON.parse(req.postData() || '{}');
         return json(route, 200, await client.batchUpdate(decodeURIComponent(m[1]), body.requests || [], body.writeControl?.targetRevisionId || ''));
@@ -253,6 +291,23 @@ export async function installGoogle(context, drive, log) {
     } catch (e) {
       return fail(route, e);
     }
+  });
+  await context.route('https://apis.google.com/js/api.js**', (route) => {
+    log.push({ what: 'picker-js' });
+    return route.fulfill({ status: 200, headers: { 'content-type': 'text/javascript' }, body: FAKE_PICKER });
+  });
+  await context.route('https://www.googleapis.com/__fakepicker**', async (route) => {
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
+    const email = emailOf(route.request().headers().authorization);
+    const q = new URL(route.request().url()).searchParams;
+    const ids = String(q.get('ids') || '').split(',').filter(Boolean);
+    const picked = [];
+    for (const id of ids) {
+      try { await drive.client(email).getDoc(id, { fields: 'title' }); picked.push(id); } catch { /* not theirs to see */ }
+    }
+    for (const id of picked) handed(email).add(id);
+    log.push({ what: 'picker', email, ids, picked, appId: q.get('appId') || '', title: q.get('title') || '' });
+    return json(route, 200, { picked });
   });
   // The follower never needs Drive (sharing stays with the host); answer, and record it.
   await context.route('https://www.googleapis.com/drive/**', (route) => {
@@ -300,6 +355,13 @@ async function main() {
     await page.waitForSelector('#signInDialog[open]', { timeout: 10000 });
     await page.click('#signInGo');
     await page.waitForSelector('#signInDialog', { state: 'hidden', timeout: 10000 });
+  };
+  // The first time a call's docs are opened: hand them over in the picker's window.
+  const handOver = async (page) => {
+    await page.waitForSelector('#grantDialog[open]', { timeout: 10000 });
+    const [win] = await Promise.all([page.waitForEvent('popup', { timeout: 10000 }), page.click('#grantGo')]);
+    await page.waitForSelector('#grantDialog', { state: 'hidden', timeout: 15000 });
+    return win;
   };
   const text = (page, sel) => page.$eval(sel, (e) => e.textContent);
   const texts = (page, sel) => page.$$eval(sel, (els) => els.map((e) => e.textContent));
@@ -355,7 +417,15 @@ async function main() {
       await page.evaluate(() => document.fonts.ready);
       await shot(page, 'join-signin-1280');
       await signIn(page);
-      check(await page.evaluate(() => window.__gis?.inits?.[0]?.scope.split(' ').includes('https://www.googleapis.com/auth/documents')), 'wide: sign-in asks for the Google Docs scope');
+      const scope = await page.evaluate(() => window.__gis?.inits?.[0]?.scope.split(' ') || []);
+      check(scope.includes('https://www.googleapis.com/auth/drive.file') && !scope.includes('https://www.googleapis.com/auth/documents'), `wide: sign-in asks only for per-file access (${scope.join(' ')})`);
+      await page.waitForSelector('#grantDialog[open]', { timeout: 10000 });
+      await shot(page, 'join-grant-1280');
+      const win = await handOver(page);
+      check(/\/web\/grant\.html$/.test(new URL(win.url()).pathname), `wide: the file picker opens in a window of its own (${win.url()})`);
+      const picks = log.filter((l) => l.what === 'picker');
+      check(picks.length === 2 && picks[0].ids.join() === call.notesId && picks[1].ids.join() === call.workspaceId, `wide: the picker shows just the call’s notes doc, then its workspace doc (${JSON.stringify(picks.map((p) => p.ids))})`);
+      check(picks.every((p) => p.appId === CLIENT_ID.split('-')[0]), 'wide: the picker grants to the OAuth client’s project');
       check(await page.evaluate((id) => window.__gis?.inits?.[0]?.client_id === id, CLIENT_ID), 'wide: sign-in uses the built-in client id');
       await followed(page);
       check(/Following Priya Shah’s call/.test(await text(page, '#followWho')), `wide: the banner says whose call (${await text(page, '#followWho')})`);
@@ -506,8 +576,10 @@ async function main() {
     // 3. Links that can't be followed: a doc not shared with this account, and an id no doc has.
     for (const [what, id] of [['a doc not shared with you', call.privateId], ['an id no doc has', call.missingId]]) {
       for (const [width, height] of [[1280, 800], [390, 844]]) {
-        const { context, page } = await open({ width, height, frag: id });
+        const { context, page, log } = await open({ width, height, frag: id });
         await signIn(page);
+        await handOver(page); // the picker has nothing to show: it is cancelled
+        check(log.some((l) => l.what === 'picker' && !l.picked.length), `${width}px, ${what}: the picker had nothing of it to hand over`);
         const shown = await page.waitForFunction(() => /Can’t follow this call/.test(document.querySelector('.call-empty h3')?.textContent || ''), null, { timeout: 10000 }).then(() => true, () => false);
         const msg = shown ? await text(page, '.call-empty') : await text(page, 'body');
         check(shown && /Couldn.t open that doc/.test(msg) && /share/.test(msg), `${width}px, ${what}: a clear message (${msg.replace(/\s+/g, ' ').slice(0, 160)})`);

@@ -94,7 +94,12 @@ async function main() {
   }
   async function open(context, url, tag, init = null) {
     const page = await context.newPage();
-    page.on('console', (m) => { if (m.type() === 'error') errors.push(`[${tag}] ${m.text()}`); });
+    page.on('console', (m) => {
+      if (m.type() !== 'error') return;
+      // Google's 404 for a doc not handed over yet (per-file access): the browser logs it itself.
+      if (/^Failed to load resource: the server responded with a status of 404/.test(m.text())) return;
+      errors.push(`[${tag}] ${m.text()}`);
+    });
     page.on('pageerror', (e) => errors.push(`[${tag}] ${e.message}`));
     if (init) await page.addInitScript(init.fn, init.arg);
     await page.goto(url);
@@ -137,6 +142,12 @@ async function main() {
     await shot(side, 'meet-side-link-360');
     await side.fill('#followLink', docUrl(call.notesId));
     await side.click('#followGo');
+    // Per-file access: the call's docs are handed over in the picker's window the first time.
+    await side.waitForSelector('#grantDialog[open]', { timeout: 10000 });
+    await shot(side, 'meet-side-grant-360');
+    const [win] = await Promise.all([side.waitForEvent('popup', { timeout: 10000 }), side.click('#grantGo')]);
+    check(/\/web\/grant\.html$/.test(new URL(win.url()).pathname), `side panel: the file picker opens in a window of its own (${win.url()})`);
+    await side.waitForSelector('#grantDialog', { state: 'hidden', timeout: 15000 });
     await followed(side);
     await side.waitForSelector('#callNotes .notes-sec h3', { timeout: 15000 });
     check((await side.$$eval('#callNotes .notes-sec h3', (els) => els.map((e) => e.textContent))).includes('Summary'), 'side panel: the followed call’s AI notes show');

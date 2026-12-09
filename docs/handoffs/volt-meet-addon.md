@@ -90,7 +90,7 @@ and check that the project picker shows the `saw-volt-…` project. Then open th
 | App visibility | **Private** (voltcapital.asia only). This can't be changed later. |
 | Installation settings | **Individual + admin install** |
 | App integration | tick **Google Workspace add-on** ▸ **Deploy using cloud deployment resource** ▸ choose **smile_and_wave_meet** |
-| OAuth scopes | `openid`, `https://www.googleapis.com/auth/userinfo.email`, `https://www.googleapis.com/auth/userinfo.profile`, `https://www.googleapis.com/auth/documents` |
+| OAuth scopes | `openid`, `https://www.googleapis.com/auth/userinfo.email`, `https://www.googleapis.com/auth/userinfo.profile`, `https://www.googleapis.com/auth/drive.file` (per-file access: followers hand each call's doc over in Google's file picker) |
 | Developer name | Volt Capital Asia |
 | Developer website | https://github.com/wildpoppyclub/Smile-and-wave |
 | Developer email | ty@voltcapital.asia |

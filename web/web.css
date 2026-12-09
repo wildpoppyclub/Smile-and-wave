@@ -21,3 +21,6 @@ html.saw-web [data-settings] { display: none !important; }
 body.landing { display: grid; place-items: center; min-height: 100vh; padding: 24px 16px; }
 body.landing main { max-width: 440px; display: grid; gap: 14px; line-height: 1.5; }
 body.landing h1 { font-size: 20px; }
+
+/* Handing a call's doc over (the file picker opens in a window of its own). */
+.grant-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }

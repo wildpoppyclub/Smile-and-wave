@@ -26,6 +26,7 @@
 // test/web/meet.mjs routes that URL to a stand-in with the same functions.
 
 import { docIdFromLink } from '../lib/gdocs.js';
+import { LISTEN_LINK } from '../lib/join-link.js';
 import { FOLLOW_KEY } from '../map/collab-view.js';
 import { h } from '../map/dom.js';
 
@@ -135,7 +136,19 @@ const ui = {};
 function buildBar() {
   ui.stage = h('button', { type: 'button', class: 'btn btn-primary btn-small', id: 'meetStage', disabled: '' }, 'Show the map to everyone');
   ui.status = h('p', { class: 'meet-status', id: 'meetStatus', role: 'status', 'aria-live': 'polite' }, 'Connecting to Google Meet…');
-  ui.bar = h('div', { class: 'meet-bar', id: 'meetBar', role: 'region', 'aria-label': 'Google Meet' }, ui.stage, ui.status);
+  // Starts the desktop app listening to this call (it opens smileandwave://listen;
+  // a real link, so the browser treats the click as the person's own).
+  ui.listen = h('a', { class: 'btn btn-primary btn-small', id: 'meetListen', href: LISTEN_LINK, hidden: '' }, 'Start listening');
+  ui.get = h('p', { class: 'meet-status', id: 'meetGet', hidden: '' },
+    'Nothing happened? Smile & Wave for your computer does the listening: ',
+    h('a', { href: 'https://github.com/wildpoppyclub/Smile-and-wave/releases/latest', target: '_blank', rel: 'noopener' }, 'get the desktop app'),
+    ', open it once, then press Start listening again.');
+  ui.listen.addEventListener('click', () => {
+    ui.asked = Date.now();
+    ui.status.textContent = 'Starting Smile & Wave on your computer… If your browser asks, allow it to open Smile & Wave.';
+    setTimeout(() => { if (!ui.listen.hidden) ui.get.hidden = false; }, 12000);
+  });
+  ui.bar = h('div', { class: 'meet-bar', id: 'meetBar', role: 'region', 'aria-label': 'Google Meet' }, ui.listen, ui.stage, ui.status, ui.get);
   document.querySelector('header.head')?.after(ui.bar);
 }
 
@@ -195,7 +208,7 @@ async function sidePanel() {
   const paint = async () => {
     const id = await followedDocId();
     ui.stage.disabled = !client || !id;
-    ui.stage.hidden = !client;
+    ui.stage.hidden = !client || !ui.listen.hidden;
     return id;
   };
   globalThis.chrome?.storage?.onChanged?.addListener((changes, area) => {
@@ -250,6 +263,14 @@ async function sidePanel() {
 }
 
 const FIND_EVERY_MS = 8000;
+const FIND_SOON_MS = 2500; // just after Start listening: the call is about to appear
+
+/** No call is on: Start listening takes the place of Show the map to everyone. */
+function waiting(on) {
+  if (ui.listen) ui.listen.hidden = !on;
+  if (ui.stage && on) ui.stage.hidden = true;
+  if (!on && ui.get) ui.get.hidden = true;
+}
 
 async function findCall() {
   const web = globalThis.sawWeb;
@@ -259,7 +280,7 @@ async function findCall() {
     const me = await web.google.status(); // the sign-in dialog, once
     if (!me.connected) { say(me.error || 'Google sign-in isn’t set up.'); return; }
     for (;;) {
-      if (await followedDocId()) return; // linked another way meanwhile
+      if (await followedDocId()) { waiting(false); return; } // linked another way meanwhile
       let calls = [];
       try {
         calls = await web.findCalls();
@@ -270,9 +291,11 @@ async function findCall() {
         return;
       }
       const live = calls.find((c) => c.live);
-      if (live) { say(`Opening ${live.title || 'your call'}…`); follow(live.id); return; }
-      say(`No call is on for ${me.email} yet. It opens here by itself when Smile & Wave starts listening.`);
-      await new Promise((r) => setTimeout(r, FIND_EVERY_MS));
+      if (live) { waiting(false); say(`Opening ${live.title || 'your call'}…`); follow(live.id); return; }
+      waiting(true);
+      const justAsked = Date.now() - (ui.asked || 0) < 60000;
+      if (!justAsked) say(`Not listening to this call yet (${me.email}). Press Start listening.`);
+      await new Promise((r) => setTimeout(r, justAsked ? FIND_SOON_MS : FIND_EVERY_MS));
     }
   } catch (e) {
     say(String(e?.message || e));

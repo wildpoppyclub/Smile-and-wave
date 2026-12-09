@@ -7,6 +7,19 @@
 /** The Google Meet add-on's Marketplace listing (published privately to wildpoppy.ai). */
 export const MEET_ADDON_URL = 'https://workspace.google.com/marketplace/app/smile_wave/15879350240';
 
+/**
+ * The listing, opened as this Google account. Without it Google uses the
+ * browser's first account, and answers 400 when that one is outside the
+ * organization the add-on is published to.
+ */
+export function meetAddonUrl(email) {
+  const e = String(email || '').trim();
+  return /^[^\s@]+@[^\s@]+$/.test(e) ? `${MEET_ADDON_URL}?authuser=${encodeURIComponent(e)}` : MEET_ADDON_URL;
+}
+
+/** Opening this starts the desktop app listening (app/main.js registers the scheme). */
+export const LISTEN_LINK = 'smileandwave://listen';
+
 export const DEFAULT_JOIN_BASE_URL = 'https://wildpoppyclub.github.io/Smile-and-wave/join/';
 
 const MAX_BASE = 200; // keeps the invitation note well inside Drive's message limit

@@ -3,7 +3,7 @@
 // It also writes down your own microphone, keeps the live Google Doc of the
 // call, and connects Zoom/Teams and Google with one button.
 
-import { MEET_ADDON_URL } from '/extension/lib/join-link.js';
+import { meetAddonUrl } from '/extension/lib/join-link.js';
 import { speakWithChrome, stopChromeSpeech } from '/extension/lib/chrome-tts.js';
 import { MODELS, TTS_PROVIDERS, VOICE_CHARACTERS } from '/extension/lib/constants.js';
 import { MAP_ASKS_KEY, MAP_KEY, MAP_LIVE_KEY, mapStats, normalizeMap, statsLine } from '/extension/lib/enterprise-map.js';
@@ -1768,7 +1768,7 @@ function wire() {
   $('updateBtn').addEventListener('click', () => sawApp.updates.install());
   $('version').addEventListener('click', checkUpdates);
   $('addChrome').addEventListener('click', () => openWizard('chrome-open'));
-  $('meetAddonBtn').addEventListener('click', () => sawApp.openUrl(MEET_ADDON_URL));
+  $('meetAddonBtn').addEventListener('click', () => sawApp.openUrl(meetAddonUrl(google.email)));
   sawApp.google.onChange((g) => {
     google = { ...google, ...g };
     render();
@@ -1836,6 +1836,7 @@ function wire() {
 
   sawApp.onCommand(({ type }) => {
     if (type === 'toggle') return pipeline ? stop('user') : start();
+    if (type === 'listen') return pipeline ? undefined : start(); // from the Meet add-on's Start listening
     if (type === 'stop') return stop('user');
     if (type === 'pause' && pipeline && !session?.paused) return pipeline.pause();
     if (type === 'resume' && pipeline && session?.paused) return pipeline.resume();

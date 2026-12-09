@@ -2,7 +2,7 @@
   "name": "smile-and-wave",
   "productName": "Smile & Wave",
   "desktopName": "smile-and-wave.desktop",
-  "version": "1.6.12",
+  "version": "1.6.13",
   "private": true,
   "description": "Listens to calls and re-voices what the other side says in calm, polite language, in real time. Chrome extension and desktop app.",
   "author": "Wild Poppy Club",
@@ -30,6 +30,14 @@
   },
   "build": {
     "appId": "club.wildpoppy.smileandwave",
+    "protocols": [
+      {
+        "name": "Smile & Wave",
+        "schemes": [
+          "smileandwave"
+        ]
+      }
+    ],
     "productName": "Smile & Wave",
     "artifactName": "Smile-and-Wave-${version}-${os}-${arch}.${ext}",
     "compression": "maximum",

@@ -4,6 +4,7 @@
 /* Side panel: "Show the map to everyone", under the header. */
 .meet-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .meet-bar .btn[hidden] { display: none; }
+.meet-bar a.btn { text-decoration: none; }
 .meet-status { flex: 1 1 160px; min-width: 0; margin: 0; font-size: 12px; line-height: 1.4; color: var(--text-3); }
 .meet-signin-alt { margin-top: 8px; font-size: 12px; line-height: 1.45; color: var(--text-3); }
 .meet-signin-alt a { color: var(--text-2); }

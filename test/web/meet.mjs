@@ -133,13 +133,16 @@ async function main() {
     // Signed in with no call on: it waits, and asks for nothing.
     call.drive.liveCalls = false;
     await signIn(side);
-    await side.waitForFunction(() => /No call is on/.test(document.getElementById('meetStatus')?.textContent || ''), null, { timeout: 10000 }).catch(() => {});
-    check(/No call is on for .+@/.test(await text(side, '#meetStatus')), `side panel: signed in with no call on, it says so and waits (${await text(side, '#meetStatus')})`);
+    await side.waitForFunction(() => /Not listening to this call yet/.test(document.getElementById('meetStatus')?.textContent || ''), null, { timeout: 10000 }).catch(() => {});
+    check(/Not listening to this call yet \(.+@/.test(await text(side, '#meetStatus')), `side panel: signed in with no call on, it says so (${await text(side, '#meetStatus')})`);
+    const listen = await side.$eval('#meetListen', (a) => ({ hidden: a.hidden, href: a.getAttribute('href'), text: a.textContent }));
+    check(!listen.hidden && listen.href === 'smileandwave://listen' && listen.text === 'Start listening', `side panel: Start listening opens the desktop app (${JSON.stringify(listen)})`);
     check(!(await side.$eval('#followDialog', (d) => d.open)), 'side panel: no link is asked for');
     await shot(side, 'meet-side-waiting-360');
     // The host's call starts: it opens by itself.
     call.drive.liveCalls = true;
     await followed(side);
+    check(await side.$eval('#meetListen', (el) => el.hidden), 'side panel: once the call is on, Start listening is gone');
     await side.waitForSelector('#callNotes .notes-sec h3', { timeout: 15000 });
     check((await side.$$eval('#callNotes .notes-sec h3', (els) => els.map((e) => e.textContent))).includes('Summary'), 'side panel: the followed call’s AI notes show');
     check(await side.$eval('#panes', (e) => getComputedStyle(e).display !== 'none'), 'side panel: the phone layout (the pane bar shows)');

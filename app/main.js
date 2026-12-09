@@ -441,6 +441,24 @@ function showControl() {
   controlWin.focus();
 }
 
+// A link that starts the app listening: smileandwave://listen. The Google Meet
+// add-on's "Start listening" button opens it, so a call is started from inside
+// the call. Windows and Linux pass it as an argument (to this copy when it is
+// the first, else through second-instance); macOS sends open-url.
+const LISTEN_SCHEME = 'smileandwave';
+const isListenLink = (a) => /^smileandwave:\/\/listen(?![\w-])/i.test(String(a || ''));
+let listenWanted = process.argv.some(isListenLink);
+
+/** Start listening once the main window can hear it (asked again while it loads: 'listen' does nothing twice). */
+function listenNow() {
+  listenWanted = false;
+  if (!controlWin || controlWin.isDestroyed()) createControlWindow();
+  const go = () => sendCommand('listen');
+  if (controlWin.webContents.isLoading()) controlWin.webContents.once('did-finish-load', go);
+  else go();
+  for (const ms of [1500, 4000]) setTimeout(go, ms);
+}
+
 function sendCommand(type) {
   if (controlWin && !controlWin.isDestroyed()) controlWin.webContents.send('app:command', { type });
 }
@@ -975,7 +993,16 @@ function registerIpc() {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', showControl);
+  app.on('second-instance', (_e, argv) => {
+    if ((argv || []).some(isListenLink)) listenNow(); // from the call: start, without taking the screen
+    else showControl();
+  });
+  app.on('open-url', (e, url) => {
+    if (!isListenLink(url)) return;
+    e.preventDefault();
+    if (app.isReady() && controlWin) listenNow();
+    else listenWanted = true;
+  });
 
   app.whenReady().then(async () => {
     await loadStore();
@@ -991,6 +1018,10 @@ if (!app.requestSingleInstanceLock()) {
     tray = new Tray(nativeImage.createFromPath(path.join(ROOT, 'app', 'assets', process.platform === 'darwin' ? 'trayTemplate.png' : 'tray.png')));
     tray.on('click', showControl);
     updateTray();
+    // Windows keeps this per user (HKCU); a development copy needs its script named too.
+    if (app.isPackaged) app.setAsDefaultProtocolClient(LISTEN_SCHEME);
+    else if (process.argv[1]) app.setAsDefaultProtocolClient(LISTEN_SCHEME, process.execPath, [path.resolve(process.argv[1])]);
+    if (listenWanted) listenNow();
     if (!globalShortcut.register(SHORTCUT, () => sendCommand('toggle'))) console.warn(`Shortcut ${SHORTCUT} is taken by another app.`);
     await setUpUpdates().catch((e) => console.warn('Updates are off:', e.message));
     setTimeout(checkForUpdates, process.env.SAW_UPDATE_FAKE ? 1500 : 15000);

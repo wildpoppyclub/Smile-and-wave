@@ -377,13 +377,16 @@
           </div>
           <div class="row conn" id="connMeet">
             <span class="conn-dot" aria-hidden="true"></span>
-            <span class="conn-text"><strong>Google Meet add-on</strong><small>wildpoppy.ai: follow calls inside Meet, no install</small></span>
+            <span class="conn-text"><strong>Google Meet add-on</strong><small id="connMeetState">wildpoppy.ai: follow calls inside Meet, no install</small></span>
             <button id="meetAddonBtn" class="btn btn-secondary btn-small" type="button" title="Install it from the Google Workspace Marketplace, once">Get it</button>
           </div>
-          <label class="row" id="notesRow" hidden>
-            <span class="row-label">Write each call into a Google Doc</span>
-            <input type="checkbox" id="liveNotes" class="switch" />
-          </label>
+          <!-- Your other Google accounts that every call is shared with, so the add-on can open calls as them. -->
+          <ul id="meetAccounts" class="meet-accounts" aria-label="Google accounts your calls are shared with for Google Meet" hidden></ul>
+          <!-- A row, not a label: only the switch itself turns it on or off, never a click on the words. -->
+          <div class="row" id="notesRow" hidden>
+            <span class="row-label" id="notesLabel">Write each call into a Google Doc</span>
+            <input type="checkbox" id="liveNotes" class="switch" aria-labelledby="notesLabel" />
+          </div>
         </div>
         <button id="connectAll" class="btn btn-primary btn-block" type="button" hidden>Connect Zoom, Teams &amp; Google</button>
         <p id="connectError" class="msg error" role="alert" hidden></p>
@@ -404,10 +407,12 @@
           <button id="mapOpenAll" class="link" type="button">Open workspace</button>
         </div>
         <div class="rows card">
-          <label class="row conn" id="mapRow">
-            <span class="conn-text"><strong>Map the business as people talk</strong><small id="mapSummary"></small></span>
-            <input type="checkbox" id="mapOn" class="switch" />
-          </label>
+          <!-- A row, not a label: only the switch turns the map on or off. The line under the title
+               (what the map holds) is a button that opens the workspace, so a click on it can't switch the map off. -->
+          <div class="row conn" id="mapRow">
+            <span class="conn-text"><strong id="mapLabel">Map the business as people talk</strong><button type="button" id="mapSummary" class="conn-link"></button></span>
+            <input type="checkbox" id="mapOn" class="switch" aria-labelledby="mapLabel" />
+          </div>
         </div>
       </section>
 

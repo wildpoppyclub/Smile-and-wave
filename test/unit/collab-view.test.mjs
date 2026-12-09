@@ -4,7 +4,7 @@ import {
   MAX_FACES, FOLLOW_KEY, initials, avatarHue, personHue, personTitle, faces, relTime, fullTime, lastActivity, threadGroups, isNewTo,
   unseenCount, newestActivity, replyAction, commentTarget, targetLabel, shareRows, shareMessage, isEmail, notesStatus,
   keepSelection, isDocsUrl, parseFollowLink, followOf, linkPlan, hostName, hasSnapshot, followBanner,
-  shareCopy, hostQuiet, STALE_MS,
+  shareCopy, hostQuiet, STALE_MS, mapOffView, MAP_START_MS,
 } from '../../extension/map/collab-view.js';
 import { snapshotParts, sharedSource, callSource, SNAPSHOT_KEYS } from '../../extension/map/workspace-source.js';
 import { buildSnapshot } from '../../extension/lib/workspace-share.js';
@@ -274,6 +274,9 @@ test('the following banner says who, which call and how it is going', () => {
   assert.equal(b.note, 'Waiting for Priya Shah to share the call…');
   b = followBanner({ follow, state: { status: 'live', people: [], snapshot: null }, google: ok });
   assert.equal(b.note, 'Waiting for the host to share the call…');
+  // A new workspace doc names its call notes before anything is shared: the call's name shows while waiting.
+  b = followBanner({ follow, state: { status: 'live', people: [], snapshot: { v: 1, kind: 'saw-workspace', at: 0, doc: { id: NOTES_ID, title: 'Call notes · 7 Dec' } } }, google: ok });
+  assert.deepEqual([b.title, b.note, b.kind], ['Call notes · 7 Dec', 'Waiting for the host to share the call…', '']);
   b = followBanner({ follow, state: { status: 'live', people, snapshot, notes: { title: 'Doc title' } }, google: ok });
   assert.deepEqual(b, { who: 'Following Priya Shah’s call', title: 'Call notes · 7 Dec', note: '', kind: '' });
   b = followBanner({ follow, state: { status: 'live', people, snapshot, error: 'Could not refresh: offline.' }, google: ok });
@@ -393,6 +396,8 @@ test('a followed call as the page’s snapshot keys', () => {
 test('nothing shared yet: an empty call', () => {
   const empty = { map: null, live: null, callView: null, lastNotes: '', transcript: [] };
   assert.deepEqual(snapshotParts(linkState({ v: 1, kind: 'saw-workspace', at: 0 })), empty);
+  // A new workspace doc names its call notes doc from the start (at: 0): still nothing of the call to show.
+  assert.deepEqual(snapshotParts(linkState({ v: 1, kind: 'saw-workspace', at: 0, doc: { id: NOTES_ID, url: docUrl(NOTES_ID), title: 'Call notes · 7 Dec' } })), empty);
   assert.deepEqual(snapshotParts(linkState(null)), empty);
   assert.deepEqual(snapshotParts(null), empty);
   // A snapshot without this call's map still shows its notes and lines.
@@ -465,4 +470,74 @@ test('callSource: the followed call while following, else this device’s own', 
   assert.equal(callSource({ follow: null, subscribe }).kind, 'local');
   assert.equal(callSource({ follow: { link: docUrl(NOTES_ID) }, subscribe: null }).kind, 'local');
   assert.equal(callSource({ follow: { link: docUrl(NOTES_ID) }, subscribe }).kind, 'shared');
+});
+
+// ---------- a call nothing is mapping ----------
+
+test('followers are told when the host’s map isn’t running, from what the snapshot already says', () => {
+  const now = at(14, 10);
+  const liveCall = { state: 'live', startedAt: at(14, 5), title: 'Call · 7 Dec', host: 'meet.google.com', discussionId: 'd-live', notes: true };
+  const told = (s) => {
+    const p = snapshotParts(linkState(s));
+    return mapOffView({ callView: p.callView, live: p.live, following: true, now });
+  };
+  // The map is running: something mapped, or nothing yet.
+  assert.equal(told(snap(now)), null);
+  assert.equal(told(snap(now, { live: { discussionId: 'd-live', state: 'listening', message: '', at: now } })), null);
+  // A desktop host whose map is off shares no map and no map state: the call is live all the same.
+  const off = told(snap(now, { map: null, live: null }));
+  assert.deepEqual(off, {
+    pill: 'Listening · map off',
+    title: 'The host’s map is off',
+    text: 'The host’s enterprise map isn’t on for this call, so nothing is being mapped. The notes and the transcript still update.',
+    settings: null,
+  });
+  // The extension host, switched off mid-call, goes on sharing the map as it was, with a state that ended.
+  assert.deepEqual(told(snap(now, { live: { discussionId: 'd-live', state: 'ended', message: '', at: now } })), off);
+  // Said from the first snapshot (the host's map is up before it shares anything), and while paused.
+  assert.deepEqual(told(snap(at(14, 5) + 1000, { map: null, live: null })), off);
+  assert.deepEqual(told(snap(now, { map: null, live: null, call: { ...liveCall, state: 'paused' } })), off);
+  // A host without AI notes (no Claude key runs neither): only the transcript is still moving.
+  assert.equal(told(snap(now, { map: null, live: null, call: { ...liveCall, notes: false } })).text,
+    'The host’s enterprise map isn’t on for this call, so nothing is being mapped. The transcript still updates.');
+  // Once the call has ended, or before anything is shared, there is nothing to say.
+  assert.equal(told(snap(now, { map: null, live: null, call: { ...liveCall, state: 'ended', endedAt: now } })), null);
+  assert.equal(told({ v: 1, kind: 'saw-workspace', at: 0 }), null);
+  assert.equal(told(null), null);
+});
+
+test('the host’s own page says why its map isn’t running: off, no Claude key, or not started', () => {
+  const started = at(14, 5);
+  const callView = { state: 'live', startedAt: started, discussionId: '' };
+  const later = started + MAP_START_MS;
+  const say = (o) => mapOffView({ callView, live: null, now: later, ...o });
+  // A call's map starts a moment after the call: in its first seconds nothing is said yet.
+  assert.equal(say({ own: { on: false, keyed: true }, now: later - 1 }), null);
+  const off = say({ own: { on: false, keyed: true } });
+  assert.deepEqual([off.pill, off.title, off.settings], ['Listening · map off', 'The map is off', { hash: 'map', text: 'Open enterprise map settings' }]);
+  assert.equal(off.text, 'The enterprise map is off, so this call isn’t being mapped. Turn it on in Settings ▸ Enterprise map.');
+  // Switched on but without its key, "turn it on" would be a dead end.
+  const key = say({ own: { on: true, keyed: false } });
+  assert.deepEqual([key.pill, key.title, key.settings], ['Listening · map off', 'The map needs a Claude key', { hash: 'setup', text: 'Open API key settings' }]);
+  assert.equal(key.text, 'This call isn’t being mapped: the enterprise map needs a Claude key. Add one in Settings ▸ API keys.');
+  assert.equal(say({ own: { on: false, keyed: false } }).title, 'The map is off', 'the switch first: the key matters once it is on');
+  // On, with a key, and still not running (it didn't start), or the settings aren't read yet.
+  for (const own of [{ on: true, keyed: true }, null]) {
+    const v = say({ own });
+    assert.deepEqual([v.pill, v.title, v.settings.hash], ['Listening · map off', 'This call isn’t being mapped', 'map']);
+    assert.match(v.text, /Settings ▸ Enterprise map.*Settings ▸ API keys/);
+  }
+  assert.equal(say({ callView: { ...callView, state: 'paused' }, own: { on: false, keyed: true } }).title, 'The map is off', 'paused, it still isn’t being mapped');
+  // An earlier call's map state says nothing about this call; this call's own does.
+  const mine = { ...callView, discussionId: 'd-2' };
+  assert.equal(mapOffView({ callView: mine, live: { discussionId: 'd-1', state: 'updated' }, now: later }).pill, 'Listening · map off');
+  assert.equal(mapOffView({ callView: mine, live: { discussionId: 'd-2', state: 'ended' }, now: later }).pill, 'Listening · map off');
+  assert.equal(mapOffView({ callView: mine, live: { discussionId: 'd-2', state: 'listening' }, now: later }), null);
+  assert.equal(mapOffView({ callView: mine, live: { discussionId: 'd-2', state: 'error', message: 'No credit left.' }, now: later }), null, 'a map in trouble says so itself');
+  // No call on: nothing to say.
+  assert.equal(say({ callView: { ...callView, state: 'ended' } }), null);
+  assert.equal(say({ callView: null }), null);
+  assert.equal(mapOffView(), null);
+  // None of it uses a dash for a pause (house style for words on screen).
+  for (const v of [off, key, say({ own: null }), mapOffView({ callView, live: null, following: true })]) assert.doesNotMatch(`${v.pill} ${v.title} ${v.text} ${v.settings?.text || ''}`, /[—–]/);
 });

@@ -48,8 +48,10 @@ export async function pageGoogle({ docsBase, driveBase } = {}) {
   const web = globalThis.sawWeb;
   const bases = { ...(docsBase ? { docsBase } : {}), ...(driveBase ? { driveBase } : {}) };
   if (web?.google) {
-    // The join page (web/web-shim.js): Google Identity Services in this tab.
-    // status() waits until the person has signed in; it never stores a token.
+    // The join page and the Google Meet add-on's pages (web/web-shim.js): Google
+    // Identity Services in this tab. status() waits until the person has signed
+    // in. The join page holds its token in memory only; the Meet pages also keep
+    // it in the tab's sessionStorage, for up to an hour (see web-shim.js).
     const st = await web.google.status();
     if (!st?.connected) throw new Error(st?.error || 'Sign in with Google to follow this call.');
     const getToken = async ({ force = false } = {}) => {

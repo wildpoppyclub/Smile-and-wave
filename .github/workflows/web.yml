@@ -51,6 +51,8 @@ jobs:
           # The client ID (not a secret) is in web/config.json; the variable, when set, overrides it.
           node scripts/build-web.mjs dist-web
           [ -f dist-web/join/index.html ] || { echo "::error::dist-web/join/index.html is missing"; ls -R dist-web | head -50; exit 1; }
+          # The window the Meet side panel's Start listening opens: without it the button opens a "not found" page.
+          [ -f dist-web/web/listen.html ] || { echo "::error::dist-web/web/listen.html is missing"; ls -R dist-web | head -50; exit 1; }
 
       - uses: actions/upload-pages-artifact@v3
         with:

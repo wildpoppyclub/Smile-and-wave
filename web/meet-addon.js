@@ -14,9 +14,22 @@
 // follows the call. Which call: the link's fragment (#<doc id>, as on the join
 // page), else the activity's starting state, else the call linked earlier in
 // this meeting (kept per getMeetingInfo().meetingId in this browser's
-// storage, which Chrome keys to meet.google.com for an iframe), else it asks:
-// "Paste the call's Google Doc link". "Show the map to everyone" starts an
-// activity: every participant's main stage opens main-stage.html#<doc id>.
+// storage, which Chrome keys to meet.google.com for an iframe). Whichever it
+// starts on, the call that is on now for this Google account takes over
+// (findCall: sawWeb.findCalls() in web-shim.js, asked every few seconds for as
+// long as the panel is open). While no call is on, "Start listening" starts the
+// desktop app. "Show the map to everyone" starts an activity: every
+// participant's main stage opens main-stage.html#<doc id>.
+//
+// Start listening never takes this frame anywhere. Meet lets the add-on's frame
+// show nothing but https pages of the add-on's own origins, and a link to the
+// desktop app in here replaces the whole panel with the browser's "This content
+// is blocked" page. So the button opens a small window of our own, listen.html
+// (listen.js), with the signed-in address and the meeting's code after its #,
+// and that page hands the app's link to the browser. It does so by itself only
+// for a window this panel vouches for (vouch()). Nothing in this module knows
+// that link, sets location (but its own #<doc id>), or makes a link or a frame
+// that leads anywhere but an https page.
 //
 // Main stage: the same page with the map large and the call column hidden.
 //
@@ -26,7 +39,6 @@
 // test/web/meet.mjs routes that URL to a stand-in with the same functions.
 
 import { docIdFromLink } from '../lib/gdocs.js';
-import { LISTEN_LINK } from '../lib/join-link.js';
 import { FOLLOW_KEY } from '../map/collab-view.js';
 import { h } from '../map/dom.js';
 
@@ -34,6 +46,10 @@ export const MEET_SDK_VERSION = '1.2.0';
 export const MEET_SDK_URL = `https://www.gstatic.com/meetjs/addons/${MEET_SDK_VERSION}/meet.addons.js`;
 const CALLS_KEY = 'sawMeetCalls'; // { [meetingId]: { doc, at } }, newest few only
 const KEEP_CALLS = 20;
+// The Start listening window: our own page beside this one, in a small window of its own.
+const LISTEN_PAGE = '../web/listen.html';
+const LISTEN_WINDOW = 'popup,width=560,height=660';
+const GET_APP = 'https://github.com/wildpoppyclub/Smile-and-wave/releases/latest';
 
 const meta = (name) => String(document.querySelector(`meta[name="${name}"]`)?.content || '').trim();
 const FRAME = meta('saw-meet-frame') === 'main-stage' ? 'main-stage' : 'side-panel';
@@ -133,23 +149,115 @@ async function connect() {
 
 const ui = {};
 
+const STARTING = 'Starting Smile & Wave on your computer… If the small window asks, choose Open Smile & Wave.';
+const FOLLOWING = 'Follow the call here, then put its map on everyone’s main stage.';
+
+/**
+ * The bar's line about finding the call. What it said last is kept, so that
+ * once the call is found only that gives way, not what another button has said
+ * since (the map is on the main stage; Meet refused).
+ */
+function say(text) {
+  ui.said = text;
+  // Written again unchanged, a screen reader would read it out again.
+  if (ui.status && ui.status.textContent !== text) ui.status.textContent = text;
+}
+
 function buildBar() {
   ui.stage = h('button', { type: 'button', class: 'btn btn-primary btn-small', id: 'meetStage', disabled: '' }, 'Show the map to everyone');
   ui.status = h('p', { class: 'meet-status', id: 'meetStatus', role: 'status', 'aria-live': 'polite' }, 'Connecting to Google Meet…');
-  // Starts the desktop app listening to this call (it opens smileandwave://listen;
-  // a real link, so the browser treats the click as the person's own).
-  ui.listen = h('a', { class: 'btn btn-primary btn-small', id: 'meetListen', href: LISTEN_LINK, hidden: '' }, 'Start listening');
-  ui.get = h('p', { class: 'meet-status', id: 'meetGet', hidden: '' },
-    'Nothing happened? Smile & Wave for your computer does the listening: ',
-    h('a', { href: 'https://github.com/wildpoppyclub/Smile-and-wave/releases/latest', target: '_blank', rel: 'noopener' }, 'get the desktop app'),
+  // Starts the desktop app listening to this call. A button, never a link to
+  // the app: its click opens the Start listening window (startListening).
+  ui.listen = h('button', { type: 'button', class: 'btn btn-primary btn-small', id: 'meetListen', hidden: '' }, 'Start listening');
+  // The way round a window the browser didn't open: a plain link to the same
+  // page. rel="opener", so that page knows this panel sent it (a
+  // target="_blank" link has no opener otherwise) and can say it is there.
+  ui.listenTab = h('a', { href: LISTEN_PAGE, target: '_blank', rel: 'opener', id: 'meetListenTab' }, 'open it in a new tab');
+  ui.blocked = h('p', { class: 'meet-status meet-more', id: 'meetListenBlocked', hidden: '' },
+    'If no Smile & Wave window opened, allow pop-ups for meet.google.com and press Start listening again, or ', ui.listenTab, '.');
+  // For a press that has brought no call after a while (started() words its
+  // first part, which names the signed-in address).
+  ui.getLead = h('span', {});
+  ui.get = h('p', { class: 'meet-status meet-more', id: 'meetGet', hidden: '' },
+    ui.getLead,
+    h('a', { href: GET_APP, target: '_blank', rel: 'noopener' }, 'Get the desktop app'),
     ', open it once, then press Start listening again.');
-  ui.listen.addEventListener('click', () => {
-    ui.asked = Date.now();
-    ui.status.textContent = 'Starting Smile & Wave on your computer… If your browser asks, allow it to open Smile & Wave.';
-    setTimeout(() => { if (!ui.listen.hidden) ui.get.hidden = false; }, 12000);
+  ui.listen.addEventListener('click', startListening);
+  // The tab it opens is vouched for as the window is (the link's href is its exact address).
+  ui.listenTab.addEventListener('click', () => { vouch(ui.listenTab.href); started(); });
+  // The Start listening window says it is there (this origin only). One that
+  // came from the plain link was not opened by window.open: its window is
+  // taken from the message, so that it can be closed too.
+  window.addEventListener('message', (e) => {
+    if (e.origin !== location.origin || e.data?.type !== 'saw-listen-here' || !e.source) return;
+    if (!ui.helper || ui.helper.closed) ui.helper = e.source;
+    // Whether the signed-in address could go to the app with the link (an
+    // address with an apostrophe can't): if not, the app asks nobody about
+    // sharing, and the hint doesn't say it will. A window that doesn't say: it could.
+    ui.passed = e.data.account !== false;
+    if (ui.live) closeHelper(); // the call is on already
   });
-  ui.bar = h('div', { class: 'meet-bar', id: 'meetBar', role: 'region', 'aria-label': 'Google Meet' }, ui.listen, ui.stage, ui.status, ui.get);
+  ui.bar = h('div', { class: 'meet-bar', id: 'meetBar', role: 'region', 'aria-label': 'Google Meet' }, ui.listen, ui.stage, ui.status, ui.blocked, ui.get);
   document.querySelector('header.head')?.after(ui.bar);
+}
+
+/** The Start listening window's address. Who asks and for which meeting go after the #: they never reach a server. */
+function listenPageUrl() {
+  const u = new URL(LISTEN_PAGE, location.href);
+  u.search = ''; // our own page only: none of Meet's parameters go along
+  const q = new URLSearchParams();
+  if (ui.me) q.set('as', ui.me);
+  if (ui.meetingCode) q.set('m', ui.meetingCode);
+  u.hash = q.toString();
+  return u.href;
+}
+
+function closeHelper() {
+  const w = ui.helper;
+  ui.helper = null;
+  try { if (w && !w.closed) w.close(); } catch { /* gone already */ }
+}
+
+/**
+ * Vouch for the Start listening window about to open at `href`: a mark on this
+ * page's own window, which only a page of this site can read or write.
+ * listen.js asks for the app by itself only when its opener carries a mark for
+ * its own exact address, less than 30 s old, and takes it (one press, one
+ * window that asks). That its opener is a page of this site proves nothing: an
+ * opener is a window, and whoever opened a window can send their own to any
+ * page of this site first.
+ */
+function vouch(href) {
+  window.sawListenAsk = { href, at: Date.now() };
+}
+
+function startListening() {
+  const url = listenPageUrl();
+  ui.listenTab.href = url;
+  closeHelper(); // a fresh window each press: one that is already on that page would not ask for the app again
+  vouch(url);
+  // Opened here and now, in the click: after an await the browser would block it.
+  let win = null;
+  try { win = window.open(url, '_blank', LISTEN_WINDOW); } catch { win = null; }
+  ui.helper = win;
+  // No window in hand is no proof that none opened (under some pages' opener
+  // policy the window opens and nothing is handed back). So the panel carries
+  // on as started, and says what to do in case there is none.
+  ui.blocked.hidden = Boolean(win);
+  started();
+}
+
+/** Start listening was pressed: say so, and look for the call more often for a while. */
+function started() {
+  ui.asked = Date.now();
+  say(STARTING);
+  setTimeout(() => {
+    if (ui.listen.hidden) return; // the call came
+    // The question about sharing comes only if the window could pass the address on (ui.passed).
+    const asks = ui.passed === false ? '' : `: the first time, it asks whether to share your calls with ${ui.me || 'this account'}`;
+    ui.getLead.textContent = `Nothing yet? Look at Smile & Wave on your computer${asks}. It needs Smile & Wave 1.6.14 or later (open the app and press Restart to update). No Smile & Wave on this computer? `;
+    ui.get.hidden = false;
+  }, HINT_MS);
 }
 
 // In Meet the follow dialog is how the call gets linked: say so.
@@ -211,6 +319,7 @@ async function sidePanel() {
     ui.stage.hidden = !client || (!id && !ui.listen.hidden);
     return id;
   };
+  ui.repaint = paint; // for waiting(): the two buttons take each other's place
   globalThis.chrome?.storage?.onChanged?.addListener((changes, area) => {
     if (area !== 'local' || !(FOLLOW_KEY in changes)) return;
     const id = docIdFromLink(changes[FOLLOW_KEY].newValue?.link || '') || '';
@@ -238,7 +347,11 @@ async function sidePanel() {
 
   try {
     ({ client } = await connect());
-    try { meetingId = String((await client.getMeetingInfo())?.meetingId || ''); } catch { meetingId = ''; }
+    try {
+      const info = await client.getMeetingInfo();
+      meetingId = String(info?.meetingId || '');
+      ui.meetingCode = String(info?.meetingCode || ''); // goes along with Start listening
+    } catch { meetingId = ''; }
     // Which call: the fragment (already followed), the activity, or the one linked in this meeting.
     let id = await followedDocId();
     if (!id) {
@@ -248,7 +361,7 @@ async function sidePanel() {
     } else {
       meetingCalls.set(meetingId, id);
     }
-    ui.status.textContent = id ? 'Follow the call here, then put its map on everyone’s main stage.' : 'Looking for your call…';
+    ui.status.textContent = id ? FOLLOWING : 'Looking for your call…';
   } catch (e) {
     ui.status.textContent = e?.message === 'not-in-meet'
       ? 'Open Smile & Wave from Google Meet’s Activities panel to show the map to everyone in a call.'
@@ -264,55 +377,109 @@ async function sidePanel() {
 }
 
 const FIND_EVERY_MS = 8000;
-const FIND_SOON_MS = 2500; // just after Start listening: the call is about to appear
+const FIND_SOON_MS = 2500; // just after Start listening, or while a call is starting: it is about to appear
+const ASKED_MS = 60000; // how long "just after Start listening" lasts
+// How long a call that was on may go unread (its doc couldn't be read) before
+// it counts as over: as long as it counts as on without a word from its host
+// (LIVE_MS in web-shim.js).
+const UNREAD_MS = 4 * 60 * 1000;
+const HINT_MS = 12000; // a press that has brought no call for this long gets the hint (#meetGet)
+const RETRY_MS = 5000; // after a search that failed; doubled each time it fails again,
+const RETRY_MAX_MS = 60000; // up to this
 
 /** No call is on: Start listening takes the place of Show the map to everyone. */
 function waiting(on) {
+  ui.live = !on;
   if (ui.listen) ui.listen.hidden = !on;
-  if (!on && ui.get) ui.get.hidden = true;
+  if (!on) {
+    if (ui.get) ui.get.hidden = true;
+    if (ui.blocked) ui.blocked.hidden = true;
+    closeHelper(); // the call is on: the Start listening window has done its job
+  }
+  ui.repaint?.();
 }
 
 async function findCall() {
   const web = globalThis.sawWeb;
   if (!web?.findCalls) { $('follow')?.click(); return; }
-  const say = (t) => { if (ui.status) ui.status.textContent = t; };
+  let me = null;
   try {
-    const me = await web.google.status(); // the sign-in dialog, once
-    if (!me.connected) { say(me.error || 'Google sign-in isn’t set up.'); return; }
-    for (;;) {
-      const now = await followedDocId();
-      let calls = [];
-      try {
-        calls = await web.findCalls();
-      } catch (e) {
-        // Drive refused (the box wasn't ticked, or the API is off): the link still works.
-        if (now) return;
-        say(`Couldn’t look for your call: ${String(e?.message || e)}`);
-        if (!$('followDialog')?.open) $('follow')?.click();
-        return;
-      }
+    me = await web.google.status(); // the sign-in dialog, once
+  } catch (e) {
+    say(String(e?.message || e));
+    return;
+  }
+  if (!me?.connected) { say(me?.error || 'Google sign-in isn’t set up.'); return; }
+  ui.me = me.email;
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  let fails = 0; // searches that failed, in a row
+  let offered = false; // the paste-a-link dialog: once
+  let startingSince = 0; // when a call was first seen starting
+  let seen = { ids: new Set(), at: 0 }; // the calls that were on at the last look that found one, and when
+  let unread = 0; // looks in a row that couldn't read the call that was on
+  // The panel never stops looking. A call lasts an hour, the search runs every
+  // few seconds, and one that fails (offline for a moment, Google busy, the
+  // sign-in on its way out) must not leave the panel deaf to the next call.
+  for (;;) {
+    let wait = FIND_EVERY_MS;
+    const now = await followedDocId();
+    try {
+      const calls = await web.findCalls();
+      fails = 0;
       const lives = calls.filter((c) => c.live);
-      if (lives.length) {
+      // The call the bar shows as on could not be read this time (Google
+      // busy, the network gone for a moment): that is no sign it has ended.
+      const unsure = !lives.length && ui.live === true && Date.now() - seen.at < UNREAD_MS
+        && calls.some((c) => c.state === 'unread' && (c.id === now || seen.ids.has(c.id)));
+      unread = unsure ? unread + 1 : 0;
+      if (unsure) {
+        // The bar and its line stay as they are; look again soon (then at the usual pace).
+        wait = unread > 1 ? FIND_EVERY_MS : FIND_SOON_MS;
+      } else if (lives.length) {
+        seen = { ids: new Set(lives.map((c) => c.id)), at: Date.now() };
         waiting(false);
+        startingSince = 0;
         // The call that is on now wins over one linked or remembered earlier
         // (it may have ended, or be another account's). One of several live
         // calls that is already open stays.
         if (!lives.some((c) => c.id === now)) {
           say(`Opening ${lives[0].title || 'your call'}…`);
           follow(lives[0].id);
-        } else if (/^(Opening|Starting|Not listening|Looking)/.test(ui.status.textContent)) {
-          say('Follow the call here, then put its map on everyone’s main stage.');
+        } else if (ui.status.textContent === ui.said || /^Looking/.test(ui.status.textContent)) {
+          say(FOLLOWING);
         }
-        await new Promise((r) => setTimeout(r, FIND_EVERY_MS));
-        continue;
+      } else {
+        waiting(true);
+        const justAsked = Date.now() - (ui.asked || 0) < ASKED_MS;
+        // Its doc is there with nothing from the host in it yet: the app has only just begun.
+        const starting = calls.some((c) => c.state === 'starting');
+        startingSince = starting ? startingSince || Date.now() : 0;
+        if (starting) say('Smile & Wave is starting this call…');
+        else if (justAsked) say(STARTING);
+        // Only of a call this account's search knows: one opened by a link may be on without being listed.
+        else if (now && calls.some((c) => c.id === now)) say('That call has ended. Press Start listening for this one.');
+        else say(`No call is on for ${me.email} yet.`);
+        // Soon again while the call is about to appear (not for ever: a doc may be left with nothing in it).
+        if (justAsked || (starting && Date.now() - startingSince < ASKED_MS)) wait = FIND_SOON_MS;
       }
-      waiting(true);
-      const justAsked = Date.now() - (ui.asked || 0) < 60000;
-      if (!justAsked) say(now ? `The call shown has ended. Press Start listening for this one (${me.email}).` : `Not listening to this call yet (${me.email}). Press Start listening.`);
-      await new Promise((r) => setTimeout(r, justAsked ? FIND_SOON_MS : FIND_EVERY_MS));
+    } catch (e) {
+      fails += 1;
+      // Nothing says a call is on: Start listening stays within reach.
+      if (ui.live !== true) waiting(true);
+      const refused = Boolean(e?.scope); // Google Drive itself, at sign-in (a box left unticked)
+      // Said once: say() leaves a line that hasn't changed alone. A press of
+      // Start listening keeps its own line for its minute.
+      const pressed = ui.said === STARTING && Date.now() - (ui.asked || 0) < ASKED_MS;
+      if (!pressed) say(`Couldn’t look for your call${refused ? '' : ', trying again'}: ${String(e?.message || e)}`);
+      // Refused, looking again can't help until the person signs in afresh, and
+      // the call's link still works: ask for it, once.
+      if (refused && !offered && !now) {
+        offered = true;
+        if (!$('followDialog')?.open) $('follow')?.click();
+      }
+      wait = refused ? RETRY_MAX_MS : Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** (fails - 1));
     }
-  } catch (e) {
-    say(String(e?.message || e));
+    await pause(wait);
   }
 }
 

@@ -14,6 +14,14 @@ Drive APIs that live notes already use, with the same Google sign-in:
 |---|---|---|---|
 | Chrome extension | `documents`, `drive.file` | yes | yes |
 | Desktop app | `drive.file` | yes | no: it may only open docs it made |
+| Browser join page, Google Meet add-on | `documents`, `drive.metadata.readonly` | no | yes |
+
+The web pages ask for both scopes at sign-in (`WEB_SCOPES` in
+`web/web-shim.js`). `documents` reads and writes the two docs of a call, the
+person's own or one shared with them; `drive.metadata.readonly` is used only by
+the Google Meet add-on's side panel, to find the call that is on by the
+workspace doc's name (see
+[The Google Meet add-on](#the-google-meet-add-on-finding-the-call-and-starting-the-app)).
 
 ## Two docs per call
 
@@ -33,7 +41,7 @@ only by its owner:
 | Named range | Written by | Holds |
 |---|---|---|
 | `saw-host` | the host | the snapshot of the call (`kind: "saw-workspace"`) |
-| `saw-here-<person id>` | each person with edit access who has the workspace open | `{ name, role, at, left? }` (`kind: "saw-here"`) |
+| `saw-here-<person id>` | each person with edit access who has the workspace open | `{ name, role, at, asks?, left? }` (`kind: "saw-here"`) |
 
 A part is created once, by appending a paragraph and naming its range
 (`appendRegionRequests`, sent with the revision it was read at). After that it
@@ -41,6 +49,15 @@ is rewritten with `replaceNamedRangeContent`, by name. So writers never read,
 change and write back each other's parts, and never clash. JSON is written on
 one line, with U+2028 and U+2029 escaped (`encodeRegion`), because a Google Doc
 would turn those into paragraph breaks.
+
+A new workspace doc names its call notes doc from the start: `createWorkspace`
+writes `saw-host` as `{ v: 1, kind: "saw-workspace", at: 0, doc: { id, url, title } }`
+(`workspaceTemplateRequests`). `at: 0` means the host has shared nothing yet,
+so whether a call has started is judged by `at > 0`, never by the notes doc's
+id being there. With it, `locateWorkspace` finds the call from the workspace
+doc's link before the first snapshot is written. (Before 1.6.14 the part held
+only `{ v, kind, at: 0 }` until the first snapshot.) The doc's name always ends
+with *Smile & Wave workspace*: the Google Meet add-on finds calls by it.
 
 Everything read from either doc was written by people with access to it. The
 page treats it as data: text is shown as text, never as markup, and the map is
@@ -77,11 +94,17 @@ desktop app's main window while a call with live notes is on.
 - Every 60 seconds the host checks that `saw-host` is still there (and makes it
   again if someone deleted it in Google Docs) and gives the workspace doc the
   same sharing as the notes doc (`mirrorSharing`). If the workspace doc is gone
-  or the host lost access, it stops and says so.
-- After an error it waits longer each time (5, 10, 20 seconds and so on, up to
-  five minutes). Its trouble goes to the host: the extension's call page shows
-  it once, and the workspace page puts a dot on **Share** (`callView.doc.trouble`)
-  and says why in the Share dialog until a write gets through again.
+  or the host lost access to it (its own read or write answers 403 or 404), it
+  stops and says so. A sharing mirror that fails is not that: Drive also
+  answers 403 when it is asked too often, which says nothing about the
+  workspace doc. The mirror is tried again at the next check, a minute later,
+  and the call goes on being published meanwhile. (Before 1.6.14 a 403 or 404
+  from the mirror stopped the publishing for the rest of the call.)
+- After an error it waits longer each time: 4, 8, 16 and 32 seconds, then a
+  minute, and it tries again at its next 6-second turn after that. Its trouble
+  goes to the host: the extension's call page shows it once, and the workspace
+  page puts a dot on **Share** (`callView.doc.trouble`) and says why in the
+  Share dialog until a write gets through again.
 
 Turning off *Let the people I share the notes with follow the call*
 (`liveNotesWorkspace`) skips the workspace doc altogether.
@@ -96,15 +119,48 @@ the page never sees a refresh token.
 
 **Following.** `locateWorkspace(link)` takes the link to either doc and finds
 the other one. A follower reads the workspace doc every 5 seconds while the page
-is on screen; the host's own page, which has the call locally, reads it every 15
-seconds, only to see who is here. Hidden pages read every 30 seconds. Once the
+is on screen; the host's own page, which has the call locally, reads it every 6
+seconds (`hostMs`), only to see who is here and what the followers ask the map
+(the `asks` in their parts). Hidden pages read every 30 seconds. Once the
 snapshot says the call ended, the workspace doc is read every 30 seconds (only
-who is here still changes) and the notes doc every 10, slowing to once a minute
-while nothing in it changes. Each read job runs on its own timer
+who is here still changes; every 2 minutes while the page is hidden) and the
+notes doc every 10, slowing to once a minute while nothing in it changes. Each read job runs on its own timer
 (`WorkspaceLink.loop`) and backs off after errors (`backoff`, up to five
 minutes). A follower whose snapshot hasn't changed for 150 seconds during a
 live or paused call is told the host's Smile & Wave has gone quiet (`hostQuiet`
 in `collab-view.js`); the heartbeat above makes that mean something.
+
+**A call that hasn't started yet.** A link can lead to a workspace doc with no
+call behind it yet: the doc is made in one request and filled in by the next,
+and Smile & Wave before 1.6.14 named the call notes only in its first
+snapshot. `WorkspaceLink.start()` tells such a doc (it has the host's part with
+no notes doc named, or no parts yet and a name ending *Smile & Wave workspace*)
+from a doc with nothing to follow. It stays `connecting` and looks again,
+waiting 5, 10 and 20 seconds between looks, and a last time at the one-minute
+mark (`SHARE_TIMING.startingMs`). Then it settles on `missing`, says *Nothing
+has been shared here yet: the host's Smile & Wave hasn't started this call.
+Open the link again once the call is on.*, and stops looking. A doc with no
+workspace at all is `missing` at once, as before. While it is still looking,
+hiding the page doesn't cancel the next look, and showing it again looks at
+once (`finding`, `startAgain`); the same now holds for the retry after a
+network error at the start. A workspace doc made by 1.6.14 or later is found
+straight away (see *Two docs per call*): its follower is `live` with a snapshot
+whose `at` is 0, and reads *Waiting for … to share the call…* until the first
+snapshot arrives.
+
+**A call nothing is mapping.** The snapshot already says whether the host's map
+is running: a call that is live or paused, whose map state is missing, `ended`
+or another discussion's, has no map (`mapOffView` in `collab-view.js`, the same
+test as the Ask bar's; no field was added for it). The title bar then reads
+*Listening · map off* (a paused call keeps *Paused*), and the five map views
+that would say "nothing yet" say so instead. A follower is told the host's map
+is off, and that the notes and the transcript still update (only the
+transcript, when the snapshot's `call.notes` says the host's AI notes are
+off). The host's own page says why (the map is switched off, it has no Claude
+key, or it isn't running) with a link to the right Settings section, from its
+own `enterpriseMap` setting and whether a Claude key is saved. On the host's
+own page nothing is said in the call's first 10 seconds (`MAP_START_MS`): there
+the map's state can arrive a moment after the call's.
 
 **Following from a browser.** A follower can also use the web build of the
 page (`dist-web/join/`, built by `scripts/build-web.mjs` and published on
@@ -114,6 +170,29 @@ Services in the browser (`window.sawWeb.google`, `web/web-shim.js`) instead of
 from an extension or app. Those tokens are short-lived and there is no refresh
 token: when one runs out, the page asks Google for another, and shows its
 sign-in dialog again if the browser blocks that.
+
+On the join page a token lives in memory only. The Google Meet add-on's pages
+(the ones built with a `saw-meet-frame` meta tag) also keep it for the browser
+tab, because Meet makes the side panel's page anew each time the panel is
+opened: `sessionStorage["sawWebSession"] = { v: 1, client, token, exp, email, name }`,
+never `localStorage`, and nothing that renews itself. A page takes it up at
+load unless it runs out within a minute or was made for another client ID, and
+clears it otherwise. **Switch account** clears it before the reload. Google is
+not asked to revoke the token: Google's revoke ends everything the account
+granted this OAuth app (every scope, and by Google's rules for clients of one
+Cloud project possibly the desktop app's sign-in too, in the middle of a call),
+not this one token, which runs out by itself within the hour. A page drops the
+kept copy when Google refuses its token (a 401, or no Google Drive at sign-in),
+but only while that copy is still the page's own token (`kept.drop`): the
+other frame of the tab may have kept a newer sign-in since, and dropping that
+would send it back to the sign-in dialog. A sign-in that comes without the
+Docs scope or without an address clears it outright. A token within a minute
+of running out is not used again, and the next one takes its place.
+The side panel and the main stage of one Meet tab share it: a `storage`
+listener reloads a frame when the other one signed out or signed in as someone
+else. Where storage is blocked, the token stays in memory. Any page of this
+origin running in that tab could read the kept token; the Start listening
+window (below) removes the copy a browser may hand it.
 
 **Lost access.** When a doc that was readable answers 403 or 404 (the host
 stopped sharing, or deleted it), the link says so once, clears what it showed of
@@ -175,6 +254,199 @@ layout makes them read-only there.
   closing; Electron would keep the window open without asking, so the desktop
   app only sends.
 
+## The Google Meet add-on: finding the call and starting the app
+
+The add-on (`web/meet-addon.js`, on top of the join page) runs in Meet's side
+panel and on its main stage. For how to use it, see the README's
+[Google Meet add-on](../README.md#google-meet-add-on).
+
+**Which call is on.** After sign-in the side panel asks `sawWeb.findCalls()`
+(`web/web-shim.js`) every 8 seconds, for as long as it is open:
+
+1. A Drive search by name (`drive.metadata.readonly`): Google Docs whose name
+   contains *Smile & Wave workspace*, not in the trash, the 10 most recently
+   changed. Only names that end with it count.
+2. Drive's dates say which docs changed lately, not which call is on: everyone
+   who has a call open keeps writing "I'm here" into its doc after it ended,
+   and a doc made a moment ago has no call in it yet. So each doc that changed
+   in the last 4 minutes (`LIVE_MS`) is read (`readWorkspace`), and its state
+   is the host's own word: `starting` (no snapshot yet, `at` still 0, or no
+   notes doc named), `live`, `paused` or `ended`. "Changed in the last 4
+   minutes" is by Google's clock: the search's own `Date` header (the page's
+   clock if it can't be read) against the docs' `modifiedTime`, so a computer
+   whose clock is off still finds the call. A doc that can't be read just now
+   is `unread`: not live this time round, and no sign that its call ended.
+3. A call is live when its state is `live` or `paused` and the host's
+   heartbeat keeps coming. The heartbeat is the snapshot's `at`, written at
+   least once a minute. Seen for the first time it counts from its own time
+   (never from the future); after that, from when this page saw it move
+   (`hostAlive`). Four minutes without it and the call is no longer on. So a
+   host whose clock is off neither flickers nor stays on after it stopped.
+
+The newest live call opens by itself, unless one of the live calls is open
+already. The call that is on wins over one opened by link or remembered for the
+meeting. With no live call the panel shows **Start listening** and says which
+case it is: *Smile & Wave is starting this call…*; for a minute after a press,
+*Starting Smile & Wave on your computer… If the small window asks, choose Open
+Smile & Wave.*; *That call has ended. Press Start listening for this one.*
+(only for a call this account's search lists); or *No call is on for <address>
+yet.* But while the bar shows a call as on, a look that finds no live call
+and can't read that call's doc (`unread`: the call open in the panel, or one
+that was live at the last look that found one) leaves the bar and its line as
+they are. It looks again after 2.5 seconds, then every 8, for at most 4
+minutes after the call was last seen on (`UNREAD_MS`, as long as `LIVE_MS`).
+So a moment's trouble at Google doesn't end the call in the panel.
+For 60 seconds after a press, and for at most 60 seconds while a call is
+starting, it looks every 2.5 seconds. Twelve seconds after a press that
+brought no call it adds a hint: look at the app (the first time, it asks
+whether to share), it needs 1.6.14 or later, or get the desktop app. The part
+about the question is left out when the Start listening window said that the
+address couldn't go into the link (below). A search that fails is said once
+and tried again after 5 seconds, doubling to a minute: the panel never stops
+looking. A 401 is retried once with a new token. A refused Drive scope (the
+box left unticked at sign-in) drops the kept sign-in, if it is still this
+page's own (see above), and opens the paste-a-link dialog, once, while no call
+is open. Such a search is tried again every minute.
+
+**Start listening never navigates the add-on's frame.** Meet lets that frame
+show only https pages of the add-on's own origins. A link to a custom scheme in
+it replaces the whole panel with the browser's "This content is blocked" page,
+which is what the 1.6.13 button did. So `#meetListen` is a button whose click
+calls `window.open` at once (no `await` before it) on a page of our own,
+`web/listen.html`, in a small window, with the panel's Google address and the
+meeting's code in the fragment:
+
+    …/web/listen.html#as=<address>&m=<meeting code>
+
+Never in a query string: a query reaches the web host's logs, a fragment
+doesn't. `meet-addon.js` doesn't know the app's link at all. When `window.open`
+hands nothing back, the panel shows a plain link to the same page
+(`rel="opener"`) and carries on as started, because under some pages' opener
+policy the window opens and no handle comes back.
+
+The Start listening window (`web/listen.js`) is a static page with a strict
+policy of its own (`default-src 'none'`, scripts and styles from this site
+only, nothing inline), and it does nothing inside a frame but offer a tab of
+its own. As written, `listen.html` holds no link to the app and shows only its
+title and *Opening Smile & Wave from this page needs JavaScript.*, which is
+true whether or not its script runs: in a frame sandboxed without scripts
+there is nothing to click that opens the app. The script gives the button its
+link and shows the rest, in a window of its own. It cleans the two values and
+builds the link with `buildListenLink`. An address `cleanAccount` refuses (one
+with an apostrophe, say) is left out of the link, and the window says
+*Smile & Wave can’t be told this Google account’s address, so it won’t ask to
+share your calls with it.*, without repeating the address.
+
+The panel vouches for the window it opens. Right before `window.open`, and
+when its plain link is clicked, it sets `window.sawListenAsk = { href, at }`
+on its own window: the window's exact address, and the time. Only a page of
+this site can read or write that. The window hands the link to the browser by
+itself only when its opener is a page of this site that carries a mark for the
+window's own address, less than 30 seconds old (`askedByPanel`, read in the
+same `try` as the origin check). It deletes that mark, so one press makes one
+window that asks, and it asks once, after its `load` event, and not on a
+reload. A same-origin opener is not enough by itself: an opener is a window,
+not a page, and whoever opened this window can send their own window to any
+page of this site before sending this one here. Opened any other way it shows
+its **Open Smile & Wave** button and waits for a click: a browser told to
+always allow this site to open Smile & Wave would otherwise start the app for
+any page that sent someone here. Its line about the account is then a warning,
+*This link asks Smile & Wave to share your calls with <address>. Go on only if
+that is your own Google account.*, and it doesn't say that it closes by
+itself. It has no `message` listener and keeps nothing. Every 2 seconds it
+posts `{ type: 'saw-listen-here', account }` to a same-origin opener, so a
+panel that holds no handle to it can take one from the message. `account` says
+whether the window had an address it could put into the link; when it is
+`false`, the panel's hint leaves out the question. The panel closes the window
+once a search finds a live call.
+
+**The link.** `smileandwave://listen?as=<address>&m=<meeting code>`, both parts
+optional, built and read only by `extension/lib/listen-link.js`.
+
+- `cleanAccount` keeps a plain ASCII address, in lower case (letters, digits
+  and `. _ + -` before the `@`, a dotted host name after it, 254 characters at
+  most), and `cleanMeeting` a short code of letters, digits, `-` and `_`.
+  Anything else becomes `''`.
+- `parseListenLink(link)` has two answers for a link that isn't right, and the
+  difference matters. A string that is not exactly a listen link (another
+  scheme or host, a path, a port, a user name, a `#`, a space or control
+  character, over 512 characters) is `null`: not ours, left alone. A listen
+  link whose details are in any way odd (an unknown key, a key twice, an empty
+  value, an address or code that isn't clean) is
+  `{ as: '', m: '', dropped: true }`: the app still takes it as a link with
+  no account (it starts listening if no call is on), keeps none of the details
+  (never half a link), and says that the account details could not be read.
+- `listenLinkFromArgv(argv)` reads it from a command line (Windows and Linux;
+  macOS sends `open-url`). Only arguments that begin with the scheme count, and
+  more than one of them drops the details.
+- `m` is a label nobody checked: nothing is decided by it.
+
+**In the desktop app.** Only the installed app registers the scheme
+(`claimsLink` in `app/listen-accounts.js`: packaged, with neither
+`SAW_USER_DATA` nor `SAW_NO_LINK=1` set), again on every start. On Windows `--`
+goes between the program and the link, so nothing inside a link can be read as
+a switch. `listenNow(link)` in `app/main.js` takes a link the operating system
+delivered:
+
+- It numbers the request and sends the main window
+  `{ type: 'listen', id, as, m, trusted, dropped }`, again after 1.5 and 4
+  seconds with the same id; the window takes each id once. `trusted` means `as`
+  is the connected Google account or an approved one, and the window is told
+  `as` only then. `unasked` is added when the account needs the question but
+  isn't asked about now (below): `'open'` or `'many'`, never the address.
+- With no call on, a link starts one whoever sent it, without waiting for any
+  answer. A paused call is resumed only by a trusted link: any other leaves it
+  paused, and the window says to press Resume. The window never starts from a
+  link while **Listen to** is a microphone (that is the test that rewrites
+  your own words). A hidden main window comes up without taking the keyboard.
+  Setup open over it steps aside (`uncoverForLink`) when a Deepgram key and
+  the cable are there, without being saved as closed, so unfinished setup
+  comes back at the next start. Then the window says what the link did.
+- Only for a trusted link does the window turn on live notes,
+  `liveNotesWorkspace` and `enterpriseMap` (saved), make the call's doc and, if
+  that has none, its workspace doc (`ensureWorkspace`), and share.
+- When `as` is a clean address, Google is connected, and `as` is neither the
+  connected account nor approved, the main process asks at once, in a system
+  dialog (`shareQuestion`): *Share your calls with <address>?*, with **Share**
+  and **Don't share**, the second being the default. No page can raise or
+  answer it, and no IPC channel adds an account (`meet:accounts` reads the
+  list, `meet:forget` shortens it). One question at a time: a link for the same
+  account while it is open is answered with it, and brings the main window,
+  with the question, to the front (`showControl`; never for another account).
+  A link for another account meanwhile is not asked about (`unasked: 'open'`),
+  and at most 5 different addresses are asked about in one run of the app
+  (`MAX_ASKED`; a sixth is `unasked: 'many'`). For either, the window adds a
+  sentence to its notice that says it didn't ask and what to do, without the
+  address, and keeps the notice 60 seconds instead of 20. It doesn't bring
+  itself forward for that: a page could keep doing so. A refusal isn't
+  remembered. On **Share** the account is stored and a trusted `listen`
+  command follows, marked `answered: true`. It turns the three settings on
+  and shares the call that is on, live or paused, but never starts or resumes
+  a call: with no call on it does nothing, and a paused call stays paused.
+- The list is `meet: { owner, accounts }` in the settings file
+  (`smile-and-wave.json`), beside `google`: at most 10 addresses, the newest
+  kept, never the owner's own. It belongs to the connected Google account: a
+  different account connecting clears it, and **Disconnect** keeps it (nothing
+  is shared while disconnected).
+
+Every call's two docs are shared with every approved account (`shareWithMeet`
+in `app/renderer/app.js`, through `shareWithAccount`, see *Sharing*): when the
+publisher's first snapshot gets through (every call, however it was started),
+when the list changes during a call, and after a trusted link. Once per call
+and account, and one run at a time (`shareChain`): two runs at once would write
+permissions to the same doc together, and Drive keeps only the last of changes
+made together. A refusal from Google doesn't stop the call. It is said in a
+notice that names the account, and the main window comes forward with it. The
+*Google Meet add-on* row then shows Google's message under that account, and
+the row's dot turns grey, until a later try gets through or the call ends
+(`meetRefused`). It is tried again only when a new trusted link asks. A call
+whose doc has no workspace doc is not shared this way. While live notes or
+following are off, the row says so, with a grey dot: *Not shared while live
+notes are off:* or *Not shared while following is off in Settings:*, like
+*Not shared while Google is not connected:*. No workspace doc is made for
+that: following stays the person's own choice. Long addresses in the row wrap
+rather than being cut short, so a look-alike can be told apart.
+
 ## Sharing
 
 `shareWorkspace` shares the notes doc (with the email, if asked) and then makes
@@ -188,6 +460,19 @@ workspace page every minute while it is open, and each time the host opens the
 Share dialog (`workspaceShares`). Link sharing and domain sharing are mirrored
 like people. A call without a workspace doc is shared as its notes doc only, and
 the dialog and the invitation say it can't be followed.
+
+`shareWithAccount(client, { notesId, workspaceId }, email)` is the share the
+desktop app makes by itself for the accounts approved for the Google Meet
+add-on (above). It never sends an email: it adds a `writer` permission on the
+notes doc with `addPermission` (`sendNotificationEmail=false`), then mirrors
+the workspace doc. The notes doc always goes first, because the mirror takes
+off the workspace doc whoever the notes doc lacks. It resolves to `'owner'`
+(the address owns the notes: nothing is written), `'had'` (the address already
+has the notes, with whatever role: the notes doc is left as it is and the
+workspace doc is mirrored) or `'shared'`, and rejects with Google's own error.
+If the mirror fails after the notes doc was shared, calling it again answers
+`'had'` and finishes the workspace doc, which is why the desktop app counts an
+account as done only when the call resolved.
 
 A call with a workspace doc also gets a **Join in the browser** link
 (`joinLink` in `extension/lib/join-link.js`): the join page's address, `#`, and
@@ -221,10 +506,15 @@ characters `share()` sends). The page's address is the `joinBaseUrl` setting
 |---|---|
 | `extension/lib/workspace-share.js` | the two docs, snapshots, `WorkspacePublisher`, `WorkspaceLink`, comments, sharing |
 | `extension/lib/team-notes.js` | finding *Your notes*, the stretches that changed, rebasing local typing |
-| `extension/lib/workspace-page.js` | Google for the workspace page in both apps, and who this person is |
+| `extension/lib/workspace-page.js` | Google for the workspace page in both apps and on the web pages, and who this person is |
 | `extension/lib/join-link.js` | the "Join in the browser" link and its base URL |
-| `extension/map/collab.js`, `collab-view.js` | the workspace's presence, Share, comments, team notes and Follow |
+| `extension/lib/listen-link.js` | the `smileandwave://listen` link: building it, and reading it from a link or a command line |
+| `extension/map/collab.js`, `collab-view.js` | the workspace's presence, Share, comments, team notes and Follow, and what a call nothing is mapping says |
 | `extension/map/workspace-source.js` | where the page's call comes from: this computer, or a followed snapshot |
+| `web/web-shim.js` | what the web pages need in place of the extension: Google sign-in in the page, the sign-in kept for a Meet tab, `findCalls` |
+| `web/meet-addon.js` | the Google Meet side panel and main stage: finding the call, **Start listening**, the map on the main stage |
+| `web/listen.html`, `web/listen.js` | the Start listening window |
+| `app/listen-accounts.js` | which copy of the desktop app takes the link, and the Google accounts calls are also shared with |
 
 `test/unit/workspace-share.test.mjs` runs hosts and followers against
 `test/mocks/fake-docs-client.mjs`: a fake Drive where each doc's sharing decides
@@ -241,3 +531,30 @@ with brackets. `test/map/preview.mjs` drives the workspace page itself in
 Chromium against a fake link (`test/map/fake-collab.mjs`). The extension's end-to-end test
 checks the workspace doc made with a real call, the published lines, sharing
 mirrored without a second email, and the final snapshot.
+
+What 1.6.14 added is covered too. `test/unit/workspace-share.test.mjs`: the
+template naming its notes doc, a follower who opens a workspace doc before its
+call has started (it keeps looking, is in once the host publishes, gives up
+after a while, and goes on looking when the page was hidden and shown again),
+a refused sharing mirror not ending the call for followers, and
+`shareWithAccount` (no email, the notes doc first, one permission each when it
+overlaps the host's own check). The fake Drive records whether a share sent an
+email (`notified`), so "no email" is checked, not assumed.
+`test/unit/collab-view.test.mjs` pins what a call nothing is mapping says.
+`test/unit/listen-link.test.mjs` covers the link (odd details, hostile command
+lines) and `test/unit/listen-accounts.test.mjs` which copy registers it, who is
+asked, why an account isn't (never by its address) and what Share and Stop
+sharing do. `test/unit/app-markup.test.mjs` pins what a link may start or
+resume in the main window and what the *Google Meet add-on* row says.
+`test/web/meet.mjs` (part of `npm run test:web`) runs the side panel inside a
+stand-in for Google Meet's page: Start listening opens the window and leaves
+the frame alone, the window asks for the app once and only for the panel's own
+press (not for another site, even one that first sent its own window to a page
+of this site), the sign-in is kept for the tab (Switch account sends Google no
+revoke request, and a refusal in one frame doesn't drop a newer sign-in the
+other kept), and which call counts as on (also when a read of the call's doc fails,
+or the computer's clock is five minutes fast). The desktop app's end-to-end
+test (`test/app/run-app-e2e.mjs`) hands the app Start listening links as the
+system would, to a second copy and to an app that isn't running, and checks who
+is asked, what is turned on, and that both docs go to an approved account with
+no email once the first snapshot is in.

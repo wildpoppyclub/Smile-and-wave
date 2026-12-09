@@ -1,0 +1,7 @@
+/* The Start listening window (listen.html, listen.js): our own page, in a window
+   of its own, that hands the desktop app's link to the browser. The look is the
+   site's front page (web.css, body.landing). */
+body.listen main { justify-items: start; }
+body.listen a.btn { text-decoration: none; }
+.listen-fine { font-size: 12.5px; line-height: 1.5; color: var(--text-3); }
+.listen-fine a { color: var(--text-2); }

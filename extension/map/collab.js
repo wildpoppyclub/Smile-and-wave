@@ -665,6 +665,13 @@ export function createCollab({ onSource, findElement, selectElement, refreshCall
         h('h3', {}, waiting ? b.note : 'Connecting to the shared call…'),
         h('p', {}, waiting ? 'Its AI notes, transcript and map appear here as soon as the host’s Smile & Wave shares them.' : 'Its AI notes, transcript and map appear here in a moment.'));
     }
+    if (document.documentElement.classList.contains('saw-meet-side')) {
+      // In Meet the call is found for you (meet-addon.js); a link is the way round.
+      return h('div', { class: 'call-empty' },
+        h('h3', {}, 'Your call opens here'),
+        h('p', {}, 'Sign in with Google and the call Smile & Wave is listening to, yours or one shared with you, opens by itself.'),
+        h('button', { type: 'button', class: 'btn btn-secondary btn-small', 'data-follow': '' }, 'Open by link'));
+    }
     if (globalThis.sawWeb) {
       // The browser join page only follows other people's calls.
       return h('div', { class: 'call-empty' },

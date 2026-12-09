@@ -151,6 +151,15 @@ function wordFollowDialog() {
 function signInFallback() {
   const add = (dialog) => {
     if (dialog.querySelector('.meet-signin-alt')) return;
+    // In Meet nothing is pasted: signing in is all it takes.
+    if (FRAME === 'side-panel' && dialog.dataset.mode !== 'continue') {
+      const t = dialog.querySelector('#signInTitle');
+      const l = dialog.querySelector('#signInLede');
+      if (t && /Follow a shared call/.test(t.textContent)) {
+        t.textContent = 'Open your call';
+        if (l) l.textContent = 'Sign in with Google and this meeting’s call opens here by itself: its AI notes, transcript, comments and map. Nothing to paste, nothing to install.';
+      }
+    }
     const a = h('a', { href: '../join/', target: '_blank', rel: 'noopener', id: 'meetOpenTab' }, 'open Smile & Wave in a new tab');
     const refresh = async () => { const id = await followedDocId(); a.href = `../join/${id ? `#${id}` : ''}`; };
     a.addEventListener('pointerdown', refresh);

@@ -1,10 +1,9 @@
 {
-  "name": "smile-and-wave",
-  "productName": "Smile & Wave",
-  "desktopName": "smile-and-wave.desktop",
-  "version": "1.6.14",
+  "name": "smile-and-wave-map",
+  "productName": "Smile & Wave Map",
+  "version": "1.6.14-map.1",
   "private": true,
-  "description": "Listens to calls and re-voices what the other side says in calm, polite language, in real time. Chrome extension and desktop app.",
+  "description": "Smile & Wave, map only: listens to a call and draws the enterprise map live, with the questions to ask next. No sign-in, no sharing.",
   "author": "Wild Poppy Club",
   "type": "module",
   "main": "app/main.js",
@@ -29,83 +28,36 @@
     "ws": "8.22.1"
   },
   "build": {
-    "appId": "club.wildpoppy.smileandwave",
-    "protocols": [
-      {
-        "name": "Smile & Wave",
-        "schemes": [
-          "smileandwave"
-        ]
-      }
-    ],
-    "productName": "Smile & Wave",
-    "artifactName": "Smile-and-Wave-${version}-${os}-${arch}.${ext}",
-    "compression": "maximum",
+    "appId": "club.wildpoppy.smileandwave.map",
+    "productName": "Smile & Wave Map",
+    "artifactName": "Smile-and-Wave-Map-${version}-${os}-${arch}.${ext}",
+    "compression": "normal",
     "directories": {
-      "output": "dist-app",
+      "output": "dist-map",
       "buildResources": "app/build"
     },
     "files": [
       "app/**/*",
       "!app/build/**",
+      "!app/vendor/**",
       "extension/**/*",
       "package.json"
     ],
-    "mac": {
-      "category": "public.app-category.productivity",
-      "identity": "-",
-      "hardenedRuntime": false,
-      "target": [
-        {
-          "target": "dmg",
-          "arch": [
-            "universal"
-          ]
-        }
-      ],
-      "extendInfo": {
-        "NSMicrophoneUsageDescription": "Smile & Wave listens to the call audio you route to it (for example through BlackHole) so it can rewrite it politely."
-      }
-    },
     "win": {
       "target": [
         {
-          "target": "nsis",
+          "target": "portable",
           "arch": [
             "x64"
           ]
         }
       ],
-      "artifactName": "Smile-and-Wave-Setup-${version}.${ext}"
+      "artifactName": "Smile-and-Wave-Map-${version}.${ext}"
     },
-    "nsis": {
-      "oneClick": true,
-      "perMachine": false,
-      "createDesktopShortcut": "always",
-      "createStartMenuShortcut": true,
-      "shortcutName": "Smile & Wave",
-      "runAfterFinish": true,
-      "deleteAppDataOnUninstall": false,
-      "artifactName": "Smile-and-Wave-Setup-${version}.${ext}",
-      "differentialPackage": false
-    },
-    "linux": {
-      "target": [
-        "AppImage"
-      ],
-      "category": "AudioVideo",
-      "executableName": "smile-and-wave",
-      "synopsis": "Calm, polite captions and voice for difficult calls",
-      "syncDesktopName": true
-    },
-    "publish": {
-      "provider": "github",
-      "owner": "wildpoppyclub",
-      "repo": "Smile-and-wave",
-      "releaseType": "release"
+    "publish": null,
+    "portable": {
+      "artifactName": "Smile-and-Wave-Map-${version}.${ext}"
     }
   },
-  "dependencies": {
-    "electron-updater": "6.8.12"
-  }
+  "dependencies": {}
 }

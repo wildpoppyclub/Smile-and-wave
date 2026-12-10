@@ -59,6 +59,18 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 
+// Smile & Wave Map (map.html?only=map): the map alone, with the questions to ask
+// next at the top of the side panel. No call column, sharing, following or Google
+// Doc (map.css hides them; the call column is told to stay closed).
+const MAP_ONLY = new URLSearchParams(location.search).get('only') === 'map';
+if (MAP_ONLY) {
+  document.documentElement.classList.add('map-only');
+  document.title = 'Enterprise map · Smile & Wave Map';
+  const title = document.querySelector('.titlebar h1');
+  if (title) title.textContent = 'Enterprise map';
+  try { localStorage.setItem('sawCallShown', '0'); } catch { /* private mode */ }
+}
+
 // Working together on the call (Google Docs carries it): comments, team
 // notes, who is here, sharing, and following someone else's call.
 const collab = createCollab({
@@ -681,9 +693,33 @@ function renderBoundary(ctx) {
   return h('div', { class: 'bd' }, parts);
 }
 
+// When each question was first shown, so a new one stands out for a while (map-only).
+const questionSeen = new Map();
+const questionsShown = new Set(); // discussions whose questions were shown at least once
+const QUESTION_NEW_MS = 30000;
+let questionTimer = 0;
+
 function questionsList(d) {
   const qs = arr(d?.questions);
-  return qs.length ? h('ol', { class: 'questions' }, qs.map((q) => h('li', {}, q)))
+  const now = Date.now();
+  // The questions a discussion already has when it is first shown here are not new;
+  // the ones that come after are (a call's map starts with none).
+  const first = Boolean(d?.id) && !questionsShown.has(d.id);
+  if (first) questionsShown.add(d.id);
+  let fresh = 0;
+  const items = qs.map((q) => {
+    const key = `${d?.id || ''}\n${q}`;
+    if (!questionSeen.has(key)) questionSeen.set(key, first ? 0 : now);
+    const isNew = MAP_ONLY && now - questionSeen.get(key) < QUESTION_NEW_MS;
+    if (isNew) fresh += 1;
+    return h('li', isNew ? { class: 'q-new' } : {}, q, isNew ? h('span', { class: 'q-tag' }, 'New') : null);
+  });
+  // Take the highlight off once it is old, even if nothing else changes.
+  if (fresh) {
+    clearTimeout(questionTimer);
+    questionTimer = setTimeout(() => render(), QUESTION_NEW_MS + 200);
+  }
+  return qs.length ? h('ol', { class: 'questions' }, items)
     : h('p', { class: 'muted' }, 'Questions to ask next appear here when Claude spots gaps in what has been said.');
 }
 
@@ -718,6 +754,8 @@ function renderSide(ctx) {
   const parts = [];
   const d = ctx.disc;
   const bd = d?.boundary || {};
+  // Map-only: the questions first, where they are seen during the call.
+  if (MAP_ONLY) parts.push(h('section', { class: 'side-sec ask-next' }, h('h2', {}, 'Ask next'), questionsList(d)));
   parts.push(h('section', { class: 'side-sec' },
     h('h2', {}, 'Boundary'),
     d ? [
@@ -728,7 +766,7 @@ function renderSide(ctx) {
         bd.horizon ? label('horizon', bd.horizon) : '',
       ].filter(Boolean).join(' · ')),
     ] : h('p', { class: 'muted' }, 'Each call draws its own boundary inside the map. It appears here once a call has started.')));
-  parts.push(h('section', { class: 'side-sec' }, h('h2', {}, 'Ask next'), questionsList(d)));
+  if (!MAP_ONLY) parts.push(h('section', { class: 'side-sec' }, h('h2', {}, 'Ask next'), questionsList(d)));
   parts.push(h('section', { class: 'side-sec details', 'aria-live': 'polite' }, h('h2', {}, 'Details'), details(ctx)));
   return parts;
 }

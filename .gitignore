@@ -10,3 +10,6 @@ dist-store/
 
 # The browser join page (npm run build:web)
 dist-web/
+
+# The map-only build (npx electron-builder --win portable)
+dist-map/

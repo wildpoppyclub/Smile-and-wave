@@ -154,6 +154,12 @@ contextBridge.exposeInMainWorld('sawApp', {
       ipcRenderer.on('meet:changed', (_e, list) => fn(list));
     },
   },
+  // Smile & Wave Map: the keys of the installed Smile & Wave. A page learns only whether they are
+  // there, and can ask for a one-click copy into this app's own encrypted settings, never their values.
+  keys: {
+    mainApp: () => ipcRenderer.invoke('keys:main-app'),
+    importFromMainApp: () => ipcRenderer.invoke('keys:import'),
+  },
   // The optional Chrome extension.
   chrome: {
     add: () => ipcRenderer.invoke('chrome:add'),

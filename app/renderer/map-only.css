@@ -1,0 +1,60 @@
+/* Smile & Wave Map: the control window. */
+html, body { height: 100%; }
+body { display: flex; flex-direction: column; overflow: hidden; min-width: 340px; user-select: none; }
+
+.titlebar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: env(titlebar-area-height, 40px);
+  min-height: 40px;
+  width: env(titlebar-area-width, 100%);
+  margin-left: env(titlebar-area-x, 0);
+  padding: 0 8px 0 14px;
+  -webkit-app-region: drag;
+}
+html[data-platform="darwin"] .titlebar { padding-left: 78px; }
+.mark { width: 20px; height: 20px; flex: none; display: block; }
+.appname { font-weight: 600; font-size: 13px; letter-spacing: -0.01em; }
+.spacer { flex: 1; }
+
+.wrap { flex: 1; overflow-y: auto; padding: 6px 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+.card { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.card h2 { margin: 0; font-size: 14px; }
+.hint { margin: 0; color: var(--text-2); font-size: 12.5px; line-height: 1.45; }
+.small { font-size: 12px; }
+.import { display: flex; flex-direction: column; gap: 6px; }
+.keyform { display: flex; flex-direction: column; gap: 6px; }
+.keyform label { font-size: 12.5px; font-weight: 500; margin-top: 4px; }
+.have { font-weight: 400; color: var(--accent-text); margin-left: 4px; }
+.keyform .btn { margin-top: 6px; }
+
+.field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; }
+.field label { font-size: 12.5px; font-weight: 500; }
+.field select { width: 100%; }
+.meter.wide { width: 100%; }
+#micRow.off { opacity: 0.55; }
+.hint.warn { color: var(--warn); }
+
+.go .big { height: 46px; font-size: 15px; font-weight: 600; }
+
+.status { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; }
+.status .timer { margin-left: auto; color: var(--text-2); font-variant-numeric: tabular-nums; font-weight: 400; }
+.dot.warn { background: var(--warn); }
+
+.msg { margin: 0; font-size: 12.5px; line-height: 1.45; padding: 9px 11px; border-radius: var(--r); background: var(--sunken); color: var(--text); }
+.msg.error { background: var(--danger-soft); color: var(--danger); }
+.msg.ok { background: var(--accent-soft); color: var(--accent-text); }
+
+.mapcard { gap: 10px; }
+.maprow { margin: 0; display: flex; align-items: flex-start; gap: 8px; font-size: 12.5px; line-height: 1.45; }
+.maprow .dot { margin-top: 5px; flex: none; }
+
+.heard h3 { margin: 0 0 6px; font-size: 11.5px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.04em; }
+.lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; user-select: text; }
+.lines li { font-size: 12.5px; line-height: 1.4; color: var(--text-2); }
+.lines li b { color: var(--text); font-weight: 600; margin-right: 4px; }
+
+.foot { margin: auto 0 0; display: flex; align-items: center; gap: 10px; font-size: 11.5px; color: var(--text-3); }
+.foot #version { margin-left: auto; }

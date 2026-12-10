@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Smile &amp; Wave Map</title>
+    <link rel="stylesheet" href="/extension/ui/base.css" />
+    <link rel="stylesheet" href="map-only.css" />
+    <script src="chrome-bridge.js"></script>
+    <script type="module" src="map-only.js"></script>
+  </head>
+  <body>
+    <header class="titlebar">
+      <svg class="mark" viewBox="10 12 108 108" aria-hidden="true"><defs><clipPath id="saw-mark-b"><path d="M14 120 V119 C14 98 36 87 64 87 C92 87 114 98 114 119 V120 Z"/></clipPath></defs> <path d="M14 120 V119 C14 98 36 87 64 87 C92 87 114 98 114 119 V120 Z" fill="#8e929b"/> <g clip-path="url(#saw-mark-b)"> <path d="M50.5 87 L64 115 L77.5 87 Z" fill="#f4f4f6"/> <path d="M60.2 88 H67.8 L69.4 106 L64 112 L58.6 106 Z" fill="#3ddc97"/> </g> <circle cx="64" cy="48" r="31" fill="#ffd23f"/> <ellipse cx="53" cy="41" rx="4.6" ry="7.4" fill="#18181b"/> <ellipse cx="75" cy="41" rx="4.6" ry="7.4" fill="#18181b"/> <path d="M44 54 Q64 79 84 54" fill="none" stroke="#18181b" stroke-width="6.4" stroke-linecap="round"/></svg>
+      <span class="appname">Smile &amp; Wave Map</span>
+      <span class="spacer"></span>
+    </header>
+
+    <main class="wrap">
+      <!-- The two keys: shown until both are saved. -->
+      <section id="keys" class="card keys" aria-labelledby="keysTitle" hidden>
+        <h2 id="keysTitle">Your two keys</h2>
+        <p class="hint">Deepgram writes down the call. Claude draws the map. They stay on this PC.</p>
+        <div id="importBox" class="import" hidden>
+          <button type="button" id="importBtn" class="btn btn-primary btn-block">Use my keys from Smile &amp; Wave</button>
+          <p class="hint small">Copies the keys you saved in Smile &amp; Wave on this PC, once. Or paste them below.</p>
+        </div>
+        <form id="keyForm" class="keyform" autocomplete="off">
+          <label for="dgKey">Deepgram key <span id="dgHave" class="have" hidden>saved</span></label>
+          <input type="password" id="dgKey" spellcheck="false" placeholder="Paste your Deepgram key" />
+          <label for="anKey">Claude key (Anthropic) <span id="anHave" class="have" hidden>saved</span></label>
+          <input type="password" id="anKey" spellcheck="false" placeholder="sk-ant-…" />
+          <button type="submit" class="btn btn-secondary btn-block">Save keys</button>
+        </form>
+        <p id="keyMsg" class="msg" role="status" aria-live="polite" hidden></p>
+      </section>
+
+      <section class="card devices" aria-label="Sound">
+        <div class="field">
+          <label for="inputDevice">The call’s sound</label>
+          <select id="inputDevice"></select>
+          <span class="meter wide" aria-hidden="true"><i id="callLevel"></i></span>
+        </div>
+        <div class="field" id="micRow">
+          <label for="micDevice">Your microphone</label>
+          <select id="micDevice"></select>
+          <span class="meter wide" aria-hidden="true"><i id="micLevel"></i></span>
+        </div>
+        <div class="field">
+          <label for="outputDevice">Hear the call on</label>
+          <select id="outputDevice"></select>
+        </div>
+        <p id="routeHint" class="hint small"></p>
+      </section>
+
+      <div class="go">
+        <button type="button" id="startBtn" class="btn btn-primary btn-block big">Start</button>
+        <button type="button" id="stopBtn" class="btn btn-danger btn-block big" hidden>Stop</button>
+      </div>
+
+      <p class="status"><span id="dot" class="dot"></span><span id="statusText">Ready</span><span id="timer" class="timer" hidden></span></p>
+      <p id="error" class="msg error" role="alert" hidden></p>
+      <p id="notice" class="msg" role="status" aria-live="polite" hidden></p>
+
+      <section class="card mapcard" aria-label="Enterprise map">
+        <p class="maprow"><span id="mapDot" class="dot"></span><span id="mapText">The map fills in as people talk.</span></p>
+        <button type="button" id="openMap" class="btn btn-secondary btn-block">Open the map</button>
+      </section>
+
+      <section id="heard" class="heard" aria-label="Last heard" hidden>
+        <h3>Last heard</h3>
+        <ol id="lines" class="lines"></ol>
+      </section>
+
+      <p class="foot"><button type="button" id="changeKeys" class="link" hidden>Change keys</button><span id="version"></span></p>
+    </main>
+  </body>
+</html>

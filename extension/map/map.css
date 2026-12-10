@@ -754,3 +754,19 @@ button.c-target:focus-visible { outline: 2px solid var(--text-3); outline-offset
   .ask-who { max-width: 25%; }
   .ask-status { max-width: 40%; }
 }
+
+/* ---------- Smile & Wave Map (map.html?only=map): the map alone ---------- */
+html.map-only #call, html.map-only #toggleCall, html.map-only #callTools,
+html.map-only #panes, html.map-only #followBanner { display: none !important; }
+html.map-only { --side-w: clamp(300px, 28vw, 420px); }
+html.map-only .body, html.map-only .body:not(.no-call) { grid-template-columns: minmax(0, 1fr) var(--side-w); grid-template-areas: "map side"; grid-template-rows: minmax(0, 1fr); }
+@media (max-width: 860px) {
+  html.map-only .body, html.map-only .body:not(.no-call) { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; grid-template-areas: "map" "side"; }
+  html.map-only .side { border-left: 0; border-top: 1px solid var(--line); max-height: 40vh; }
+}
+/* The questions to ask next: first in the side panel, easy to read mid-call, new ones marked. */
+html.map-only .ask-next h2 { font-size: 13px; color: var(--text); }
+html.map-only .ask-next .questions { gap: 8px; }
+html.map-only .ask-next .questions li { font-size: 14px; line-height: 1.45; color: var(--text); }
+.questions li.q-new { background: var(--accent-soft); border-radius: 6px; padding: 4px 8px; margin-left: -8px; }
+.questions .q-tag { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 99px; font-size: 10.5px; font-weight: 600; line-height: 17px; vertical-align: 1px; background: var(--accent); color: var(--on-primary, #fff); }

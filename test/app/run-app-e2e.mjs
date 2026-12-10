@@ -3,7 +3,8 @@
 // points the AI and voice APIs at the local mock services, and checks the
 // whole loop plus the captions window, pause/stop, exports and settings, and
 // the Start listening links of the Google Meet add-on (handed to the running
-// app by a second copy of it or as macOS's open-url event, and at a cold start).
+// app by a second copy of it or as macOS's open-url event, and at a cold start)
+// with the Google Meet pointer, the doc that tells the add-on which call is on.
 //
 //   npm run test:app            (Linux needs a display: xvfb-run -a npm run test:app)
 //   SHOTS=dir npm run test:app  (also save screenshots)
@@ -22,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { writeSpeechWav } from '../e2e/helpers.mjs';
 import { KEYS, startMockServer, U1 } from '../e2e/mock-server.mjs';
 import { buildListenLink, LISTEN_LINK } from '../../extension/lib/listen-link.js';
+import { POINTER_TITLE, readPointer } from '../../extension/lib/meet-pointer.js';
 import { readWorkspace } from '../../extension/lib/workspace-share.js';
 
 const require = createRequire(import.meta.url);
@@ -56,6 +58,10 @@ const OWNER = 'sam@example.com'; // the Google account the app connects as: it w
 const MEET_ACCOUNT = 'sam.meet@example.org'; // another account of the same person, the one Google Meet uses: answered Share
 const STRANGER = 'eve@example.net'; // an account nobody here approves: answered Don't share
 const HOME_ACCOUNT = 'sam.home@example.org'; // a third account of the same person: Share is chosen only after its call was stopped, and Google later refuses it a call
+// Near the end the app is connected as another Google account, on public mail, and Google Meet uses a
+// work account, as in the recording of 10 Dec 2026 (a gmail.com account and ty@voltcapital.asia).
+const OTHER_OWNER = 'sam.private@gmail.com';
+const WORK_ACCOUNT = 'ty@volt.example'; // answered Share for OTHER_OWNER's calls
 const MEET_CODE = 'abc-defg-hij';
 const CABLE_INPUT = 'Fake Audio Input 1'; // the fake input that stands in for the virtual cable
 const LINK_STARTED = 'Listening: started by a Start listening link.';
@@ -108,6 +114,25 @@ const setSettings = (page, patch) => page.evaluate(async (p) => {
   await chrome.storage.local.set({ settings: { ...now, ...p } });
 }, patch);
 const noticeOf = (page) => page.locator('#noticeBox').textContent();
+
+// From here on, note each time setup opens over the main window (the screen it opens at); setupShown
+// takes the list. Setup that opens by itself covers the call, as it did in the recording of 10 Dec 2026.
+const watchSetup = (page) => page.evaluate(() => {
+  const wizard = document.getElementById('wizard');
+  window.__sawSetup = [];
+  new MutationObserver(() => {
+    if (!wizard.hidden) window.__sawSetup.push([...wizard.querySelectorAll('.wz-screen')].find((s) => !s.hidden)?.dataset.screen || '?');
+  }).observe(wizard, { attributes: true, attributeFilter: ['hidden'] });
+});
+const setupShown = (page) => page.evaluate(() => window.__sawSetup);
+
+// The organisation domains a map or AI notes request was given: the <org_domains> block its user
+// message starts with (speech recognition mishears names; these say how the organisations spell
+// theirs), or null when it was given none.
+function orgDomainsOf(request) {
+  const m = String(request.body.messages?.[0]?.content || '').match(/^<org_domains>\n[^\n]*: ([^\n]*)\n<\/org_domains>\n\n/);
+  return m ? m[1].split(', ') : null;
+}
 
 // The Google Meet add-on row of the main window: what it says above its list, and whether it is green.
 const meetRow = async (page) => ({
@@ -312,13 +337,14 @@ async function main() {
   // Both docs of a call went to the account as an editor: one permission request each, the call
   // notes first, and each told Google to send no email (left out, Drive sends one). The workspace
   // doc was shared once it said which call it is: the Google Meet add-on finds calls by it.
-  async function sharedQuietly({ notes, workspace }, account) {
+  // `by`: the Google account the app is connected as, which writes the calls.
+  async function sharedQuietly({ notes, workspace }, account, by = OWNER) {
     await waitFor(() => notes.roleOf(account) === 'writer' && workspace.roleOf(account) === 'writer', { timeout: 20000, what: `the call's two docs to be shared with ${account}` });
     const sent = mock.log.docsCalls;
     const requests = sent.filter((c) => c.op === 'share' && c.to === account && [notes.documentId, workspace.documentId].includes(c.id));
     assert.deepEqual(
       requests.map((c) => [c.id, c.email, c.role, c.sendNotificationEmail]),
-      [[notes.documentId, OWNER, 'writer', 'false'], [workspace.documentId, OWNER, 'writer', 'false']],
+      [[notes.documentId, by, 'writer', 'false'], [workspace.documentId, by, 'writer', 'false']],
       'one permission request per doc, the call notes first, each with sendNotificationEmail=false',
     );
     const published = sent.findIndex((c) => c.op === 'batchUpdate' && c.id === workspace.documentId && c.kinds.includes('replaceNamedRangeContent'));
@@ -327,6 +353,44 @@ async function main() {
     assert.ok(snapshot.at > 0);
     assert.deepEqual([snapshot.doc.id, snapshot.call.host], [notes.documentId, CABLE_INPUT], 'the workspace doc names the call notes, and the call was heard on the cable');
   }
+
+  // The Google Meet pointer (extension/lib/meet-pointer.js): one doc per Google account the app is
+  // connected as, saying which call is on, which the add-on reads by its id (Drive's search lists a
+  // new call's docs a minute or two late). pointerWrites: what each write left in a pointer, in
+  // order, with the place of that write in mock.log.docsCalls.
+  const pointersOf = (owner) => [...mock.google.docs.values()].filter((d) => d.title === POINTER_TITLE && d.owner === owner);
+  const pointerSays = (pointer) => readPointer(pointer.toJSON());
+  const pointerWrites = [];
+  mock.google.onWrite = (doc) => {
+    if (doc.title === POINTER_TITLE) pointerWrites.push({ id: doc.documentId, said: readPointer(doc.toJSON()), at: mock.log.docsCalls.length - 1 });
+  };
+  /** The states a pointer was written with for one call, in order. */
+  const statesWritten = (pointer, { workspace }) => pointerWrites
+    .filter((w) => w.id === pointer.documentId && w.said?.call?.workspaceId === workspace.documentId)
+    .map((w) => w.said.call.state);
+  /** Where the first write that named the call stands in mock.log.docsCalls. */
+  const namedAt = (pointer, { workspace }) => pointerWrites.find((w) => w.id === pointer.documentId && w.said?.call?.workspaceId === workspace.documentId)?.at ?? -1;
+
+  /** The one pointer of an account, once it is made. */
+  async function pointerOf(owner) {
+    const [pointer, ...more] = await waitFor(() => pointersOf(owner).length > 0 && pointersOf(owner), { what: `the Google Meet pointer of ${owner}` });
+    assert.deepEqual(more, [], `one Google Meet pointer for ${owner}`);
+    return pointer;
+  }
+
+  /** The pointer comes to say that this call is in `state`: its workspace doc, its call notes, their title, when it started. */
+  async function pointsAt(pointer, { notes, workspace }, state) {
+    const said = await waitFor(() => {
+      const p = pointerSays(pointer);
+      return p?.call?.workspaceId === workspace.documentId && p.call.state === state && p;
+    }, { timeout: 20000, what: `the Google Meet pointer to say that the call is ${state}` });
+    const { startedAt } = readWorkspace(workspace.toJSON()).snapshot.call;
+    assert.deepEqual(said.call, { workspaceId: workspace.documentId, notesId: notes.documentId, title: notes.title, startedAt, state });
+    assert.ok(startedAt > 0);
+    assert.equal(said.owner, pointer.owner, 'written as the account it belongs to');
+    return said;
+  }
+  let pointer = null; // the pointer of OWNER, once it is made
 
   let app = watchApp(await launchApp({ SAW_CHROME_HAS_EXTENSION: '0' })); // Chrome here, without the extension
 
@@ -494,20 +558,22 @@ async function main() {
     await control.locator('#wizard').waitFor({ state: 'hidden', timeout: 5000 });
     log(`"How" (Zoom & Teams) opens the wizard at the speaker screen (${CABLE_SPEAKER} on ${process.platform}); Esc closes it`);
 
+    // Chrome has no Smile & Wave here, and setup showed its Chrome steps (skipped above): Start does
+    // not offer them again (1.6.14 opened them over the call at every run of the app).
+    await watchSetup(control);
     await control.locator('#startBtn').click();
-    await control.locator('#statusText', { hasText: 'Listening' }).waitFor({ state: 'attached', timeout: 15000 }); // the Chrome steps may already cover it
+    await control.locator('#statusText', { hasText: 'Listening' }).waitFor({ timeout: 15000 });
     log('Start: the engine is listening to the chosen input');
-    await onScreen(control, 'chrome-open');
-    await control.keyboard.press('Escape');
-    await control.locator('#wizard').waitFor({ state: 'hidden', timeout: 5000 });
-    assert.ok(await control.locator('#statusText', { hasText: 'Listening' }).count(), 'listening carries on under the Chrome steps');
-    log('Start also opens the Chrome extension steps when Chrome has no Smile & Wave (once per run); listening carries on');
 
     await waitFor(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some((w) => w.getTitle() === 'Smile & Wave captions' && w.isVisible())), { what: 'captions window to show' });
     const overlay = captions.locator('smile-and-wave-overlay');
     await overlay.locator('.root.app').waitFor({ timeout: 10000 });
     await overlay.locator('.polite', { hasText: FIRST_POLITE }).waitFor({ timeout: 25000 });
     log('floating captions window shows the polite version of the rude line');
+    assert.deepEqual(await setupShown(control), [], 'Start opened nothing over the call');
+    assert.ok(await control.locator('#statusText', { hasText: 'Listening' }).count(), 'listening carries on');
+    assert.equal((await prefsOf(control)).wizard?.chromeShown, true, 'setup kept that its Chrome steps were shown');
+    log('Start does not offer the Chrome extension again: setup showed its steps once (they were skipped), and that is kept');
 
     // Engine traffic, through the app's CORS bridge for api.* hosts
     const conn = mock.log.listen.at(-1);
@@ -619,10 +685,49 @@ async function main() {
       log('no system keychain in this test machine, so keys are stored unencrypted here (encrypted on macOS/Windows)');
     }
 
-    // Setup was finished: the next open goes straight to the main window, and Setup in the
-    // title bar brings the wizard back (at the start, since it was finished).
     const { version } = info;
     await app.close();
+
+    // Someone who closed setup before its Chrome steps, on a computer whose Chrome has no Smile &
+    // Wave (a profile of its own): Start offers the Chrome extension once, and never again, not even
+    // after the app is opened again. 1.6.14 offered it at every run of the app, over the call.
+    const chromeless = { SAW_USER_DATA: path.join(tmp, 'userdata-chromeless'), SAW_CHROME_HAS_EXTENSION: '0' };
+    app = watchApp(await launchApp(chromeless));
+    let fresh = await windowByPath(app, '/app/renderer/index.html');
+    await onScreen(fresh, 'welcome');
+    await fresh.locator('#wzNext').click();
+    await onScreen(fresh, 'deepgram');
+    await fresh.locator('#wzDeepgramKey').fill(KEYS.deepgram);
+    await fresh.locator('#wzDeepgramKey').press('Enter');
+    await onScreen(fresh, 'claude');
+    await fresh.locator('#wzClose').click();
+    await fresh.locator('#wizard').waitFor({ state: 'hidden', timeout: 5000 });
+    assert.deepEqual((await prefsOf(fresh)).wizard, { step: 'claude', closed: true }, 'setup closed before its Chrome steps');
+    await fresh.locator('#startBtn').click();
+    await fresh.locator('#statusText', { hasText: 'Listening' }).waitFor({ state: 'attached', timeout: 15000 }); // the Chrome steps may already cover it
+    await onScreen(fresh, 'chrome-open');
+    await fresh.keyboard.press('Escape');
+    await fresh.locator('#wizard').waitFor({ state: 'hidden', timeout: 5000 });
+    assert.ok(await fresh.locator('#statusText', { hasText: 'Listening' }).count(), 'listening carries on under the Chrome steps');
+    assert.equal((await prefsOf(fresh)).wizard?.chromeShown, true, 'kept: the Chrome steps were offered');
+    await stopCall(fresh);
+    await app.close();
+    app = watchApp(await launchApp(chromeless));
+    fresh = await windowByPath(app, '/app/renderer/index.html');
+    await fresh.locator('#startBtn:not([disabled])').waitFor({ state: 'attached', timeout: 10000 });
+    await watchSetup(fresh);
+    assert.deepEqual([await fresh.locator('#wizard').isVisible(), await fresh.locator('#appwin').isVisible()], [false, true], 'setup stays closed at the start');
+    const streamsBefore = mock.log.listen.length;
+    await fresh.locator('#startBtn').click();
+    await fresh.locator('#statusText', { hasText: 'Listening' }).waitFor({ timeout: 15000 });
+    await waitFor(() => mock.log.listen[streamsBefore]?.bytes / 32000 > 2.5, { what: 'the call to run for a while (2.5 s of audio to Deepgram)' });
+    assert.deepEqual(await setupShown(fresh), [], 'Start opened nothing over the call');
+    await stopCall(fresh);
+    await app.close();
+    log('Chrome extension, for someone who closed setup before its Chrome steps: Start offers it once (listening carries on), and after the app is opened again Start opens nothing over the call');
+
+    // Setup was finished: the next open goes straight to the main window, and Setup in the
+    // title bar brings the wizard back (at the start, since it was finished).
     app = watchApp(await launchApp());
     const plain = await windowByPath(app, '/app/renderer/index.html');
     await plain.locator('#startBtn:not([disabled])').waitFor({ state: 'attached', timeout: 10000 });
@@ -764,6 +869,8 @@ async function main() {
 
     assert.equal(await main.locator('#micOn').isChecked(), true, 'your microphone is written down by default');
     assert.equal(await main.locator('#micDevice').inputValue(), 'default');
+    assert.deepEqual(pointersOf(OWNER), [], 'no Google Meet pointer yet: no account is approved, and no call has had its docs');
+    const mapsBefore = mock.log.map.length; // the first call may have been mapped too, without Google
     await main.locator('#startBtn').click();
     await main.locator('#statusText', { hasText: 'Listening' }).waitFor({ timeout: 15000 });
     const streams = await waitFor(() => {
@@ -777,13 +884,19 @@ async function main() {
     await main.locator('#lastMine', { hasText: /incompetent|okay|deck/ }).waitFor({ timeout: 10000 }); // your latest line
     // The enterprise map: Claude sketches the business from both sides' own words, the main
     // window says what it holds, and the doc gets it under the AI notes.
-    const mapReq = await waitFor(() => mock.log.map[0], { timeout: 30000, what: 'an enterprise map request' });
+    const mapReq = await waitFor(() => mock.log.map[mapsBefore], { timeout: 30000, what: 'an enterprise map request' });
     assert.equal(mapReq.body.model, 'claude-sonnet-5-5', 'the map uses Sonnet 5.5 by default');
     assert.equal(mapReq.body.stream, true);
     assert.equal(mapReq.body.output_config.format, undefined, 'plain JSON: the API refuses a strict grammar for the whole sketch');
     assert.deepEqual(mapReq.body.thinking, { type: 'between_tools' }, 'no thinking before the reply, so it comes back quickly');
     assert.equal(mapReq.headers.authorization, `Bearer ${KEYS.anthropic}`);
     assert.match(mapReq.body.messages[0].content, /<new_lines>\n[\s\S]*(incompetent|worst work)[\s\S]*<\/new_lines>/, 'the speakers\' own words, not the softened ones');
+    // Speech recognition mishears names ("Vault Capital Asia" for Volt Capital Asia): the map and the
+    // AI notes are told the mail domain of the account the app is connected as (no account is
+    // approved yet), at the start of the user message. The system prompts, which are cached, never.
+    const notesReq = await waitFor(() => mock.log.notes[0], { what: 'an AI notes request' });
+    assert.deepEqual([orgDomainsOf(mapReq), orgDomainsOf(notesReq)], [['example.com'], ['example.com']], 'the map and the AI notes are told the organisation domains');
+    assert.ok(![mapReq, notesReq].some((r) => JSON.stringify(r.body.system).includes('example.com')), 'in the user message only, never in a system prompt');
     await main.locator('#mapText', { hasText: 'Enterprise map: 1 value stream · 1 capability · 2 units' }).waitFor({ timeout: 15000 });
     await waitFor(() => doc.text.includes('Enterprise map\nBoundary\nFixing a disputed invoice'), { timeout: 30000, what: 'the enterprise map in the doc' });
     assert.match(doc.text, /Bill Customer: Work is delivered by Customer → The customer pays a correct invoice/);
@@ -817,6 +930,21 @@ async function main() {
       assert.equal(snap.host.name, 'sam', 'named after the account when no name is set');
       assert.equal(snap.map.discussions.length, 1, "only this call's part of the map");
       assert.ok(!snap.lines.some((l) => 'original' in l), 'no original wording unless the notes keep it');
+    }
+    // The Google Meet pointer of the account: made at the latest with a call's docs (nothing made it
+    // sooner: no account is approved), and with nobody to share the call with, it says the call is
+    // on once the workspace doc holds it (for the account's own Google Meet). Its id is kept per
+    // Google account in the local settings.
+    pointer = await pointerOf(OWNER);
+    await pointsAt(pointer, { notes: doc, workspace: wsDoc }, 'live');
+    {
+      const sent = mock.log.docsCalls;
+      const created = (id) => sent.findIndex((c) => c.op === 'create' && c.id === id);
+      const published = sent.findIndex((c) => c.op === 'batchUpdate' && c.id === wsDoc.documentId && c.kinds.includes('replaceNamedRangeContent'));
+      assert.ok(created(pointer.documentId) > created(wsDoc.documentId), "made with the call's docs");
+      assert.ok(namedAt(pointer, { workspace: wsDoc }) > published, 'written once the workspace doc held the call');
+      assert.deepEqual(pointer.permissions.map((p) => [p.emailAddress, p.role]), [[OWNER, 'owner']], 'shared with nobody: no account is approved');
+      assert.deepEqual(await main.evaluate(async () => (await chrome.storage.local.get('meetPointers')).meetPointers), { [OWNER]: pointer.documentId });
     }
     if (SHOTS) {
       // The main window for the docs: name the fake devices the way Windows shows them, and
@@ -867,6 +995,9 @@ async function main() {
     await main.locator('#docText', { hasText: 'Saved in Google Docs' }).waitFor({ timeout: 40000 });
     await waitFor(() => snapshotOf()?.call?.state === 'ended', { timeout: 15000, what: 'the end of the call in the workspace doc' });
     log('Open doc opens it in the browser; Stop writes the last lines and the doc stays one click away; the update waits for the call to end');
+    await pointsAt(pointer, { notes: doc, workspace: wsDoc }, 'ended');
+    assert.deepEqual(statesWritten(pointer, { workspace: wsDoc }), ['live', 'ended']);
+    log(`the Google Meet pointer ("${POINTER_TITLE}", one doc of the account's): made with the first call's docs, since no account is approved; it says the call is on once the workspace doc holds it, then that it ended; its id is kept in the local settings. The map and the AI notes are told the account's mail domain (example.com), in the user message only`);
     await main.locator('#mapText', { hasText: 'Enterprise map of this call: 1 value stream' }).waitFor({ timeout: 20000 });
     {
       const stored = await main.evaluate(async () => (await chrome.storage.local.get('enterpriseMap')).enterpriseMap);
@@ -1078,6 +1209,21 @@ async function main() {
     assert.deepEqual(onDisk.meet, { owner: OWNER, accounts: [MEET_ACCOUNT] }, 'kept by the main process, beside the Google sign-in');
     assert.equal(JSON.stringify(onDisk.local).includes(MEET_ACCOUNT), false, 'and not in the storage the windows can write');
     log(`a link for another account of yours (${MEET_ACCOUNT}), answered Share: asked once; listening starts on the cable, live notes, the shared workspace and the map are turned on, and the call's two docs go to the account as an editor with no email; the Google Meet add-on row lists it with Stop sharing`);
+    // The Google Meet pointer goes to the account too, as a reader and with no email. Once the call's
+    // docs are the account's, the pointer says that this call is on: the add-on opens it at once.
+    await waitFor(() => pointer.roleOf(MEET_ACCOUNT) === 'reader', { what: 'the Google Meet pointer to be shared with the approved account' });
+    assert.deepEqual(
+      mock.log.docsCalls.filter((c) => c.op === 'share' && c.id === pointer.documentId).map((c) => [c.to, c.role, c.sendNotificationEmail, c.notified]),
+      [[MEET_ACCOUNT, 'reader', 'false', false]],
+      'one permission request, as a reader, with sendNotificationEmail=false',
+    );
+    await pointsAt(pointer, shared, 'live');
+    {
+      const sharedAt = mock.log.docsCalls.findLastIndex((c) => c.op === 'share' && c.to === MEET_ACCOUNT && [shared.notes.documentId, shared.workspace.documentId].includes(c.id));
+      assert.ok(sharedAt > 0 && namedAt(pointer, shared) > sharedAt, "the pointer names the call only once both of the call's docs are shared with the account");
+    }
+    assert.deepEqual(pointersOf(OWNER), [pointer], 'the same pointer as before: one per Google account');
+    log(`the account approved gets the Google Meet pointer as a reader, with no email; the call writes itself into it (its workspace doc, its call notes, live) once both of its docs are shared`);
 
     // A paused call. Any web page can open a link: one that is not from an account of yours leaves
     // the pause alone and says so. The approved account is not asked about again, and its link
@@ -1086,12 +1232,14 @@ async function main() {
     const during = streamsOpened();
     await main.locator('#pauseBtn').click();
     await main.locator('#statusText', { hasText: 'Paused' }).waitFor({ timeout: 5000 });
+    await pointsAt(pointer, shared, 'paused'); // the add-on shows it paused too
     await openLink(LISTEN_LINK);
     await waitFor(async () => (await noticeOf(main)) === 'A Start listening link came in while the call is paused: press Resume to go on.', { what: 'the main window to say that a link came in while the call is paused' });
     assert.deepEqual([await main.locator('#statusText').textContent(), await main.locator('#pauseBtn').textContent()], ['Paused', 'Resume'], 'the call stays paused');
     await openLink(buildListenLink({ as: MEET_ACCOUNT, m: MEET_CODE }));
     await main.locator('#statusText', { hasText: 'Listening' }).waitFor({ timeout: 10000 });
     await waitFor(async () => (await noticeOf(main)) === LINK_RESUMED, { what: 'the main window to say that the link resumed the call' });
+    await pointsAt(pointer, shared, 'live');
     assert.equal(await openUrlEvent(app, `${LISTEN_LINK}?as=${encodeURIComponent('Sam@Example.com')}&m=${MEET_CODE}`), true, 'the app takes a Start listening link for its own');
     await waitFor(async () => (await noticeOf(main)) === LINK_STARTED, { what: 'the link that names the connected account to reach the main window' });
     assert.equal(await openUrlEvent(app, 'smileandwave://other'), false, 'and leaves any other link alone');
@@ -1111,6 +1259,9 @@ async function main() {
     // they are. With following off in Settings a call gets no workspace doc, so Google Meet has
     // nothing to open; with live notes off it gets no doc at all. The list is kept meanwhile.
     await stopCall(main, { doc: true });
+    await pointsAt(pointer, shared, 'ended');
+    assert.deepEqual(statesWritten(pointer, shared), ['live', 'paused', 'live', 'ended'], 'one write each: on, paused, on again, ended');
+    log('the Google Meet pointer follows the call: Pause writes paused, the link that resumed it writes live, and Stop writes ended');
     assert.deepEqual(await meetRow(main), { says: SHARED_WITH, green: true });
     await setSettings(main, { liveNotesWorkspace: false });
     await waitFor(async () => (await meetRow(main)).says === 'Not shared while following is off in Settings:', { timeout: 5000, what: 'the Google Meet add-on row to say that calls are not shared while following is off' });
@@ -1151,13 +1302,15 @@ async function main() {
 
     // Cold start: the app is not running, and the system starts it for a link. It waits for its
     // devices before it listens (or it would open the default microphone), and the account that
-    // was approved before the restart gets the call without a new question. Setup was left half
-    // way (at the speaker screen), so it opens again over the main window, where it would hide
-    // what the link did: it steps aside for it, and is not saved as closed. This copy runs
-    // without the app's stand-in for the question: Electron's message box is held instead.
+    // was approved before the restart gets the call without a new question, through the same
+    // Google Meet pointer (its id is kept). Setup was left open at its Chrome step, step 8 of 12,
+    // as in the recording of 10 Dec 2026: the Deepgram key and the cable are here, so it does not
+    // open at the start (1.6.14 opened it over the main window at every start until it was finished
+    // or closed). This copy runs without the app's stand-in for the question: Electron's message
+    // box is held instead.
     await main.evaluate(async () => {
       const { appDevices } = await chrome.storage.local.get('appDevices');
-      await chrome.storage.local.set({ appDevices: { ...appDevices, wizard: { step: 'speaker', closed: false } } });
+      await chrome.storage.local.set({ appDevices: { ...appDevices, wizard: { step: 'chrome-open', closed: false } } });
     });
     await app.close();
     before = streamsOpened();
@@ -1166,29 +1319,33 @@ async function main() {
     const cold = await windowByPath(app, '/app/renderer/index.html');
     await hearLinks(cold);
     await holdQuestions(app);
-    await waitFor(async () => (await noticeOf(cold)) === LINK_STARTED && (await cold.locator('#noticeBox').isVisible()), { timeout: 20000, what: 'the main window to show that a link started the call, with setup out of the way' });
-    assert.deepEqual([await cold.locator('#wizard').isVisible(), await cold.locator('#appwin').isVisible()], [false, true], 'setup steps aside for the main window');
-    const screens = await cold.locator('#wizard .wz-screen').evaluateAll((els) => els.filter((e) => !e.hidden).map((e) => e.dataset.screen));
-    assert.deepEqual(screens, ['speaker'], 'setup had opened at the start, where it was left');
-    assert.deepEqual((await prefsOf(cold)).wizard, { step: 'speaker', closed: false }, 'and it is not saved as closed: it comes back at the next start');
+    await waitFor(async () => (await noticeOf(cold)) === LINK_STARTED && (await cold.locator('#noticeBox').isVisible()), { timeout: 20000, what: 'the main window to show that a link started the call' });
     await listeningOnCable(cold, before);
+    assert.deepEqual([await cold.locator('#wizard').isVisible(), await cold.locator('#appwin').isVisible()], [false, true], 'setup stays closed');
+    assert.equal(await cold.locator('#wizard .wz-screen').evaluateAll((els) => els.length > 1 && els.every((e) => !e.hidden)), true, 'setup did not open in this run (once open, it shows one screen at a time)');
+    assert.deepEqual((await prefsOf(cold)).wizard, { step: 'chrome-open', closed: false }, 'and it is left where it was');
     const coldCall = await callDocs(known);
     await sharedQuietly(coldCall, MEET_ACCOUNT);
     assert.deepEqual([await askedBy(app), await questionsBy(app)], [[], []], 'approved before the restart: not asked about again');
     await waitFor(async () => (await linksHeard(cold)).length > 0, { timeout: 10000, what: 'the request to be sent to the main window again' });
     assert.deepEqual(await requestsAfter(cold, 0), [{ id: 1, as: MEET_ACCOUNT, m: MEET_CODE, trusted: true, dropped: false }]);
     assert.deepEqual(await cold.locator('#meetAccounts li span').allTextContents(), [MEET_ACCOUNT]);
-    log('cold start: started by a link while it was not running, the app waits for its devices and listens on the cable; setup, left half way, opens and steps aside so that what the link did is seen (it is not saved as closed); the account approved before the restart gets the call, and nothing is asked');
+    await pointsAt(pointer, coldCall, 'live');
+    assert.deepEqual(pointersOf(OWNER), [pointer], 'the pointer it had before the restart');
+    log('cold start: started by a link while it was not running, the app waits for its devices and listens on the cable; setup, left open at its Chrome step (step 8 of 12, as in the recording), does not open: the key and the cable are here; the account approved before the restart gets the call, and nothing is asked; the call writes itself into the same Google Meet pointer');
 
-    // Stop sharing takes the account off the list. The call that is on stays shared.
+    // Stop sharing takes the account off the list. The call that is on stays shared, and the account
+    // no longer reads the Google Meet pointer, which would tell it which calls come next.
     await cold.locator(`#meetAccounts button[data-forget="${MEET_ACCOUNT}"]`).click();
     await waitFor(async () => (await noticeOf(cold)) === `New calls are no longer shared with ${MEET_ACCOUNT}. Calls already shared stay shared: to change that, use Share in the workspace, or in Google Docs.`, { what: 'the main window to say what Stop sharing does' });
     assert.deepEqual(await cold.evaluate(() => sawApp.meet.accounts()), []);
     assert.equal(await cold.locator('#meetAccounts').isVisible(), false);
     assert.deepEqual(JSON.parse(readFileSync(storeFile, 'utf8')).meet, { owner: OWNER, accounts: [] });
     assert.deepEqual([coldCall.notes.roleOf(MEET_ACCOUNT), coldCall.workspace.roleOf(MEET_ACCOUNT)], ['writer', 'writer'], 'the call that is on stays shared');
+    await waitFor(() => !pointer.roleOf(MEET_ACCOUNT), { what: 'the account taken off the list to no longer read the Google Meet pointer' });
     await stopCall(cold, { doc: true });
-    log('Stop sharing takes the account off the list: new calls no longer go to it, and the call that is on stays shared');
+    await pointsAt(pointer, coldCall, 'ended');
+    log('Stop sharing takes the account off the list: new calls no longer go to it, the call that is on stays shared, and the account no longer reads the Google Meet pointer');
 
     // The account's next link is asked about again, and this time by the app's own question:
     // on the main window, which comes up for it, while the call it started is already on.
@@ -1244,6 +1401,10 @@ async function main() {
     assert.deepEqual([await cold.locator('#statusText').textContent(), await cold.locator('#pauseBtn').textContent()], ['Paused', 'Resume'], 'the call stays paused');
     await cold.locator('#meetAccounts li', { hasText: MEET_ACCOUNT }).waitFor({ timeout: 10000 });
     await sharedQuietly(waiting, MEET_ACCOUNT);
+    // The pointer said this call was on from its first snapshot (nobody was approved then: for the
+    // account's own Google Meet), and that it is paused; approved again, the account reads it again.
+    await pointsAt(pointer, waiting, 'paused');
+    await waitFor(() => pointer.roleOf(MEET_ACCOUNT) === 'reader', { what: 'the Google Meet pointer to be shared with the account approved again' });
     assert.deepEqual(await requestsAfter(cold, 4), [
       { id: 5, as: '', m: MEET_CODE, trusted: false, dropped: false },
       { id: 6, as: MEET_ACCOUNT, m: MEET_CODE, trusted: true, dropped: false, answered: true },
@@ -1282,7 +1443,8 @@ async function main() {
     assert.deepEqual([streamsOpened(), mock.google.docs.size], [stopped.streams, stopped.docs], 'no call, no doc');
     assert.deepEqual(await cold.evaluate(() => sawApp.meet.accounts()), [MEET_ACCOUNT, HOME_ACCOUNT], 'the account is approved for the calls to come');
     assert.deepEqual(await cold.locator('#meetAccounts li span').allTextContents(), [MEET_ACCOUNT, HOME_ACCOUNT]);
-    log(`Share chosen only after the call was stopped (${HOME_ACCOUNT}): the account is approved for the calls to come, and nothing starts: the main window stays Ready, with no new call and no new doc`);
+    await waitFor(() => pointer.roleOf(HOME_ACCOUNT) === 'reader', { what: 'the Google Meet pointer to be shared with the account approved between calls' });
+    log(`Share chosen only after the call was stopped (${HOME_ACCOUNT}): the account is approved for the calls to come, and nothing starts: the main window stays Ready, with no new call and no new doc; the account gets the Google Meet pointer at once (reader)`);
 
     // Google refuses one of the approved accounts a call (an organisation that keeps its files in).
     // The call carries on and goes to the other account; the main window comes forward to say so,
@@ -1306,13 +1468,17 @@ async function main() {
     assert.deepEqual(mock.log.docsCalls.filter((c) => c.op === 'share-refused').map((c) => [c.id, c.to]), [[refusedCall.notes.documentId, HOME_ACCOUNT]], 'asked once, for the call notes (the workspace doc follows them)');
     assert.deepEqual([refusedCall.notes, refusedCall.workspace].map((d) => d.permissions.map((p) => p.emailAddress)), [[OWNER, MEET_ACCOUNT], [OWNER, MEET_ACCOUNT]]);
     assert.equal(await cold.locator('#statusText').textContent(), 'Listening', 'the call carries on');
+    await pointsAt(pointer, refusedCall, 'live'); // after the share run, refusal and all
     await stopCall(cold, { doc: true });
     assert.deepEqual(await refusedRow(), { says: SHARED_WITH, green: true, accounts: [[MEET_ACCOUNT, ''], [HOME_ACCOUNT, '']] }, 'once the call is over, the row is as before');
+    await pointsAt(pointer, refusedCall, 'ended');
     mock.google.refuseShare.clear();
     log("Google refuses a call to one approved account: the call carries on and goes to the other, the main window comes forward once to say so, and the Google Meet add-on row says it under that account, not green, until the call is over");
 
     // Disconnect keeps the approved accounts (nothing is shared while Google is not connected),
-    // and a link for an account nobody approved is not asked about then.
+    // and a link for an account nobody approved is not asked about then. Nothing is written into the
+    // Google Meet pointer meanwhile: it still says that the last call ended.
+    const pointerBefore = { said: pointerSays(pointer), writes: pointerWrites.length };
     await cold.locator('#googleBtn', { hasText: 'Disconnect' }).click();
     await cold.locator('#googleBtn', { hasText: /^Connect$/ }).waitFor({ timeout: 5000 });
     await waitFor(() => mock.google.revoked.length > 0, { what: 'the Google sign-in to be revoked' });
@@ -1325,20 +1491,142 @@ async function main() {
     await waitFor(async () => (await noticeOf(cold)) === `${LINK_STARTED} To see this call in Google Meet, connect Google here, then press Start listening in Meet again.`, { what: 'the main window to say that Google is not connected' });
     assert.deepEqual([(await questionsBy(app)).length, (await askedBy(app)).length], [3, 3], 'nothing is asked while Google is not connected');
     await stopCall(cold);
-    log('Disconnect revokes the Google sign-in and keeps the approved accounts (nothing is shared meanwhile); a link is not asked about while Google is not connected, and the main window says to connect it');
+    await cold.locator('#mapText', { hasText: /^Enterprise map(?: of this call|: nothing was mapped)/ }).waitFor({ timeout: 20000 }); // its last map update is done
+    assert.deepEqual({ said: pointerSays(pointer), writes: pointerWrites.length }, pointerBefore, 'nothing was written into the Google Meet pointer');
+    log('Disconnect revokes the Google sign-in and keeps the approved accounts (nothing is shared meanwhile); a link is not asked about while Google is not connected, and the main window says to connect it; the Google Meet pointer is left as it was');
+
+    // Connected again as the same account: the approved accounts are there, and so is its pointer
+    // (its id is kept in the local settings): the next call is written into that one, not a new one.
+    // The map is told the domains of the account and of the approved accounts, each once.
+    await cold.locator('#googleBtn', { hasText: /^Connect$/ }).click();
+    await cold.locator('#connGoogleState', { hasText: `Connected as ${OWNER}` }).waitFor({ timeout: 10000 });
+    assert.deepEqual(await cold.evaluate(() => sawApp.meet.accounts()), [MEET_ACCOUNT, HOME_ACCOUNT]);
+    before = streamsOpened();
+    known = new Set(mock.google.docs.keys());
+    let maps = mock.log.map.length;
+    await cold.locator('#startBtn').click();
+    await listeningOnCable(cold, before);
+    const backCall = await callDocs(known);
+    await sharedQuietly(backCall, MEET_ACCOUNT);
+    await sharedQuietly(backCall, HOME_ACCOUNT);
+    await pointsAt(pointer, backCall, 'live');
+    assert.deepEqual(pointersOf(OWNER), [pointer], 'the pointer it had: no second one');
+    const backMap = await waitFor(() => mock.log.map[maps], { timeout: 20000, what: 'a map request in the call' });
+    assert.deepEqual(orgDomainsOf(backMap), ['example.com', 'example.org'], "the connected account's domain, then the approved accounts' (one domain for two accounts)");
+    assert.equal(JSON.stringify(backMap.body.system).includes('example.org'), false, 'never in the system prompt');
+    await stopCall(cold, { doc: true });
+    await pointsAt(pointer, backCall, 'ended');
+    log(`connected again as ${OWNER}: the approved accounts get the call, and it writes itself into the Google Meet pointer the account had (no second one); the map is told example.com and example.org`);
+
+    // Another Google account, on public mail, while Google Meet uses a work account, as in the
+    // recording of 10 Dec 2026. The accounts approved for the first account's calls are not this
+    // one's (the list is cleared). Its own pointer is made as soon as an account is approved for it,
+    // before any of its calls, and shared with that account at once; the first account's pointer is
+    // left as it was. The map is told the work account's domain, never gmail.com.
+    await cold.locator('#googleBtn', { hasText: 'Disconnect' }).click();
+    await cold.locator('#googleBtn', { hasText: /^Connect$/ }).waitFor({ timeout: 5000 });
+    mock.google.nextEmail = OTHER_OWNER;
+    await cold.locator('#googleBtn').click();
+    await cold.locator('#connGoogleState', { hasText: `Connected as ${OTHER_OWNER}` }).waitFor({ timeout: 10000 });
+    assert.deepEqual(await cold.evaluate(() => sawApp.meet.accounts()), [], "the accounts approved for the other account's calls are not this one's");
+    const firstAccount = { said: pointerSays(pointer), readers: pointer.permissions.map((p) => `${p.emailAddress} ${p.role}`).sort() };
+    // The work account's link, with live notes off: the call starts and gets no doc, the question is
+    // open meanwhile, and the call is stopped before Share is chosen.
+    await cold.locator('#liveNotes').click();
+    await waitFor(async () => (await prefsOf(cold)).liveNotes === false, { what: 'live notes to be off' });
+    before = streamsOpened();
+    const docsBefore = mock.google.docs.size;
+    maps = mock.log.map.length;
+    await openLink(buildListenLink({ as: WORK_ACCOUNT, m: MEET_CODE }));
+    await listeningOnCable(cold, before);
+    await waitFor(async () => (await questionsBy(app)).length === 4, { what: 'the question about the work account' });
+    const plainMap = await waitFor(() => mock.log.map[maps], { timeout: 20000, what: 'a map request in the call' });
+    assert.equal(orgDomainsOf(plainMap), null, 'no domains: nobody is approved yet, and public mail names no organisation');
+    assert.match(plainMap.body.messages[0].content, /^<sketch>\n/, 'the user message is as it was before there were domains to tell');
+    await stopCall(cold);
+    await cold.locator('#mapText', { hasText: /^Enterprise map(?: of this call|: nothing was mapped)/ }).waitFor({ timeout: 20000 }); // its last map update is done
+    assert.deepEqual([mock.google.docs.size, pointersOf(OTHER_OWNER)], [docsBefore, []], 'no doc, and no pointer: nobody is approved for this account yet');
+    await answerQuestion(app, 0);
+    await cold.locator('#meetAccounts li', { hasText: WORK_ACCOUNT }).waitFor({ timeout: 10000 });
+    const otherPointers = []; // every pointer of the account, in the order they are made
+    let theirs = await pointerOf(OTHER_OWNER);
+    otherPointers.push(theirs.documentId);
+    await waitFor(() => theirs.roleOf(WORK_ACCOUNT) === 'reader', { what: 'the new pointer to be shared with the account approved for it' });
+    assert.deepEqual(
+      mock.log.docsCalls.filter((c) => c.op === 'share' && c.id === theirs.documentId).map((c) => [c.to, c.role, c.sendNotificationEmail, c.notified]),
+      [[WORK_ACCOUNT, 'reader', 'false', false]],
+      'one permission request, as a reader, with sendNotificationEmail=false',
+    );
+    assert.equal(pointerSays(theirs).call, null, 'made when the account was approved: it names no call yet');
+    assert.equal([...mock.google.docs.values()].some((d) => d.owner === OTHER_OWNER && d.title !== POINTER_TITLE), false, 'before any doc of a call of this account');
+    assert.deepEqual({ said: pointerSays(pointer), readers: pointer.permissions.map((p) => `${p.emailAddress} ${p.role}`).sort() }, firstAccount, "the first account's pointer is left as it was");
+    log(`another Google account (${OTHER_OWNER}, public mail): the accounts approved for the other account's calls are not its own; a call from the work account's link (live notes off) tells the map no domains; once Share is chosen, the account's own Google Meet pointer is made at once, before any of its calls, and shared with ${WORK_ACCOUNT} as a reader with no email; the first account's pointer is left as it was`);
+
+    // Its first call: the docs go to the work account, then the pointer names the call, and the map is
+    // told the work account's domain. The pointer is deleted in Drive during the call: Pause finds it
+    // gone, makes a new one, shares it and writes it; Resume and Stop are written into the new one.
+    await cold.locator('#liveNotes').click();
+    await waitFor(async () => (await prefsOf(cold)).liveNotes === true, { what: 'live notes to be on' });
+    before = streamsOpened();
+    known = new Set(mock.google.docs.keys());
+    maps = mock.log.map.length;
+    await cold.locator('#startBtn').click();
+    await listeningOnCable(cold, before);
+    const otherCall = await callDocs(known);
+    assert.deepEqual([otherCall.notes.owner, otherCall.workspace.owner], [OTHER_OWNER, OTHER_OWNER]);
+    await sharedQuietly(otherCall, WORK_ACCOUNT, OTHER_OWNER);
+    await pointsAt(theirs, otherCall, 'live');
+    {
+      const sharedAt = mock.log.docsCalls.findLastIndex((c) => c.op === 'share' && c.to === WORK_ACCOUNT && [otherCall.notes.documentId, otherCall.workspace.documentId].includes(c.id));
+      assert.ok(sharedAt > 0 && namedAt(theirs, otherCall) > sharedAt, "the pointer names the call only once both of the call's docs are shared with the account");
+    }
+    const workMap = await waitFor(() => mock.log.map[maps], { timeout: 20000, what: 'a map request in the call' });
+    assert.deepEqual(orgDomainsOf(workMap), ['volt.example'], "the work account's domain, never gmail.com");
+    assert.equal(JSON.stringify(workMap.body.system).includes('volt.example'), false, 'never in the system prompt');
+    const gone = theirs;
+    mock.google.docs.delete(gone.documentId); // deleted in Drive
+    await cold.locator('#pauseBtn').click();
+    await cold.locator('#statusText', { hasText: 'Paused' }).waitFor({ timeout: 5000 });
+    theirs = await pointerOf(OTHER_OWNER);
+    otherPointers.push(theirs.documentId);
+    await pointsAt(theirs, otherCall, 'paused');
+    assert.equal(theirs.roleOf(WORK_ACCOUNT), 'reader', 'shared with the approved account, as the one that was deleted');
+    await cold.locator('#pauseBtn', { hasText: 'Resume' }).click();
+    await cold.locator('#statusText', { hasText: 'Listening' }).waitFor({ timeout: 5000 });
+    await pointsAt(theirs, otherCall, 'live');
+    await stopCall(cold, { doc: true });
+    await pointsAt(theirs, otherCall, 'ended');
+    assert.deepEqual([statesWritten(gone, otherCall), statesWritten(theirs, otherCall)], [['live'], ['paused', 'live', 'ended']]);
+    assert.deepEqual(await cold.evaluate(async () => (await chrome.storage.local.get('meetPointers')).meetPointers), { [OWNER]: pointer.documentId, [OTHER_OWNER]: theirs.documentId }, 'one pointer id kept per Google account: the new one for this account');
+    log(`its first call goes to ${WORK_ACCOUNT}, then writes itself into the account's pointer; the map is told volt.example, not gmail.com; the pointer deleted in Drive during the call is made again at Pause, shared and written (paused), then live and ended`);
+
+    // Deleted in Drive again, now while the app is closed: at the next start, with an account approved,
+    // the app finds the pointer gone and makes it again, shared with the account at once, before any call.
+    mock.google.docs.delete(theirs.documentId);
+    await app.close();
+    app = watchApp(await launchApp(withCable));
+    const last = await windowByPath(app, '/app/renderer/index.html');
+    await last.locator('#connGoogleState', { hasText: `Connected as ${OTHER_OWNER}` }).waitFor({ timeout: 10000 });
+    theirs = await pointerOf(OTHER_OWNER);
+    otherPointers.push(theirs.documentId);
+    await waitFor(() => theirs.roleOf(WORK_ACCOUNT) === 'reader', { what: 'the pointer made at the start to be shared with the approved account' });
+    assert.equal(pointerSays(theirs).call, null, 'made at the start: it names no call yet');
+    assert.deepEqual(await last.evaluate(async () => (await chrome.storage.local.get('meetPointers')).meetPointers), { [OWNER]: pointer.documentId, [OTHER_OWNER]: theirs.documentId });
+    assert.equal(await last.locator('#statusText').textContent(), 'Ready', 'no call');
+    log('the pointer deleted in Drive while the app was closed: at the next start, with an account approved, it is made again and shared with the account at once, before any call');
 
     // A link never starts the test that says your own words back: with a microphone as
     // "Listen to", nothing starts and the main window says what to choose. (Last of the links:
     // the choice of input is kept.)
-    await cold.locator('#inputDevice').selectOption('default');
+    await last.locator('#inputDevice').selectOption('default');
     before = streamsOpened();
     await openLink(LISTEN_LINK);
-    await waitFor(async () => (await cold.locator('#errorBox').textContent()) === `Not started from the link: “Listen to” is a microphone, and Smile & Wave would rewrite what you say. Choose ${CABLE_INPUT} there, then press Start listening.`, { what: 'the main window to say why the link did not start a call' });
-    assert.equal(await cold.locator('#statusText').textContent(), 'Ready');
+    await waitFor(async () => (await last.locator('#errorBox').textContent()) === `Not started from the link: “Listen to” is a microphone, and Smile & Wave would rewrite what you say. Choose ${CABLE_INPUT} there, then press Start listening.`, { what: 'the main window to say why the link did not start a call' });
+    assert.equal(await last.locator('#statusText').textContent(), 'Ready');
     assert.deepEqual(streamsOpened(), before, 'nothing was started');
     log('with a microphone as "Listen to", a link starts nothing (it would say your own words back): the main window says to choose the cable');
 
-    await cold.locator('#updateBtn:not([disabled])').click();
+    await last.locator('#updateBtn:not([disabled])').click();
     await waitFor(() => app.evaluate(() => globalThis.__sawInstalled === true), { what: 'the update to install' });
     const notes = await app.evaluate(() => globalThis.__sawNotified || []);
     assert.equal(notes.length, 1, 'one system notification per downloaded update');
@@ -1346,9 +1634,20 @@ async function main() {
     assert.match(notes[0].body, /restart/i);
     log('a system notification says the update is ready; after the call, Restart to update installs it');
 
-    // Over the whole run, calls were shared with the approved account only (and with marco, by
-    // hand, in the workspace's Share dialog).
-    assert.deepEqual([...new Set(mock.log.docsCalls.filter((c) => c.op === 'share').map((c) => c.to))].sort(), ['marco@example.com', MEET_ACCOUNT]);
+    // Over the whole run, calls were shared with the approved accounts only (and with marco, by
+    // hand, in the workspace's Share dialog), and so were the Google Meet pointers: as a reader,
+    // with no email, once per pointer and account (and again after Stop sharing and a new Share).
+    const pointerIds = new Set(pointerWrites.map((w) => w.id)); // every pointer made (each is filled in at once), the deleted ones too
+    assert.deepEqual([...mock.google.docs.values()].filter((d) => d.title === POINTER_TITLE).map((d) => d.owner).sort(), [OTHER_OWNER, OWNER].sort(), 'one Google Meet pointer per Google account the app was connected as');
+    const shares = mock.log.docsCalls.filter((c) => c.op === 'share');
+    assert.deepEqual([...new Set(shares.filter((c) => !pointerIds.has(c.id)).map((c) => c.to))].sort(), [HOME_ACCOUNT, 'marco@example.com', MEET_ACCOUNT, WORK_ACCOUNT].sort());
+    assert.deepEqual(shares.filter((c) => pointerIds.has(c.id)).map((c) => [c.id, c.to, c.role, c.sendNotificationEmail]), [
+      [pointer.documentId, MEET_ACCOUNT, 'reader', 'false'],
+      [pointer.documentId, MEET_ACCOUNT, 'reader', 'false'], // approved again after Stop sharing
+      [pointer.documentId, HOME_ACCOUNT, 'reader', 'false'],
+      ...otherPointers.map((id) => [id, WORK_ACCOUNT, 'reader', 'false']), // made at the approval, then again after each deletion
+    ]);
+    assert.equal(otherPointers.length, 3);
     assert.deepEqual(pageErrors, [], 'no page errors');
     console.log(`\nAll checks passed (${step} steps).`);
   } catch (e) {

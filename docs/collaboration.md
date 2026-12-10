@@ -19,9 +19,10 @@ Drive APIs that live notes already use, with the same Google sign-in:
 The web pages ask for both scopes at sign-in (`WEB_SCOPES` in
 `web/web-shim.js`). `documents` reads and writes the two docs of a call, the
 person's own or one shared with them; `drive.metadata.readonly` is used only by
-the Google Meet add-on's side panel, to find the call that is on by the
-workspace doc's name (see
+the Google Meet add-on's side panel, to find the call that is on: the desktop
+app's Meet pointer and the workspace docs, by their names (see
 [The Google Meet add-on](#the-google-meet-add-on-finding-the-call-and-starting-the-app)).
+The desktop app's `drive.file` covers the pointer too: it is a doc the app made.
 
 ## Two docs per call
 
@@ -263,10 +264,18 @@ panel and on its main stage. For how to use it, see the README's
 **Which call is on.** After sign-in the side panel asks `sawWeb.findCalls()`
 (`web/web-shim.js`) every 8 seconds, for as long as it is open:
 
-1. A Drive search by name (`drive.metadata.readonly`): Google Docs whose name
+1. First, the calls named by the desktop app's Meet pointers that this account
+   can read (see *The Meet pointer* below), each counted as changed just now,
+   by Google's clock, and read and judged in steps 3 and 4 like a doc the
+   search found. A call a pointer says has ended is `ended`, with no read.
+2. A Drive search by name (`drive.metadata.readonly`): Google Docs whose name
    contains *Smile & Wave workspace*, not in the trash, the 10 most recently
-   changed. Only names that end with it count.
-2. Drive's dates say which docs changed lately, not which call is on: everyone
+   changed. Only names that end with it count, and a doc a pointer named
+   counts once. The search finds the calls no pointer names: one someone else
+   shares with this account, or one from a desktop app before 1.6.15. Drive
+   lists a doc made or shared a moment ago only a minute or two later (seen
+   in a real call: about 1.5 to 2 minutes), so such a call opens that late.
+3. Drive's dates say which docs changed lately, not which call is on: everyone
    who has a call open keeps writing "I'm here" into its doc after it ended,
    and a doc made a moment ago has no call in it yet. So each doc that changed
    in the last 4 minutes (`LIVE_MS`) is read (`readWorkspace`), and its state
@@ -276,7 +285,7 @@ panel and on its main stage. For how to use it, see the README's
    clock if it can't be read) against the docs' `modifiedTime`, so a computer
    whose clock is off still finds the call. A doc that can't be read just now
    is `unread`: not live this time round, and no sign that its call ended.
-3. A call is live when its state is `live` or `paused` and the host's
+4. A call is live when its state is `live` or `paused` and the host's
    heartbeat keeps coming. The heartbeat is the snapshot's `at`, written at
    least once a minute. Seen for the first time it counts from its own time
    (never from the future); after that, from when this page saw it move
@@ -289,8 +298,14 @@ meeting. With no live call the panel shows **Start listening** and says which
 case it is: *Smile & Wave is starting this call…*; for a minute after a press,
 *Starting Smile & Wave on your computer… If the small window asks, choose Open
 Smile & Wave.*; *That call has ended. Press Start listening for this one.*
-(only for a call this account's search lists); or *No call is on for <address>
-yet.* But while the bar shows a call as on, a look that finds no live call
+(only for a call the search or a pointer lists); or *No call is on for <address>
+yet.* From the end of a press's first minute until five minutes after it,
+while this browser knows no Meet pointer for the account (`findCalls()`
+returns how many it knows, as `pointers`), the last two give way to *Waiting
+for your call. The first time, Google can take a minute or two to show Smile &
+Wave’s calls to <address>.* Without a pointer, the call the press brings is
+found by the search alone, a minute or two late, so they wouldn't be true yet.
+But while the bar shows a call as on, a look that finds no live call
 and can't read that call's doc (`unread`: the call open in the panel, or one
 that was live at the last look that found one) leaves the bar and its line as
 they are. It looks again after 2.5 seconds, then every 8, for at most 4
@@ -307,6 +322,82 @@ looking. A 401 is retried once with a new token. A refused Drive scope (the
 box left unticked at sign-in) drops the kept sign-in, if it is still this
 page's own (see above), and opens the paste-a-link dialog, once, while no call
 is open. Such a search is tried again every minute.
+
+**The Meet pointer.** Every call is two new docs, and Drive's search lists a
+doc made or shared a moment ago only a minute or two later, so a call found by
+the search alone opened that late, after every press of Start listening. So the
+desktop app (1.6.15 and later) keeps one more Google Doc for each Google
+account it is connected as, *Smile & Wave · Google Meet calls*
+(`extension/lib/meet-pointer.js`), and writes into it which call is on. The
+side panel finds that doc once, by its name, and from then on reads it by id,
+which is never late: the call it names opens at the panel's next look.
+
+The doc holds a short note in small grey italics (what it is for, and to leave
+it as it is) and one part, the named range `saw-meet-pointer`, with one line of
+JSON written with `encodeRegion`, as in the workspace doc:
+`{ v: 1, kind: "saw-meet-pointer", at, owner, call }`. `owner` is the app's
+Google address, and `call` is `null` or
+`{ workspaceId, notesId, title, startedAt, state }`, with `state` `live`,
+`paused` or `ended`. It holds nothing the call's own docs don't say.
+`writePointerRequests` replaces the part where it was; a part someone deleted
+is written again at the end, and two parts become one. Only the owner can write
+the doc, and what is read from it is cleaned (`cleanPointer`): the ids must be
+doc ids, the title loses control and bidi characters and is cut at 200
+characters, and a state that isn't one of the three counts as `live`.
+
+In the desktop app (`app/renderer/app.js`), the pointer's id is kept for each
+connected address in the settings file's `local` part, as `meetPointers`
+(`{ <address in lower case>: <doc id> }`, the last 10 accounts). Another
+account connecting gets its own pointer, and an account connected again uses
+its own again, which its readers' panels already know. The app makes the
+pointer (`createPointer`, only once the main process says it is connected as
+that account) when Google is connected and accounts are approved: at the start,
+when the list changes, and when Google connects. At the latest it makes it with
+a call's docs, when the call has a workspace doc, whether or not accounts are
+approved: the owner's own panel reads it too. It shares the pointer
+(`sharePointer`: a `reader` permission through `addPermission`, no email, never
+the owner) with every approved account when it is made, at the start, when the
+list changes, when Google connects, and once per call. Then it takes off the
+reader shares of anyone who is neither approved nor the owner: an account taken
+off the list (**Stop sharing**, or a list cleared when another Google account
+connected) would otherwise go on learning which calls come next. A refusal for
+one account is logged, and the others still get it.
+
+The app writes the pointer (`writePointer`) when the call's first share run is
+done: once the publisher's first snapshot got through and `shareWithMeet` gave
+the call to every approved account (at once when none is approved). So the
+pointer never sends a panel to docs its account can't open yet, unless Google
+refused that account the call. Then it writes it again when the call is paused
+or resumed (only when that changes) and when it stops (`ended`). Each write
+says the call's state when it runs, and a later call takes the pointer over.
+Only calls with a workspace doc are named: the add-on follows a call through
+it. Pointer jobs run one at a time (`pointerChain`, like `shareChain`), each
+given 60 seconds. A job that fails only goes to the console: the pointer makes
+Meet quicker, and it never stops or delays a call. A write that Google answers
+with 404 or 403 (the doc was deleted, or is no longer this account's to write)
+makes a new pointer, shares it and writes it; a share answered with 404 makes a
+new one, once. Quitting the app during a call writes no `ended`, as the
+snapshot doesn't either: the panel goes by the host's heartbeat. A pointer in
+Drive's trash still reads and writes by id, so the app and the panels that
+know it carry on; a panel that doesn't know it yet can't find it, because the
+search leaves the trash out.
+
+In the side panel (`pointedCalls` in `web/web-shim.js`), the ids are kept for
+each signed-in address in the browser's local storage, as `sawMeetPointers`
+(`{ <address in lower case>: [up to 5 ids, newest first] }`, 10 addresses at
+most; in memory where storage is off). While the panel knows none for the
+account, each look also asks Drive for pointers (`POINTER_QUERY`: that exact
+name, not in the trash, `files(id,name)`, the 5 most recently changed) and
+keeps what it finds. With one known, it still asks once each time the panel
+opens and every 10 minutes (`POINTERS_AGAIN_MS`): a pointer that still reads
+but is no longer written (the app's settings reset, or another account
+connected to it) would otherwise hide a new one. Each look reads every known
+pointer by id (`fetchPointer`, a Docs API GET with the page's token). A 403 or
+404 forgets that id (deleted, or no longer shared with this account); a read
+that fails for a moment (429, 5xx, offline) uses what that pointer said last.
+The panel never writes or shares a pointer. A doc that someone else shares
+under the same name is read the same way, and the call it names is judged by
+its own snapshot, like any call shared with the account.
 
 **Start listening never navigates the add-on's frame.** Meet lets that frame
 show only https pages of the add-on's own origins. A link to a custom scheme in
@@ -400,8 +491,10 @@ delivered:
   link while **Listen to** is a microphone (that is the test that rewrites
   your own words). A hidden main window comes up without taking the keyboard.
   Setup open over it steps aside (`uncoverForLink`) when a Deepgram key and
-  the cable are there, without being saved as closed, so unfinished setup
-  comes back at the next start. Then the window says what the link did.
+  the cable are there, without being saved as closed: closing it is the
+  person's choice. (Since 1.6.15 setup comes back by itself at a start only for
+  what listening needs, the Deepgram key or the cable, never for an optional
+  step.) Then the window says what the link did.
 - Only for a trusted link does the window turn on live notes,
   `liveNotesWorkspace` and `enterpriseMap` (saved), make the call's doc and, if
   that has none, its workspace doc (`ensureWorkspace`), and share.
@@ -427,17 +520,19 @@ delivered:
   (`smile-and-wave.json`), beside `google`: at most 10 addresses, the newest
   kept, never the owner's own. It belongs to the connected Google account: a
   different account connecting clears it, and **Disconnect** keeps it (nothing
-  is shared while disconnected).
+  is shared while disconnected). The Meet pointers' ids are in the same file
+  (see *The Meet pointer* above).
 
 Every call's two docs are shared with every approved account (`shareWithMeet`
 in `app/renderer/app.js`, through `shareWithAccount`, see *Sharing*): when the
 publisher's first snapshot gets through (every call, however it was started),
-when the list changes during a call, and after a trusted link. Once per call
-and account, and one run at a time (`shareChain`): two runs at once would write
-permissions to the same doc together, and Drive keeps only the last of changes
-made together. Each account's share is given 60 seconds: Google's client has
-no timeout of its own, and one request that never answered would otherwise
-hold up every later share. One that runs out counts as a refusal (*Google did
+when the list changes during a call, and after a trusted link. When that first
+run is done, the Meet pointer names the call (see *The Meet pointer* above).
+Once per call and account, and one run at a time (`shareChain`): two runs at
+once would write permissions to the same doc together, and Drive keeps only
+the last of changes made together. Each account's share is given 60 seconds:
+Google's client has no timeout of its own, and one request that never answered
+would otherwise hold up every later share. One that runs out counts as a refusal (*Google did
 not answer in time.*). A refusal from Google doesn't stop the call. It is said
 in a notice that names the account, and the main window comes forward with it.
 The *Google Meet add-on* row then shows Google's message under that account,
@@ -498,8 +593,10 @@ characters `share()` sends). The page's address is the `joinBaseUrl` setting
   While a call is on, the host's live notes append at most 20 times a minute
   and rewrite the AI notes block at most 6 times; the snapshot is written at
   most 10 times a minute (and at least once); presence twice; team notes at
-  most 15 times, only while typing. Followers write presence twice a minute,
-  plus their own team notes and comments.
+  most 15 times, only while typing. The desktop app's Meet pointer is written
+  once when the call is shared and once at each pause, resume and stop.
+  Followers write presence twice a minute, plus their own team notes and
+  comments.
 - A comment can be up to 2,000 bytes of UTF-8 (Google's limit is 2,048). A
   longer one is refused with how much to cut (`commentContent`), never cut
   short.
@@ -517,9 +614,10 @@ characters `share()` sends). The page's address is the `joinBaseUrl` setting
 | `extension/lib/workspace-page.js` | Google for the workspace page in both apps and on the web pages, and who this person is |
 | `extension/lib/join-link.js` | the "Join in the browser" link and its base URL |
 | `extension/lib/listen-link.js` | the `smileandwave://listen` link: building it, and reading it from a link or a command line |
+| `extension/lib/meet-pointer.js` | the Meet pointer: making the doc, writing which call is on, sharing it read-only, reading and cleaning it |
 | `extension/map/collab.js`, `collab-view.js` | the workspace's presence, Share, comments, team notes and Follow, and what a call nothing is mapping says |
 | `extension/map/workspace-source.js` | where the page's call comes from: this computer, or a followed snapshot |
-| `web/web-shim.js` | what the web pages need in place of the extension: Google sign-in in the page, the sign-in kept for a Meet tab, `findCalls` |
+| `web/web-shim.js` | what the web pages need in place of the extension: Google sign-in in the page, the sign-in kept for a Meet tab, `findCalls` and the Meet pointers it reads |
 | `web/meet-addon.js` | the Google Meet side panel and main stage: finding the call, **Start listening**, the map on the main stage |
 | `web/listen.html`, `web/listen.js` | the Start listening window |
 | `app/listen-accounts.js` | which copy of the desktop app takes the link, and the Google accounts calls are also shared with |
@@ -566,3 +664,21 @@ test (`test/app/run-app-e2e.mjs`) hands the app Start listening links as the
 system would, to a second copy and to an app that isn't running, and checks who
 is asked, what is turned on, and that both docs go to an approved account with
 no email once the first snapshot is in.
+
+What 1.6.15 added. `test/unit/meet-pointer.test.mjs` runs the Meet pointer
+against the same fake Drive: a new pointer holds the note and an empty part;
+a call, its pause and its end are written into one part; a deleted part is
+written again and two parts become one; an approved account reads it with no
+email sent and can't write it; odd values are cleaned.
+`test/unit/app-markup.test.mjs` pins how the desktop app makes a pointer for
+each Google account, shares it with the approved accounts only, writes it once
+the call is shared and then paused, live and ended, one write at a time, and
+makes it again when it is gone. `test/web/meet.mjs` runs the side panel
+against a Drive search that lists a new doc two minutes late, as Google's does
+(`drive.searchLagMs` in the fake Drive of `test/web/run-web.mjs`): the first
+time, the panel says it is waiting while Drive has listed nothing, and five
+minutes after the press the usual line comes back; once Drive lists the
+pointer, its id is kept and the call opens; after a Stop and a Start the next
+call opens within two looks, although the search never listed it; a call the
+pointer says has ended is said to have ended; the panel only reads the
+pointer; and a pointer Google says is gone is forgotten and looked for again.

@@ -178,7 +178,9 @@ export async function startMockServer({ cert, key, fixturesDir, port = 0 }) {
   // The desktop app signs in with a code (PKCE) and gets a refresh token: codes, refresh and tokenCalls.
   // refuseShare: address → the message Drive refuses to share a file with it with (as an
   // organisation that keeps its files in does).
-  const google = { nextEmail: 'sam@example.com', tokens: new Map(), docs: new Map(), redirectUri: null, codes: new Map(), refresh: new Map(), tokenCalls: [], revoked: [], refuseShare: new Map() };
+  // onWrite: (doc, email) => void, called after each batchUpdate a doc took, so a test can follow
+  // what a doc said over time (a doc the app rewrites in place, like the Google Meet pointer).
+  const google = { nextEmail: 'sam@example.com', tokens: new Map(), docs: new Map(), redirectUri: null, codes: new Map(), refresh: new Map(), tokenCalls: [], revoked: [], refuseShare: new Map(), onWrite: null };
   const bearer = (req) => (req.headers.authorization || '').replace(/^Bearer /, '');
   const googleUser = (req) => google.tokens.get(bearer(req)) || null;
   const json = (res, status, body) => {
@@ -369,6 +371,7 @@ export async function startMockServer({ cert, key, fixturesDir, port = 0 }) {
         } catch (e) {
           return json(res, 400, { error: { code: 400, message: String(e.message) } });
         }
+        google.onWrite?.(doc, email);
         return json(res, 200, { documentId: doc.documentId, replies, writeControl: { requiredRevisionId: `rev${doc.revision}` } });
       }
       const q = url.searchParams;

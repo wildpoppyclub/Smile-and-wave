@@ -31,7 +31,7 @@ prompts or docs.
 
 | Area | Files |
 |---|---|
-| Model, Claude step, live session (desktop session) | `extension/lib/enterprise-map.js`, `extension/lib/enterprise-mapper.js`, `extension/lib/map-session.js`, `extension/lib/live-doc.js`, `extension/lib/gdocs.js`, `extension/lib/settings.js`, `test/unit/enterprise-map.test.mjs`, `test/e2e/mock-server.mjs` |
+| Model, Claude step, live session (desktop session) | `extension/lib/enterprise-map.js`, `extension/lib/enterprise-mapper.js`, `extension/lib/map-session.js`, `extension/lib/live-doc.js`, `extension/lib/gdocs.js`, `extension/lib/settings.js`, `test/unit/enterprise-map.test.mjs`, `test/unit/map-prompts.test.mjs`, `test/e2e/mock-server.mjs` |
 | Desktop app wiring (desktop session) | `app/**`, `test/app/**`, `package.json`, `package-lock.json`, `extension/manifest.json` (version) |
 | Map window (map session) | `extension/map/**`, `test/unit/map-layout.test.mjs`, `test/map/**` |
 | Chrome extension wiring, settings page, README (extension session) | `extension/offscreen/**`, `extension/background.js`, `extension/popup/**`, `extension/options/**`, `README.md`, `test/e2e/run-e2e.mjs` |
@@ -126,8 +126,10 @@ Values:
   A capability without a parent can have level 2 or 3 (its parent is unknown).
 - `concern.level` (capabilities and stages): `none`, `low`, `medium`, `high`.
   This is the heat map. `note` says why, in neutral words.
-- `status`: `stated` (said in a call) or `inferred` (added by Claude to make the
-  sketch hang together). Draw inferred elements dashed or lighter.
+- `status`: `stated` (said in a call, in any words, or plainly implied by what
+  was said) or `inferred` (scaffolding nobody said or implied, added by Claude
+  to make the sketch hang together). Draw inferred elements dashed or lighter.
+  An element stated once stays stated.
 - `boundary.depth`: `level_1`, `level_2`, `level_3`. `boundary.horizon`:
   `current`, `target`, `both`, `unclear`. Domain is always business architecture.
 - Every element carries `discussions` (the calls that mentioned it),
@@ -159,6 +161,75 @@ mention and lists it as outside, with the reason.
 - `enterprises`: the boundary's enterprises plus those of inside and context elements.
 - `boundaryOf(map, null)` is the whole map: `inside` is `null`, meaning everything.
 
+## What Claude is told
+
+`MAP_SYSTEM_PROMPT` (`enterprise-mapper.js`) is cached, so it is the same text
+for every call: what differs from call to call goes in the user turn. Besides
+the four parts, the boundary and the reply format, it asks for this:
+
+- **A first sketch from a few words.** From the first lines that describe a
+  business, even briefly, Claude adds what they plainly say or imply: the
+  enterprise, the value stream or streams it delivers to its customers, its
+  main capabilities, and the units, customers and outside parties named. A
+  plain sketch the call can correct is better than an empty one. It is told
+  never to invent stages, numbers, people or facts.
+- **Value streams from a description.** When someone says what an enterprise
+  does for its customers, even in one sentence, Claude adds the value stream
+  that implies, named from the customer's side, with the customer as its
+  trigger stakeholder when the call names them ("we advise mining companies on
+  their acquisitions" gives *Complete Acquisition*). It adds only the stages
+  the call names: none is fine, they fill in as the call goes on.
+- **Questions to ask next.** Once the call has said anything about a business,
+  2 to 4 stay open, the most important gap first: who the customer is, what
+  starts the value stream, its stages and what each one delivers, where the
+  boundary lies. Each is dropped as soon as the call answers it, and the next
+  most useful one takes its place.
+- **Meeting talk is not the enterprise.** Remarks about running the meeting and
+  the tools it runs on (the meeting app, screen sharing, the camera, the
+  microphone or the sound, Smile & Wave with its map, workspace, tabs and
+  buttons: "can you hear me?", "open the workspace", "capabilities, no
+  organizations") are about no enterprise. Nothing is mapped from them, and
+  they never set the scope or the boundary. What people say the call is about
+  is not such a remark.
+- **Misheard names.** Speech recognition mishears names. When the user turn has
+  an `<org_domains>` block, a name that sounds like one of those organizations
+  is spelled the way its domain spells it, and an element already on the map
+  whose name was misheard that way is renamed by its id, never added twice.
+  The prompt's example is made up (peakharbour.com: "Peek Harbor" and "Apeak
+  Harbour" are "Peak Harbour"): a real customer's name, in every user's
+  prompt, could pull other people's maps towards it.
+- **status.** `stated` for what the lines say or plainly imply, `inferred` only
+  for scaffolding, added sparingly. Inferred elements show as context, not
+  inside the call's boundary (see *What a boundary covers*), so the reply
+  format offers both values; in 1.6.14 it showed only `"inferred"`.
+
+The user turn (`buildMapUserMessage`) holds the sketch so far (this call's part
+in full, an index of the rest), a few earlier lines for context (the last 12
+already mapped, up to 3,000 characters), the new lines (up to 14,000
+characters) and any Ask the map requests. With a context
+(`context: { orgDomains }`, see `MapSession` below) it starts with a short
+block, `contextBlock(context)`:
+
+```
+<org_domains>
+Email domains of the organizations whose people use Smile & Wave: peakharbour.com
+</org_domains>
+```
+
+`cleanContext` keeps plain lower-case domain names only (an address gives its
+domain), at most 10, and drops public mail domains (gmail.com, googlemail.com,
+outlook.com, hotmail.com, live.com, icloud.com, yahoo.com, proton.me,
+protonmail.com), repeats and anything that isn't a domain name. Without a
+context the user turn is exactly what it was in 1.6.14. The desktop app passes
+the domains of the Google account it is connected as and of the accounts
+approved for the Google Meet add-on, leaving out about 40 public mail
+providers itself. It passes them as a getter, read at every update, so an
+account approved during a call counts from the next update. The Chrome
+extension passes no context yet. The AI notes (`NotesComposer` in
+`notes-composer.js`) take the same `context`, start their user turn with the
+same block, and have the same rule for misheard names, in the notes so far
+too.
+
 ## Module APIs
 
 `extension/lib/enterprise-map.js` (pure data, no I/O):
@@ -180,8 +251,10 @@ mention and lists it as outside, with the reason.
 
 `extension/lib/enterprise-mapper.js`: `new EnterpriseMapper({ apiKey, baseURL, model })`,
 `await mapper.update({ userContent, signal, onPartial })` → `{ update, refusal, error }`; and
-`buildMapUserMessage(...)`, `MAP_SYSTEM_PROMPT`, `MAP_REPLY_SHAPE`, `parseMapReply(text)`,
-`partialMapReply(text)`.
+`buildMapUserMessage({ map, discussionId, earlier, lines, requests, final, context })`,
+`MAP_SYSTEM_PROMPT`, `MAP_REPLY_SHAPE`, `parseMapReply(text)`, `partialMapReply(text)`,
+`cleanContext(context)` (→ `{ orgDomains }`, cleaned) and `contextBlock(context)` (the
+`<org_domains>` block, or `''` without a context; the AI notes use it too).
 
 A reply is one JSON object in the shape above (the keys of `MAP_REPLY_SHAPE`),
 described in the prompt rather than enforced as a strict schema: a schema for
@@ -211,6 +284,7 @@ const session = new MapSession({
   },
   discussion: { id: `d-${Date.now()}`, title: 'Call · 7 Dec 2026, 14:05', host: 'meet.google.com' },
   emit: (event) => {},              // { kind: 'map', state, message, stats, discussionId, at }
+  context: { orgDomains: ['peakharbour.com'] }, // optional, read at every update (see What Claude is told)
 });
 await session.start();
 session.addLine({ at, speaker, text });  // each final line of the call, both sides, original wording
@@ -221,6 +295,12 @@ session.stop();                          // abandon without a last update
 
 It sends Claude the new lines once three have come in (at most about every
 8 s, and a line waits at most 15 s while people talk), one request at a time.
+Until the call has something of its own on the map (a value stream, capability
+or unit inside its boundary: `mapped()`), one line is enough, after at most 3 s
+(`MAP_TIMING.firstWaitMs`), so the map starts soon after the first words about
+a business. The 8 s gap still holds, so Claude is never asked more often than
+in a busy call (`dueAt()`). A caller's own timings keep their meaning: the
+first wait is never longer than their `maxWaitMs`.
 
 While a reply streams in, the session saves the map with what has arrived so
 far, at most every 300 ms (`partialGapMs`), and reports `updating` with the
@@ -248,13 +328,30 @@ Chrome extension (a tab, `chrome.runtime.getURL('map/map.html')`). It reads the
 two storage keys and re-renders when they change, keeping scroll, selection and
 the organization map's positions.
 
-- Header: title, live badge (state, "updated 20 s ago"), discussion picker
-  (newest first; follows the live call unless another one is picked), a toggle
-  between "Inside the boundary" and "Whole map", and Markdown / JSON export.
+- Header: title, live badge (state, "updated 20 s ago"; with no call,
+  "Not listening" in the extension and the desktop app, and "No call open" on
+  the web pages, where `globalThis.sawWeb` is set: they never listen
+  themselves), discussion picker (newest first; follows the live call unless
+  another one is picked), a toggle between "Inside the boundary" and "Whole
+  map", and Markdown / JSON export.
 - Tabs: Value streams, Capabilities, Organization, Cross-maps, Boundary.
 - Side panel: the boundary (scope statement, breadth, depth, time), Ask next
   (questions), and details of the selected element (description, status,
   concern, discussions that mention it, what it maps to).
+- Phone width (640 px or less, `PHONE_MAX`: the Google Meet side panel, a
+  phone, a narrow browser tab): one pane at a time, picked in a bar at the
+  bottom (Notes, Transcript, Comments, Map, Details); the side panel is the
+  Details pane. So a strip at the top of the map column (`renderAskNext`,
+  `#askNext`, above the Ask the map bar and the tabs) shows the boundary's
+  scope on one line, cut short (a tap shows the rest, its title shows it on
+  hover), and up to three Ask next questions, two lines each (one line where
+  the window is 800 px tall or less; a tap shows them in full). On the
+  Boundary tab it leaves the scope out, since that view starts with it. A new
+  question, or a changed scope, is lit up for 6 s (`FRESH_MS`), as a new
+  element is. The strip shows only at phone width (by `map.css`, and by
+  `map.js` too, for a browser that still holds an older `map.css`), only while
+  the discussion shown has a scope or questions, and not while nothing maps
+  the call that is on. The desktop app's window is never that narrow.
 - Value streams: one band per stream, trigger and stakeholder → value; stages
   as chevrons in order with entrance, exit, value item, enabling capabilities
   and stakeholders; heat colours; dashed when inferred; a trailing "not
@@ -278,7 +375,9 @@ the organization map's positions.
   for the window buttons (`env(titlebar-area-x)`, `env(titlebar-area-width)`;
   macOS traffic lights sit on the left). See `app/renderer/app.css`.
 - No external scripts, fonts or libraries. Light and dark themes from
-  `extension/ui/base.css`. Works from about 720 px wide.
+  `extension/ui/base.css`. Works from 360 px wide, in the phone layout above,
+  without the page scrolling sideways; the desktop app's window is at least
+  720 px wide.
 
 ## Chrome extension wiring
 

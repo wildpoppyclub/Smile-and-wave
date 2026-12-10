@@ -754,3 +754,41 @@ button.c-target:focus-visible { outline: 2px solid var(--text-3); outline-offset
   .ask-who { max-width: 25%; }
   .ask-status { max-width: 40%; }
 }
+
+/* Phone width: the scope and what to ask next in a strip at the top of the map
+   (renderAskNext in map.js), the right column being a pane of its own there.
+   Wider, the right column shows them and the strip never shows. */
+.ask-next { display: none; }
+@keyframes an-fresh {
+  0%, 60% { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+  100% { background: transparent; }
+}
+@media (max-width: 640px) {
+  .ask-next:not([hidden]) {
+    flex: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-width: 0;
+    padding: 6px 12px 7px; background: var(--panel); box-shadow: inset 0 -1px 0 var(--line);
+  }
+  .an-k { margin-right: 6px; font-size: 11.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); }
+  /* The scope: one line, cut short; a tap shows the rest (its title does on hover). */
+  .an-scope {
+    appearance: none; display: block; width: 100%; min-width: 0; margin: 0; padding: 4px; border: 0; border-radius: 6px;
+    background: none; color: var(--text); font: 500 13.5px/1.4 var(--font); text-align: left; cursor: pointer;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .an-scope:focus-visible { outline: 2px solid var(--text-3); outline-offset: 0; }
+  .an-scope[hidden], .an-qs[hidden] { display: none; }
+  .an-qs { min-width: 0; padding: 0 4px; }
+  /* Up to three questions, two lines each (one where the screen is short: the map needs the room); a tap
+     shows them in full, and hovering over one shows it whole (its title). */
+  .an-list { margin: 0; padding-left: 20px; display: grid; gap: 1px; cursor: pointer; }
+  .an-q { min-width: 0; font-size: 13px; line-height: 1.35; border-radius: 4px; }
+  .an-q::marker { color: var(--text-3); font-variant-numeric: tabular-nums; }
+  .an-q-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+  .ask-next.is-open .an-scope { white-space: normal; overflow-wrap: anywhere; }
+  .ask-next.is-open .an-q-text { display: block; -webkit-line-clamp: unset; }
+  /* What came in just now is lit up, as a new element of the map is. */
+  .an-scope.is-fresh, .an-q.is-fresh { animation: an-fresh 6s ease-out both; }
+}
+@media (max-width: 640px) and (max-height: 800px) {
+  .an-q-text { -webkit-line-clamp: 1; }
+}

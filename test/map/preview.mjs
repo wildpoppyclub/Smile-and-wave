@@ -12,7 +12,8 @@
 // together through a stand-in for Google (test/map/fake-collab.mjs): who is
 // here, comments, team notes, Share, and following someone else's call built
 // with the real buildSnapshot; 6g is the same at phone width (390 and 360),
-// one pane at a time (PHONE_OUT=dir puts its screenshots there). Fails on any console error. Screenshots go to
+// one pane at a time, the call's scope and questions to ask next above the
+// map (PHONE_OUT=dir puts its screenshots there). Fails on any console error. Screenshots go to
 // screenshots-tmp/map/ (ignored by git) unless outDir is given.
 
 import http from 'node:http';
@@ -142,6 +143,8 @@ async function main() {
     for (const width of [1280, 760]) {
       const { context, page } = await open({ scheme, width });
       await page.waitForSelector('#callNotes .notes-sec h3');
+      // Wider than a phone the right column has the scope and what to ask next: nothing goes above the map.
+      check(await page.evaluate(() => { const el = document.getElementById('askNext'); return !el || el.hidden || getComputedStyle(el).display === 'none'; }), `${scheme} ${width}: no scope and questions above the map (the right column has them)`);
       await page.screenshot({ path: path.join(OUT, `workspace-${scheme}-${width}.png`) });
       for (const name of TABS) {
         await tab(page, name);
@@ -1163,6 +1166,13 @@ async function main() {
         await page.click(`${T('c1')} .c-target`);
         await page.waitForTimeout(150);
         check((await page.evaluate(() => document.body.dataset.pane)) === 'map' && await showing(page, '#view'), `${tag}: a comment’s element opens the map`);
+        // The right column is the Details pane here: the call's scope and its questions to ask next go above the map.
+        const above = await page.evaluate(() => {
+          const el = document.getElementById('askNext');
+          const shown = Boolean(el) && !el.hidden && el.getBoundingClientRect().height > 0;
+          return { shown, above: shown && el.getBoundingClientRect().bottom <= document.getElementById('tabs').getBoundingClientRect().top + 0.5, scope: el?.querySelector('.an-scope-text')?.textContent || '', questions: el ? el.querySelectorAll('.an-q').length : 0 };
+        });
+        check(above.shown && above.above && above.scope === LIVE.boundary.scope && above.questions === Math.min(3, LIVE.questions.length) && await noSideways(page), `${tag}: the call’s scope and its questions to ask next show above the map (${JSON.stringify(above)})`);
 
         for (const name of TABS) {
           if (!(await page.evaluate(() => document.body.dataset.pane === 'map'))) await pane(page, 'map');

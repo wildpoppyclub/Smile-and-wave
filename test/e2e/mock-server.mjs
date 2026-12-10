@@ -176,7 +176,9 @@ export async function startMockServer({ cert, key, fixturesDir, port = 0 }) {
   const log = { anthropic: [], notes: [], map: [], models: 0, speak: [], eleven: [], listen: [], projects: [], pages: 0, auth: [], docsCalls: [] };
   // Fake Google: one token per sign-in, mapped to whichever email the test chose next.
   // The desktop app signs in with a code (PKCE) and gets a refresh token: codes, refresh and tokenCalls.
-  const google = { nextEmail: 'sam@example.com', tokens: new Map(), docs: new Map(), redirectUri: null, codes: new Map(), refresh: new Map(), tokenCalls: [], revoked: [] };
+  // refuseShare: address → the message Drive refuses to share a file with it with (as an
+  // organisation that keeps its files in does).
+  const google = { nextEmail: 'sam@example.com', tokens: new Map(), docs: new Map(), redirectUri: null, codes: new Map(), refresh: new Map(), tokenCalls: [], revoked: [], refuseShare: new Map() };
   const bearer = (req) => (req.headers.authorization || '').replace(/^Bearer /, '');
   const googleUser = (req) => google.tokens.get(bearer(req)) || null;
   const json = (res, status, body) => {
@@ -397,6 +399,11 @@ export async function startMockServer({ cert, key, fixturesDir, port = 0 }) {
       if (!may) return json(res, 403, { error: { code: 403, message: 'The user does not have sufficient permissions for this file.' } });
       if (req.method === 'POST') {
         const body = JSON.parse(await readBody(req));
+        const refused = body.emailAddress && google.refuseShare.get(String(body.emailAddress).toLowerCase());
+        if (refused) {
+          log.docsCalls.push({ op: 'share-refused', email, id: doc.documentId, to: body.emailAddress, role: body.role });
+          return json(res, 403, { error: { code: 403, message: refused } });
+        }
         google.permSeq = (google.permSeq || 0) + 1;
         const p = {
           id: `perm-${google.permSeq}`, type: body.type, role: body.role,
@@ -404,7 +411,8 @@ export async function startMockServer({ cert, key, fixturesDir, port = 0 }) {
           notified: url.searchParams.get('sendNotificationEmail') === 'true', message: url.searchParams.get('emailMessage') || '',
         };
         doc.permissions.push(p);
-        log.docsCalls.push({ op: 'share', email, id: doc.documentId, to: p.emailAddress || p.domain || p.type, role: p.role, notified: p.notified });
+        // sendNotificationEmail as the request had it: null when it was left out, and Drive then sends an email.
+        log.docsCalls.push({ op: 'share', email, id: doc.documentId, to: p.emailAddress || p.domain || p.type, role: p.role, notified: p.notified, sendNotificationEmail: url.searchParams.get('sendNotificationEmail') });
         return json(res, 200, p);
       }
       const perm = m[2] && doc.permissions.find((p) => p.id === decodeURIComponent(m[2]));

@@ -11,7 +11,14 @@
 //   https://accounts.google.com/gsi/client    a Google Identity Services stand-in
 //                                             that hands out a token for the
 //                                             test's Google account
+//   https://oauth2.googleapis.com/revoke      where that stand-in, like Google's
+//                                             script, would send a token to be
+//                                             ended: no page does (Switch account
+//                                             doesn't revoke), and each request is
+//                                             logged so a test can say so
 //   https://www.googleapis.com/oauth2/v3/userinfo   who that token belongs to
+//   https://www.googleapis.com/drive/v3/files       the search the Meet side panel
+//                                             finds calls with (test/web/meet.mjs)
 //   https://docs.googleapis.com/v1/documents/**     the Docs API, answered by
 //                                             test/mocks/fake-docs-client.mjs over
 //                                             the in-memory Google Doc model, so
@@ -170,11 +177,15 @@ export async function hostCall() {
 
 // ---------- Google, at the network edge ----------
 
-// Runs in the page as https://accounts.google.com/gsi/client.
+// Runs in the page as https://accounts.google.com/gsi/client. Each token is a
+// new one, across page loads too (the counter starts from the clock), as
+// Google's are: a test can have one refused and see it replaced. revoke() posts
+// the token where Google's own script does (the pages' policy refuses that
+// address: none of them may revoke).
 const FAKE_GIS = `(() => {
   const user = window.__fakeGoogleUser || { email: 'nobody@example.com' };
   const enc = (s) => btoa(s).replace(/=+$/, '').replace(/\\+/g, '-').replace(/\\//g, '_');
-  let n = 0;
+  let n = Date.now() % 1000000000;
   window.__gis = { inits: [], requests: [] };
   window.google = window.google || {};
   window.google.accounts = window.google.accounts || {};
@@ -196,7 +207,10 @@ const FAKE_GIS = `(() => {
       const have = String(resp && resp.scope || '').split(' ');
       return scopes.every((s) => have.includes(s));
     },
-    revoke(token, done) { if (done) done(); },
+    revoke(token, done) {
+      fetch('https://oauth2.googleapis.com/revoke', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'token=' + encodeURIComponent(token) })
+        .then(() => { if (done) done({ successful: true }); }, () => { if (done) done({ successful: false, error: 'not sent' }); });
+    },
   };
 })();`;
 
@@ -206,7 +220,38 @@ const emailOf = (auth) => {
   return Buffer.from(m[1].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
 };
 
-const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, PATCH, DELETE, OPTIONS' };
+// Google's APIs also let a page read their Date header (Google's clock), as these do.
+const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, PATCH, DELETE, OPTIONS', 'access-control-expose-headers': 'date' };
+
+/**
+ * No test may hand a real smileandwave: link to the browser: on a developer's
+ * machine that starts the installed desktop app. Every context gets this before
+ * any page of it runs (installGoogle calls it). The Start listening window's
+ * own seam takes the link: window.__sawListenTest.launched is [[link, how], …].
+ * Should a page get past the seam, the navigation is stopped before the browser
+ * is asked, and kept in window.__sawRealNav for the test to fail on.
+ */
+export async function noRealLaunch(context) {
+  await context.addInitScript(() => {
+    window.__sawListenTest = { launched: [], open(link, how) { this.launched.push([link, how]); } };
+    window.__sawRealNav = [];
+    window.navigation?.addEventListener('navigate', (e) => {
+      const to = String(e.destination?.url || '');
+      if (/^smileandwave:/i.test(to)) { window.__sawRealNav.push(to); e.preventDefault(); }
+    });
+  });
+}
+
+// What Google Drive answers a search made with a token that was not given the Drive scope.
+const NO_DRIVE_SCOPE = {
+  error: {
+    code: 403,
+    message: 'Request had insufficient authentication scopes.',
+    errors: [{ message: 'Insufficient Permission', domain: 'global', reason: 'insufficientPermissions' }],
+    status: 'PERMISSION_DENIED',
+    details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'ACCESS_TOKEN_SCOPE_INSUFFICIENT', domain: 'googleapis.com', metadata: { service: 'drive.googleapis.com', method: 'google.apps.drive.v3.DriveFiles.List' } }],
+  },
+};
 
 export async function installGoogle(context, drive, log) {
   const json = (route, status, body) => route.fulfill({ status, headers: { ...CORS, 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -214,11 +259,18 @@ export async function installGoogle(context, drive, log) {
     const status = e instanceof FakeApiError ? e.status : 500;
     return json(route, status, { error: { code: status, message: String(e?.message || e) } });
   };
+  await noRealLaunch(context);
 
   // Nothing else leaves the machine (registered first: Playwright tries the last route added first).
   await context.route(/^https?:\/\/(?!127\.0\.0\.1)/, (route) => {
     log.push({ what: 'blocked', url: route.request().url() });
     return route.abort();
+  });
+  // Where Google's script sends a token to be ended (Switch account).
+  await context.route('https://oauth2.googleapis.com/revoke**', (route) => {
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
+    log.push({ what: 'revoke', token: new URLSearchParams(route.request().postData() || '').get('token') || '' });
+    return json(route, 200, {});
   });
   await context.route('https://accounts.google.com/gsi/client**', (route) => {
     log.push({ what: 'gsi' });
@@ -255,7 +307,20 @@ export async function installGoogle(context, drive, log) {
     }
   });
   // Drive: only the search that finds the person's calls (names and dates of
-  // the workspace docs they can open). drive.liveCalls = false: none is on yet.
+  // the workspace docs they can open). Every doc is listed as changed 20 seconds
+  // ago, as a doc is while anyone has its call open (each open page writes that
+  // it is here every 30 seconds, long after the call has ended): whether a call
+  // is on is for the page to find out. The answer carries Google's clock in its
+  // Date header, as Google's does. What a test can set on the drive:
+  //   liveCalls = false   nothing changed for an hour: no call is on, and none
+  //                       ended lately
+  //   clockAhead = ms     time has gone this far forward for Google too (a page
+  //                       whose clock was wound forward with page.clock): "now"
+  //                       and "20 seconds ago" are that much later. A page whose
+  //                       clock is merely off leaves this at 0.
+  //   searchFails = n     the next n searches answer 503
+  //   noDriveScope = true the token was not given the Drive scope: 403, as
+  //                       Google words it
   await context.route('https://www.googleapis.com/drive/**', (route) => {
     const req = route.request();
     if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
@@ -263,11 +328,17 @@ export async function installGoogle(context, drive, log) {
     const email = emailOf(req.headers().authorization);
     log.push({ what: 'drive', method: req.method(), path: url.pathname, email });
     if (req.method() === 'GET' && url.pathname === '/drive/v3/files' && email) {
-      const at = new Date(Date.now() - (drive.liveCalls === false ? 3600000 : 20000)).toISOString();
+      if (drive.noDriveScope) return json(route, 403, NO_DRIVE_SCOPE);
+      if (drive.searchFails > 0) {
+        drive.searchFails -= 1;
+        return json(route, 503, { error: { code: 503, message: 'The service is currently unavailable.', status: 'UNAVAILABLE' } });
+      }
+      const googleNow = Date.now() + (drive.clockAhead || 0);
+      const at = new Date(googleNow - (drive.liveCalls === false ? 3600000 : 20000)).toISOString();
       const files = [...drive.docs.values()]
         .filter((d) => d.roleOf(email) && / · Smile & Wave workspace$/.test(d.title))
         .map((d) => ({ id: d.documentId, name: d.title, modifiedTime: at }));
-      return json(route, 200, { files });
+      return route.fulfill({ status: 200, headers: { ...CORS, 'content-type': 'application/json', date: new Date(googleNow).toUTCString() }, body: JSON.stringify({ files }) });
     }
     return json(route, 403, { error: { code: 403, message: 'Insufficient Permission: the join page only searches Drive.' } });
   });
@@ -363,6 +434,8 @@ async function main() {
       await page.waitForSelector('#signInDialog[open]', { timeout: 10000 });
       check(await page.evaluate(() => document.documentElement.classList.contains('saw-web')), 'wide: the page is the web build (html.saw-web)');
       check((await text(page, '#signInTitle')) === 'Join the call' && (await text(page, '#signInGo')) === 'Sign in with Google', `wide: a join link asks to sign in first (${await text(page, '#signInTitle')})`);
+      check(/straight from Google, and forgets your sign-in when you close the tab\.$/.test(await text(page, '.sign-in-fine')), `wide: the small print says the sign-in is forgotten with the tab (${await text(page, '.sign-in-fine')})`);
+      check(await page.evaluate(() => !/saw-meet/.test(document.documentElement.className)), 'wide: the join page is no Meet page (no saw-meet class)');
       await page.evaluate(() => document.fonts.ready);
       await shot(page, 'join-signin-1280');
       await signIn(page);
@@ -374,6 +447,9 @@ async function main() {
       check(heads.includes('Summary') && heads.includes('Action items'), `wide: the host’s AI notes show (${heads.join('|')})`);
       check((await text(page, '#callNotes')).includes('Harvest Foods'), 'wide: the AI notes’ text shows');
       check((await text(page, '#webAccount')).includes(GUEST.email), 'wide: the signed-in account shows');
+      // The join page keeps no sign-in: only the Meet add-on's pages keep theirs, for the tab.
+      const stored = await page.evaluate(() => ({ session: Object.keys(sessionStorage), local: Object.keys(localStorage), token: [...Object.values(sessionStorage), ...Object.values(localStorage)].some((v) => String(v).includes('fake.')) }));
+      check(!stored.session.includes('sawWebSession') && !stored.token, `wide: the join page keeps no token in the browser's storage (session: ${stored.session.join(', ') || 'nothing'}; local: ${stored.local.join(', ') || 'nothing'})`);
       const lay = await layout(page);
       check(!lay.overlaps.length, `wide: nothing in the title bar overlaps (${lay.overlaps.join('; ') || 'none'})`);
       check(lay.who.ok, `wide: “${lay.who.text}” is readable in the banner (${lay.who.shown}/${lay.who.full}px)`);
@@ -475,6 +551,10 @@ async function main() {
       const blocked = log.filter((l) => l.what === 'blocked').map((l) => l.url);
       check(!blocked.length, `wide: nothing else is fetched from the internet (${blocked.join(', ') || 'none'})`);
       check(log.some((l) => l.what === 'gsi'), 'wide: Google Identity Services is loaded from accounts.google.com');
+      // Loaded again, the join page asks again: its sign-in lived in the page's memory, nowhere else.
+      await page.reload();
+      const asksAgain = await page.waitForSelector('#signInDialog[open]', { timeout: 10000 }).then(() => true, () => false);
+      check(asksAgain && (await text(page, '#signInTitle')) === 'Join the call', 'wide: loaded again, the join page asks to sign in again');
       await context.close();
     }
 

@@ -8,9 +8,10 @@ import { speakWithChrome, stopChromeSpeech } from '/extension/lib/chrome-tts.js'
 import { MODELS, TTS_PROVIDERS, VOICE_CHARACTERS } from '/extension/lib/constants.js';
 import { MAP_ASKS_KEY, MAP_KEY, MAP_LIVE_KEY, mapStats, normalizeMap, statsLine } from '/extension/lib/enterprise-map.js';
 import { EnterpriseMapper } from '/extension/lib/enterprise-mapper.js';
-import { docUrl, GoogleDocsClient } from '/extension/lib/gdocs.js';
+import { docIdFromLink, docUrl, GoogleDocsClient } from '/extension/lib/gdocs.js';
 import { LiveDoc } from '/extension/lib/live-doc.js';
 import { MapSession } from '/extension/lib/map-session.js';
+import { createPointer, sharePointer, writePointer } from '/extension/lib/meet-pointer.js';
 import { MicScribe } from '/extension/lib/mic-scribe.js';
 import { NotesComposer } from '/extension/lib/notes-composer.js';
 import { buildOdt, odtFilename } from '/extension/lib/odt.js';
@@ -96,6 +97,12 @@ let meetAccounts = [];
 // Who this call's docs went to, and whom Google refused them (with Google's message).
 let meetShared = { key: '', done: new Set(), failed: new Map() };
 let shareChain = Promise.resolve(); // one share run at a time (see shareWithMeet)
+// The Google Meet pointer of each Google account (see "The Google Meet pointer" below): its doc id
+// per connected address, as kept in the local settings; the jobs that make, share and write it,
+// one at a time, from when init has read the kept ids; and the call it was last pointed at.
+let pointerIds = {};
+let pointerChain = ready;
+let pointed = null; // { run, owner, notesId, workspaceId, title, startedAt }
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -418,6 +425,18 @@ function keyReady() {
   return Boolean(settings?.deepgramApiKey);
 }
 
+/**
+ * The cable is how this app hears calls here: the call app was set to play into it (you said
+ * so, or its sound came through it), or setup was left at the cable step; and "Listen to" is not
+ * a microphone you chose (one that is here). Then a missing cable is what setup is for, and setup
+ * comes back by itself at the start (see init).
+ */
+function cableExpected() {
+  const w = wzSaved();
+  const micChosen = Boolean(prefs.input) && !listeningToCable() && [...$('inputDevice').options].some((o) => o.value === prefs.input);
+  return !micChosen && Boolean(prefs.callDone || prefs.callSeen || (w.step === 'cable' && !w.closed && !w.finished));
+}
+
 function wzSaved() {
   return prefs.wizard || {};
 }
@@ -453,7 +472,8 @@ function goStep(step) {
     useCableInput();
   }
   for (const k of Object.values(WZ_KEYS)) $(`wz${k.id}Error`).hidden = true;
-  saveWizard({ step, closed: false });
+  // The Chrome steps, once shown (in setup, offered at a start, or asked for), are never offered again.
+  saveWizard({ step, closed: false, ...(step.startsWith('chrome-') ? { chromeShown: true } : {}) });
   render();
   const h = document.querySelector(`.wz-screen[data-screen="${step}"] h1`);
   h?.focus({ preventScroll: true });
@@ -1129,6 +1149,33 @@ async function forgetMeetAccount(email) {
   render();
 }
 
+// Public mail: an address there says nothing about the organisation behind a name.
+const PUBLIC_MAIL = new Set([
+  'gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'icloud.com', 'yahoo.com', 'proton.me', 'protonmail.com',
+  'me.com', 'mac.com', 'msn.com', 'aol.com', 'ymail.com', 'pm.me', 'gmx.com', 'gmx.de', 'gmx.net', 'web.de', 'mail.com', 'yandex.com', 'yandex.ru', 'mail.ru', 'qq.com', '163.com', '126.com', 'naver.com', 'fastmail.com', 'zoho.com', 'hey.com',
+  'hotmail.co.uk', 'outlook.co.uk', 'yahoo.co.uk', 'yahoo.co.jp', 'yahoo.fr', 'yahoo.de', 'yahoo.com.au', 'bigpond.com', 'btinternet.com',
+]);
+
+/**
+ * The organisations of the people using the app, as mail domains: the connected Google account's
+ * and the approved Google Meet accounts', public mail left out. Speech recognition mishears a
+ * name ("Vault Capital Asia" for Volt Capital Asia): the map and the AI notes spell a name that
+ * sounds like one of these as the domain does.
+ */
+function orgDomains() {
+  const out = [];
+  for (const address of [google.email, ...meetAccounts]) {
+    const domain = String(address || '').trim().toLowerCase().split('@')[1] || '';
+    if (/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(domain) && !PUBLIC_MAIL.has(domain) && !out.includes(domain)) out.push(domain);
+  }
+  return out;
+}
+
+// What the map and the AI notes are told about who uses the app (MapSession's and NotesComposer's
+// `context`). A getter: they read it for each update, so an account approved during a call counts
+// from the next update on.
+const callContext = { get orgDomains() { return orgDomains(); } };
+
 // ---------------------------------------------------------------------------
 // Your own microphone, written down as "You" (never rewritten, never played)
 
@@ -1236,7 +1283,7 @@ async function makeDoc() {
     }
     const keepNotes = settings?.liveNotesSummary !== false;
     const composer = keepNotes && settings?.anthropicApiKey
-      ? new NotesComposer({ apiKey: settings.anthropicApiKey, baseURL: settings.anthropicBaseUrl, model: settings.model, myName: settings.myName })
+      ? new NotesComposer({ apiKey: settings.anthropicApiKey, baseURL: settings.anthropicBaseUrl, model: settings.model, myName: settings.myName, context: callContext })
       : null;
     // The doc the people it is shared with follow the call from (see workspace-share.js).
     let workspaceId = '';
@@ -1250,6 +1297,8 @@ async function makeDoc() {
       docState = { documentId, state: 'stopped', title, url, lines: 0, message: '' };
       return;
     }
+    // The pointer is made at the latest now, beside the call's first snapshot, so it is there when the call is shared.
+    if (workspaceId) preparePointer('docs', { share: false });
     const notes = Boolean(composer && keepNotes);
     docState = { documentId, state: 'ready', title, url, lines: 0, message: '', workspaceId, notes };
     liveDoc = new LiveDoc({ client, documentId, url, title, role: 'owner', composer, keepNotes, emit: onDocEvent });
@@ -1291,8 +1340,9 @@ function startPublisher({ client, run, documentId, url, title, workspaceId, note
       if (ev.state === 'published' && docState?.documentId === documentId && docState.workspaceId === workspaceId && !docState.published) {
         // The workspace doc now says which call it is: the accounts approved for Google Meet get the
         // call (every call, however it was started). Opened earlier, the doc could not be followed.
+        // Then the pointer says it is on (with no account approved, at once: for your own Meet).
         docState = { ...docState, published: true };
-        shareWithMeet();
+        shareWithMeet().then(() => pointAt(run, { notesId: documentId, workspaceId, title }));
       }
       if (ev.state === 'error' && !warned) {
         warned = true; // once: it keeps trying
@@ -1404,6 +1454,149 @@ async function shareRun({ again = false } = {}) {
   render();
 }
 
+// ---------------------------------------------------------------------------
+// The Google Meet pointer (extension/lib/meet-pointer.js): one Google Doc per connected Google
+// account that says which call is on, shared with the approved accounts (reader, no email). The
+// add-on finds calls by Drive's search for their workspace docs, and Drive lists a doc made or
+// shared a moment ago only a minute or two later, so every new call waited that long. The add-on
+// finds this one doc once, then reads it by its id, which is never late: a new call opens at once.
+
+const POINTERS_KEY = 'meetPointers'; // chrome.storage.local: { [connected Google address]: the pointer doc's id }
+
+/** Whose pointer it is: the connected Google address in lower case ('' while Google is not connected). */
+function pointerOwner() {
+  return google.connected ? String(google.email || '').trim().toLowerCase() : '';
+}
+
+/** The kept ids, as far as they can be used: a doc id for each address, for the last ten accounts. */
+function keptPointers(value) {
+  const all = value && typeof value === 'object' && !Array.isArray(value) ? Object.entries(value) : [];
+  return Object.fromEntries(all.filter(([owner, id]) => owner.includes('@') && typeof id === 'string' && docIdFromLink(id) === id).slice(-10));
+}
+
+/** Google is connected as `owner` right now: the main process knows at once, this window a moment later. */
+async function connectedAs(owner) {
+  const g = await sawApp.google.status().catch(() => null);
+  return Boolean(g?.connected) && String(g.email || '').trim().toLowerCase() === owner;
+}
+
+/**
+ * Run a pointer job after the one before: one doc made per account, and writes in the order they
+ * were asked for. Each is bounded, as each share is (Google's client has no timeout). One that
+ * fails is only logged: the pointer makes Meet quicker to open a call, and never stops or delays it.
+ */
+function pointerJob(what, job) {
+  const done = pointerChain.then(() => {
+    const live = { on: true };
+    return Promise.race([job(live), sleep(60000).then(() => { live.on = false; throw new Error('Google did not answer in time.'); })]);
+  });
+  pointerChain = done.catch((e) => console.warn(`Google Meet pointer (${what}):`, e?.message || e));
+  return pointerChain;
+}
+
+/** Make `owner`'s pointer and keep its id. Made as that account or not at all: Google may have changed account. */
+async function makePointer(client, owner, live) {
+  if (!(await connectedAs(owner))) throw new Error('Google is no longer connected as the account the pointer is for.');
+  const id = await createPointer(client, owner);
+  if (!live.on) throw new Error('Google made the pointer too late: it is not used.');
+  const others = Object.entries(pointerIds).filter(([o]) => o !== owner);
+  pointerIds = keptPointers(Object.fromEntries([...others, [owner, id]]));
+  await chrome.storage.local.set({ [POINTERS_KEY]: pointerIds });
+  return id;
+}
+
+/**
+ * Let every approved account read the pointer (reader, no email; one that can already is left as
+ * it is), and no other: a reader no longer approved (Stop sharing, or approved before another
+ * Google account was connected) would go on learning which calls come next. A pointer Google says
+ * is not there is made again, once. Returns its id.
+ */
+async function sharePointerAll(client, owner, id, live, remade = false) {
+  const accounts = [...meetAccounts];
+  for (const account of accounts) {
+    if (!live.on) return id;
+    if (account === owner) continue;
+    try {
+      await sharePointer(client, id, account);
+    } catch (e) {
+      if (e?.status === 404 && !remade) return sharePointerAll(client, owner, await makePointer(client, owner, live), live, true);
+      // Google refused this one account (an organisation that keeps its files in): the others still get it.
+      console.warn(`Google Meet pointer: not shared with ${account}:`, e?.message || e);
+    }
+  }
+  try {
+    for (const share of live.on ? await client.listShares(id) : []) {
+      const who = String(share.emailAddress || '').toLowerCase();
+      if (share.type === 'user' && share.role === 'reader' && who !== owner && !accounts.includes(who)) await client.unshare(id, share.id);
+    }
+  } catch (e) {
+    console.warn('Google Meet pointer: readers not checked:', e?.message || e);
+  }
+  return id;
+}
+
+/** `owner`'s pointer, made (and shared at once) if there is none yet, and shared again with `share`. Returns its id. */
+async function ensurePointer(client, owner, live, { share = false } = {}) {
+  const kept = pointerIds[owner];
+  const id = kept || (await makePointer(client, owner, live));
+  return kept && !share ? id : sharePointerAll(client, owner, id, live, !kept);
+}
+
+/**
+ * Get the pointer ready before a call needs it: at the start when accounts are approved, when the
+ * list changes, when Google connects, when a call's docs are made. Shared as the list says with
+ * `share` (and whenever it is new); made when there is none, unless `make` is false.
+ */
+function preparePointer(why, { share = true, make = true } = {}) {
+  return pointerJob(why, async (live) => {
+    const owner = pointerOwner();
+    // Google not connected, or this window has not heard yet that it is connected as another account.
+    if (!owner || (!make && !pointerIds[owner]) || !(await connectedAs(owner))) return;
+    await ensurePointer(new GoogleDocsClient({ getToken: googleToken }), owner, live, { share });
+  });
+}
+
+/**
+ * The call's docs went to the approved accounts (its first share run): the pointer says this call
+ * is on, after it is shared with every approved account again (once per call). Pointed at sooner,
+ * the add-on would be sent to docs its account can't open yet.
+ */
+function pointAt(run, { notesId, workspaceId, title }) {
+  const owner = pointerOwner();
+  if (!owner || !workspaceId || !run) return pointerChain;
+  pointed = { run, owner, notesId, workspaceId, title, startedAt: run.startedAt };
+  return writePointed('call', { share: true });
+}
+
+/** The pointed call was paused, resumed or stopped: the pointer says so too. */
+function pointerFollows(run) {
+  if (!run || pointed?.run !== run) return pointerChain;
+  return writePointed(session === run ? (run.paused ? 'paused' : 'live') : 'ended');
+}
+
+/** Write the pointed call as it is when the write is made (live, paused or ended). One that is gone is made, shared and written again. */
+function writePointed(why, { share = false } = {}) {
+  const p = pointed;
+  return pointerJob(why, async (live) => {
+    // A later call has the pointer now; or Google is not connected, or as another account: not this pointer's.
+    if (pointed !== p || pointerOwner() !== p.owner || !(await connectedAs(p.owner))) return;
+    const client = new GoogleDocsClient({ getToken: googleToken });
+    const value = () => ({
+      owner: p.owner,
+      call: { workspaceId: p.workspaceId, notesId: p.notesId, title: p.title, startedAt: p.startedAt, state: session === p.run ? (p.run.paused ? 'paused' : 'live') : 'ended' },
+    });
+    let id = await ensurePointer(client, p.owner, live, { share });
+    try {
+      await writePointer(client, id, value());
+    } catch (e) {
+      if (!(e?.status === 404 || e?.status === 403) || !live.on) throw e;
+      // Gone (deleted, or no longer this account's to write): a new one, shared, then written.
+      id = await sharePointerAll(client, p.owner, await makePointer(client, p.owner, live), live, true);
+      await writePointer(client, id, value());
+    }
+  });
+}
+
 /** @param {Promise<string>} mapDone the call's final map text, written under the AI notes before the doc closes */
 async function stopDoc(mapDone = Promise.resolve('')) {
   const d = liveDoc;
@@ -1475,6 +1668,7 @@ async function startMap() {
     discussion: { id: `d-${run.startedAt}`, title: callTitle(run.startedAt), host: run.host || 'desktop app' },
     emit: (ev) => onMapEvent(m, ev),
     timing: info.fastMap ? { minLines: 2, minIntervalMs: 1500, maxWaitMs: 3000 } : {},
+    context: callContext, // names sound like the organisations of the people using the app (orgDomains)
   });
   mapSession = m;
   mapShown = m;
@@ -1605,21 +1799,30 @@ async function checkUpdates() {
 // ---------------------------------------------------------------------------
 // The Chrome extension (optional, added separately)
 
-let chromeOffered = false;
+let chromeOffered = false; // asked Chrome in this run (the answer is not kept when nothing was shown)
 /**
- * Start listening also sets up the Chrome extension, once per run of the app:
- * when Chrome is here but none of its profiles has the extension, the Chrome
- * steps of the setup open (listening carries on underneath).
+ * Start listening by hand offers the Chrome extension, once ever: when Chrome
+ * is here but none of its profiles has the extension, the Chrome steps of the
+ * setup open (listening carries on underneath). Never again once the Chrome
+ * steps have been shown, whether they were offered here, reached in setup or
+ * asked for, and whether they were skipped or closed: it is optional, and
+ * setup coming back over a call at every start hid the call.
  */
 async function offerChrome() {
-  if (chromeOffered || wz.open) return;
+  if (chromeOffered || wz.open || chromeSeen()) return;
   chromeOffered = true;
   try {
     const st = await sawApp.chrome.status();
-    if (st?.chrome && !st.installed) openWizard('chrome-open');
+    if (st?.chrome && !st.installed && !wz.open) openWizard('chrome-open'); // goStep keeps that it was shown
   } catch {
     /* not worth stopping a call for */
   }
+}
+
+/** The Chrome steps were shown once: setup got to them or past them (before 1.6.15 nothing else kept it). */
+function chromeSeen() {
+  const w = wzSaved();
+  return Boolean(w.chromeShown || w.finished || w.step === 'done' || String(w.step || '').startsWith('chrome-'));
 }
 
 /** Copies the extension to its folder (path on the clipboard) and opens chrome://extensions. */
@@ -1654,12 +1857,15 @@ function onEvent(ev) {
   sawApp.relay({ type: 'saw:event', event: ev });
   if (!session) return;
   switch (ev.kind) {
-    case 'status':
+    case 'status': {
+      const was = Boolean(session.paused);
       session.status = ev.status;
       session.paused = ev.status === 'paused';
       mic?.pause(session.paused);
+      if (session.paused !== was) pointerFollows(session); // Meet reads paused, or on again, from the pointer too
       publish();
       break;
+    }
     case 'mood':
       session.mood = ev.value;
       session.moodLabel = ev.label;
@@ -1767,6 +1973,7 @@ async function start(opts) {
 
 async function stop(reason = 'user', message = '') {
   const p = pipeline;
+  const run = session;
   pipeline = null;
   clearInterval(timerId);
   if (p) await p.stop().catch(() => {});
@@ -1777,6 +1984,7 @@ async function stop(reason = 'user', message = '') {
   if (session) sawApp.relay({ type: 'saw:ended', reason, message });
   session = null;
   publish();
+  pointerFollows(run); // the pointer says this call has ended
   if (reason === 'error' && message) showError(message);
   setTimeout(() => {
     if (!pipeline) sawApp.showCaptions(false);
@@ -1825,8 +2033,8 @@ function linkBlocked(listed = true) {
 
 /**
  * Setup open over the main window hides everything a link did or why it was refused (the status,
- * the notice, the error): it steps aside. Not saved as closed, so setup left half way comes back
- * at the next start; without a Deepgram key or a cable, setup is what is needed, and it stays.
+ * the notice, the error): it steps aside, without being saved as closed (that is the person's to
+ * choose). Without a Deepgram key or a cable, setup is what is needed, and it stays.
  */
 function uncoverForLink() {
   if (!wz.open || !keyReady() || !cableLabel) return;
@@ -2135,15 +2343,20 @@ function wire() {
     const b = e.target.closest('button[data-forget]');
     if (b) forgetMeetAccount(b.dataset.forget);
   });
-  // An account was approved in the main process's dialog, or taken off the list: one just approved gets the call that is on.
+  // An account was approved in the main process's dialog, or taken off the list: one just approved gets the call that is on,
+  // and the pointer (made first if there is none); one taken off stops reading the pointer.
   sawApp.meet.onChange((list) => {
     setMeetAccounts(list);
     render();
     shareWithMeet();
+    preparePointer('accounts', { make: meetAccounts.length > 0 });
   });
   sawApp.google.onChange((g) => {
+    const was = pointerOwner();
     google = { ...google, ...g };
     render();
+    // Connected (again, or as another account): its pointer, if it has one or accounts are approved, is shared as its list says.
+    if (pointerOwner() && pointerOwner() !== was) preparePointer('connected', { make: meetAccounts.length > 0 });
   });
   sawApp.updates.onChange(onUpdate);
   $('inputDevice').addEventListener('change', async () => {
@@ -2260,20 +2473,25 @@ async function init() {
   $('shortcutHint').replaceChildren(...shortcutKeys());
   $('wzShortcut').replaceChildren(...shortcutKeys());
   $('version').textContent = info.version ? `v${info.version}` : '';
-  const stored = await chrome.storage.local.get(PREFS_KEY);
+  const stored = await chrome.storage.local.get([PREFS_KEY, POINTERS_KEY]);
   prefs = { ...prefs, ...(stored[PREFS_KEY] || {}) };
+  pointerIds = keptPointers(stored[POINTERS_KEY]);
   settings = await loadSettings();
-  // First run, a missing Deepgram key, or setup left half way: the wizard, where you left it.
-  const w = wzSaved();
-  if (!settings.deepgramApiKey || (w.step && !w.closed && !w.finished)) openWizard();
+  // Setup comes back by itself only for what listening can't do without: the Deepgram key (first
+  // run too), and the cable once the devices are listed (below). Never for an optional step: left
+  // at the Chrome extension, setup came back over every call.
+  if (!settings.deepgramApiKey) openWizard();
   refreshMapSummary().catch(() => {});
   cableInfo = await sawApp.cable.info();
   google = { ...google, ...(await sawApp.google.status()) };
   setMeetAccounts(await sawApp.meet.accounts().catch(() => []));
+  // Accounts are approved: their pointer is made now if there is none, and shared, before a call needs it.
+  if (pointerOwner() && meetAccounts.length) preparePointer('start');
   updateState = await sawApp.updates.state();
   render();
   await unlockDeviceLabels();
   await refreshDevices();
+  if (!wz.open && keyReady() && !cableLabel && cableExpected()) openWizard('cable');
   publish();
   autoCable().catch((e) => console.warn('VB-CABLE check failed:', e));
 }

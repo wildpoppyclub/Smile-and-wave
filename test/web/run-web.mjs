@@ -17,8 +17,10 @@
 //                                             doesn't revoke), and each request is
 //                                             logged so a test can say so
 //   https://www.googleapis.com/oauth2/v3/userinfo   who that token belongs to
-//   https://www.googleapis.com/drive/v3/files       the search the Meet side panel
-//                                             finds calls with (test/web/meet.mjs)
+//   https://www.googleapis.com/drive/v3/files       the searches the Meet side panel
+//                                             finds calls and the desktop app's
+//                                             Meet pointers with (test/web/meet.mjs),
+//                                             late for a new doc if a test says so
 //   https://docs.googleapis.com/v1/documents/**     the Docs API, answered by
 //                                             test/mocks/fake-docs-client.mjs over
 //                                             the in-memory Google Doc model, so
@@ -51,6 +53,7 @@ import {
   createWorkspace, encodeRegion, mirrorSharing, readWorkspace,
 } from '../../extension/lib/workspace-share.js';
 import { MapSession } from '../../extension/lib/map-session.js';
+import { POINTER_TITLE } from '../../extension/lib/meet-pointer.js';
 import { FakeApiError, FakeDrive } from '../mocks/fake-docs-client.mjs';
 
 const require = createRequire(import.meta.url);
@@ -306,12 +309,15 @@ export async function installGoogle(context, drive, log) {
       return fail(route, e);
     }
   });
-  // Drive: only the search that finds the person's calls (names and dates of
-  // the workspace docs they can open). Every doc is listed as changed 20 seconds
-  // ago, as a doc is while anyone has its call open (each open page writes that
-  // it is here every 30 seconds, long after the call has ended): whether a call
-  // is on is for the page to find out. The answer carries Google's clock in its
-  // Date header, as Google's does. What a test can set on the drive:
+  // Drive: only the two searches the Meet side panel makes, by name: for the
+  // workspace docs the person can open (names and dates), and for the desktop
+  // app's Meet pointers (names; ../../extension/lib/meet-pointer.js). Every
+  // workspace doc is listed as changed 20 seconds ago, as a doc is while anyone
+  // has its call open (each open page writes that it is here every 30 seconds,
+  // long after the call has ended): whether a call is on is for the page to
+  // find out. The answer carries Google's clock in its Date header, as Google's
+  // does. Each search is logged with what it was for (`search`) and what it
+  // listed (`listed`). What a test can set on the drive:
   //   liveCalls = false   nothing changed for an hour: no call is on, and none
   //                       ended lately
   //   clockAhead = ms     time has gone this far forward for Google too (a page
@@ -321,12 +327,23 @@ export async function installGoogle(context, drive, log) {
   //   searchFails = n     the next n searches answer 503
   //   noDriveScope = true the token was not given the Drive scope: 403, as
   //                       Google words it
+  //   searchLagMs = ms    a doc made or shared a moment ago is listed late, as
+  //                       Google Drive's search lists it (seen in a real call:
+  //                       a minute and a half to two minutes): a doc an account
+  //                       can open shows in its searches only this long after
+  //                       a search of it first found it there (made or shared
+  //                       since its last search), by Google's clock. Once
+  //                       listed, always. Default 0. Reading a doc by its id
+  //                       (the Docs API) is never late.
   await context.route('https://www.googleapis.com/drive/**', (route) => {
     const req = route.request();
     if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
     const url = new URL(req.url());
     const email = emailOf(req.headers().authorization);
-    log.push({ what: 'drive', method: req.method(), path: url.pathname, email });
+    const q = url.searchParams.get('q') || '';
+    const search = q.includes(`name = '${POINTER_TITLE}'`) ? 'pointer' : q.includes("name contains 'Smile & Wave workspace'") ? 'workspace' : '';
+    const entry = { what: 'drive', method: req.method(), path: url.pathname, email, search, listed: [] };
+    log.push(entry);
     if (req.method() === 'GET' && url.pathname === '/drive/v3/files' && email) {
       if (drive.noDriveScope) return json(route, 403, NO_DRIVE_SCOPE);
       if (drive.searchFails > 0) {
@@ -335,9 +352,22 @@ export async function installGoogle(context, drive, log) {
       }
       const googleNow = Date.now() + (drive.clockAhead || 0);
       const at = new Date(googleNow - (drive.liveCalls === false ? 3600000 : 20000)).toISOString();
+      // Searched for by name: when this account's search first found each doc, and the ones it has listed.
+      drive.foundAt ||= new Map();
+      drive.listedTo ||= new Set();
+      const listed = (d) => {
+        const key = `${d.documentId} ${email}`;
+        if (!drive.foundAt.has(key)) drive.foundAt.set(key, googleNow);
+        if (!drive.listedTo.has(key) && googleNow - drive.foundAt.get(key) < (drive.searchLagMs || 0)) return false;
+        drive.listedTo.add(key);
+        return true;
+      };
+      // Any other search (a test's own, for the Date header) finds nothing.
       const files = [...drive.docs.values()]
-        .filter((d) => d.roleOf(email) && / · Smile & Wave workspace$/.test(d.title))
-        .map((d) => ({ id: d.documentId, name: d.title, modifiedTime: at }));
+        .filter((d) => search && d.roleOf(email) && (search === 'pointer' ? d.title === POINTER_TITLE : / · Smile & Wave workspace$/.test(d.title)))
+        .filter(listed)
+        .map((d) => (search === 'pointer' ? { id: d.documentId, name: d.title } : { id: d.documentId, name: d.title, modifiedTime: at }));
+      entry.listed = files.map((f) => f.id);
       return route.fulfill({ status: 200, headers: { ...CORS, 'content-type': 'application/json', date: new Date(googleNow).toUTCString() }, body: JSON.stringify({ files }) });
     }
     return json(route, 403, { error: { code: 403, message: 'Insufficient Permission: the join page only searches Drive.' } });
@@ -588,6 +618,14 @@ async function main() {
       await pane(page, 'map');
       await page.waitForFunction((vs) => document.getElementById('view')?.textContent.includes(vs), VS, { timeout: 5000 }).catch(() => {});
       check(await page.$eval('#view', (v) => v.getBoundingClientRect().width > 0) && (await text(page, '#view')).includes(VS), `phone ${scheme}: the map pane shows the value stream “${VS}”`);
+      // The right column is the Details pane here: the call's scope and its questions to ask next go above the map.
+      const strip = await page.evaluate(() => {
+        const el = document.getElementById('askNext');
+        const shown = Boolean(el) && !el.hidden && el.getBoundingClientRect().height > 0;
+        return { shown, above: shown && el.getBoundingClientRect().bottom <= document.getElementById('tabs').getBoundingClientRect().top + 0.5, scope: el?.querySelector('.an-scope-text')?.textContent || '', questions: [...(el?.querySelectorAll('.an-q') || [])].map((q) => q.textContent) };
+      });
+      const liveNow = call.call.map.discussions.find((d) => d.id === call.LIVE.id); // as the host's map has it now
+      check(strip.shown && strip.above && strip.scope === liveNow?.boundary?.scope && JSON.stringify(strip.questions) === JSON.stringify((liveNow?.questions || []).slice(0, 3)) && strip.questions.length > 0, `phone ${scheme}: the call’s scope and questions to ask next show above the map (${JSON.stringify(strip)})`);
       s = await noSideScroll(page);
       check(s.ok, `phone ${scheme}: no horizontal scroll on the map (${s.doc}px)`);
       await shot(page, `join-map-390-${scheme}`);
@@ -620,6 +658,8 @@ async function main() {
       const { context, page } = await open({ width: 1280, height: 800, frag: 'hello' });
       const ok = await page.waitForFunction(() => /No call to follow yet/.test(document.querySelector('.call-empty h3')?.textContent || ''), null, { timeout: 10000 }).then(() => true, () => false);
       check(ok, 'a fragment that isn’t a doc: the page says there is no call to follow');
+      // The page itself never listens: its pill says no call is open (the extension's and the app's say "Not listening").
+      check((await text(page, '#liveText')) === 'No call open', `a fragment that isn’t a doc: the pill says no call is open (${await text(page, '#liveText')})`);
       await shot(page, 'join-no-doc-1280');
       await context.close();
     }

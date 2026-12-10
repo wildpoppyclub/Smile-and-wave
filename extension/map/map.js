@@ -55,6 +55,7 @@ const state = {
   renderedTab: null,
   confirmDelete: null,
   loaded: false,
+  askNextOpen: false,    // phone width: the scope and questions above the map in full, not cut short
 };
 
 const $ = (id) => document.getElementById(id);
@@ -238,7 +239,8 @@ function renderLive() {
   const off = mapOff();
   const el = $('live');
   const dot = el.querySelector('.dot');
-  let text = 'Not listening'; let cls = '';
+  // The web pages (web-shim.js sets sawWeb) never listen themselves: they open someone's call, or none.
+  let text = globalThis.sawWeb ? 'No call open' : 'Not listening'; let cls = '';
   // The call's own state wins when it is paused, or when the map is off for it.
   if (callState === 'paused') {
     text = 'Paused'; cls = 'paused';
@@ -794,6 +796,84 @@ function details(ctx) {
     item.status === 'inferred' ? h('p', { class: 'muted small' }, 'Claude added this to make the sketch hang together; nobody said it in so many words.') : null);
 }
 
+// ---------- phone width: the scope and what to ask next, above the map ----------
+// Wide, the right column shows the boundary's scope and what to ask next beside
+// the map. At phone width (the Google Meet side panel, a phone) that column is
+// a pane of its own, Details, out of sight while the map shows: so the scope
+// (one line, the rest on a tap or on hover) and up to three questions go in a
+// strip at the top of the map, where they stay in view while the map fills in.
+// A question that comes in while the call goes on is lit up as a new element
+// is. Wider, the strip is hidden: by map.css, and here too, for a browser that
+// still holds a map.css from before it.
+
+const ASK_NEXT_MAX = 3;
+let askNext = null; // the strip, made once: { el, scope, scopeText, qs, list }
+// Since when each question and the scope have shown, for the discussion shown:
+// what a discussion already has when it is first shown is not new.
+const askNextSeen = { disc: undefined, scope: '', scopeAt: 0, questions: new Map() };
+
+function askNextStrip() {
+  if (askNext) return askNext;
+  const scopeText = h('span', { class: 'an-scope-text' });
+  const scope = h('button', { type: 'button', class: 'an-scope', 'aria-expanded': 'false' }, h('span', { class: 'an-k' }, 'Scope'), scopeText);
+  const list = h('ol', { class: 'an-list' });
+  const qs = h('div', { class: 'an-qs' }, h('span', { class: 'an-k' }, 'Ask next'), list);
+  const el = h('section', { class: 'ask-next', id: 'askNext', 'aria-label': 'Scope and questions to ask next', hidden: '' }, scope, qs);
+  scope.addEventListener('click', () => {
+    state.askNextOpen = !state.askNextOpen;
+    paintAskNextOpen();
+  });
+  // A question cut short shows the rest on hover (its title) or a tap.
+  list.addEventListener('click', () => {
+    state.askNextOpen = !state.askNextOpen;
+    paintAskNextOpen();
+  });
+  document.querySelector('.mapcol')?.prepend(el);
+  askNext = { el, scope, scopeText, qs, list };
+  return askNext;
+}
+
+function paintAskNextOpen() {
+  if (!askNext) return;
+  askNext.el.classList.toggle('is-open', Boolean(state.askNextOpen));
+  askNext.scope.setAttribute('aria-expanded', String(Boolean(state.askNextOpen)));
+}
+
+function renderAskNext(ctx) {
+  const strip = askNextStrip();
+  const d = ctx.off ? null : ctx.disc; // nothing maps the call that is on: a discussion shown is another call's
+  const clean = (v) => plain(String(v ?? '')).replace(/\s+/g, ' ').trim();
+  const scope = clean(d?.boundary?.scope);
+  const questions = [...new Set(arr(d?.questions).map(clean).filter(Boolean))].slice(0, ASK_NEXT_MAX);
+  const now = Date.now();
+  if (askNextSeen.disc !== (d?.id || null)) {
+    Object.assign(askNextSeen, { disc: d?.id || null, scope, scopeAt: 0, questions: new Map(questions.map((q) => [q, 0])) });
+  }
+  if (scope !== askNextSeen.scope) Object.assign(askNextSeen, { scope, scopeAt: now });
+  askNextSeen.questions = new Map(questions.map((q) => [q, askNextSeen.questions.get(q) ?? now]));
+  // Lit up for FRESH_MS from `at` (0: never). A new element starts its animation that far in, as decorate()
+  // does; the scope's button is kept from render to render, and one already lit goes on as it was.
+  const lit = (el, at) => {
+    const on = at > 0 && now - at < FRESH_MS;
+    if (on && el.classList.contains('is-fresh')) return el;
+    el.classList.toggle('is-fresh', on);
+    el.style.animationDelay = on ? `-${now - at}ms` : '';
+    return el;
+  };
+
+  // The Boundary view starts with the scope itself: shown once, there.
+  const showScope = Boolean(scope) && state.tab !== 'boundary';
+  strip.scope.hidden = !showScope;
+  if (strip.scopeText.textContent !== scope) strip.scopeText.textContent = scope;
+  if (showScope) strip.scope.setAttribute('title', scope); else strip.scope.removeAttribute('title');
+  lit(strip.scope, askNextSeen.scopeAt);
+  strip.qs.hidden = !questions.length;
+  strip.list.replaceChildren(...questions.map((q) => lit(h('li', { class: 'an-q', title: q }, h('span', { class: 'an-q-text' }, q)), askNextSeen.questions.get(q))));
+  const phone = window.matchMedia(`(max-width: ${PHONE_MAX}px)`).matches;
+  strip.el.hidden = !phone || !(showScope || questions.length);
+  paintAskNextOpen();
+}
+
 // ---------- render ----------
 
 const VIEWS = { streams: renderStreams, capabilities: renderCapabilities, organization: renderOrganization, crossmaps: renderCrossmaps, boundary: renderBoundary };
@@ -825,6 +905,7 @@ function render() {
   offDrawn = ctx.off ? ctx.off.title : '';
   if (state.selected && !ctx.idx.get(state.selected)) state.selected = null;
   renderHeader(ctx);
+  renderAskNext(ctx);
 
   for (const b of $('tabs').querySelectorAll('[role="tab"]')) {
     const on = b.dataset.tab === state.tab;
@@ -1031,6 +1112,8 @@ function installEvents() {
   window.addEventListener('resize', () => {
     if (state.tab === 'organization' && state.view) applyView(document.querySelector('.org-svg') || document.createElementNS(SVG_NS, 'svg'));
   });
+  // Phone width or not decides whether the scope and questions go above the map (renderAskNext).
+  window.matchMedia(`(max-width: ${PHONE_MAX}px)`).addEventListener?.('change', () => { if (state.loaded) scheduleRender(); });
   setInterval(renderLive, 5000);
 }
 

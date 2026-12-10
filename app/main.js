@@ -15,7 +15,8 @@
 // its map-only layout). Pages get a small chrome.* bridge from preload.cjs.
 
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, safeStorage, screen, session, shell, systemPreferences, Tray } from 'electron';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, open, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { mainAppKeyStatus, readMainAppKeys } from './main-app-keys.js';
@@ -164,6 +165,22 @@ function mainAppDir() {
 async function mainAppKeys() {
   if (process.platform !== 'win32' && !process.env.SAW_MAIN_APP_DIR) return { found: false, deepgram: false, anthropic: false };
   return mainAppKeyStatus(mainAppDir());
+}
+
+/**
+ * Whether the installed Smile & Wave is open: Chromium holds its "lockfile" open (others may
+ * only read it) while it runs, and Windows deletes the file when it closes.
+ */
+async function mainAppRunning() {
+  const lock = path.join(mainAppDir(), 'lockfile');
+  if (process.platform !== 'win32' || !existsSync(lock)) return false;
+  try {
+    const f = await open(lock, 'r+');
+    await f.close();
+    return false; // left over: nobody holds it
+  } catch (e) {
+    return ['EBUSY', 'EPERM', 'EACCES'].includes(e?.code);
+  }
 }
 
 async function importMainAppKeys() {
@@ -469,6 +486,7 @@ function registerIpc() {
   }));
   ipcMain.handle('keys:main-app', () => mainAppKeys().catch(() => ({ found: false, deepgram: false, anthropic: false })));
   ipcMain.handle('keys:import', () => importMainAppKeys().catch((e) => ({ ok: false, error: e.message })));
+  ipcMain.handle('main-app:running', () => mainAppRunning().catch(() => false));
 }
 
 // ---------------------------------------------------------------------------

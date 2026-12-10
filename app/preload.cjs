@@ -160,6 +160,8 @@ contextBridge.exposeInMainWorld('sawApp', {
     mainApp: () => ipcRenderer.invoke('keys:main-app'),
     importFromMainApp: () => ipcRenderer.invoke('keys:import'),
   },
+  // Whether the installed Smile & Wave is open too (two apps playing the call: you hear it twice).
+  mainAppRunning: () => ipcRenderer.invoke('main-app:running'),
   // The optional Chrome extension.
   chrome: {
     add: () => ipcRenderer.invoke('chrome:add'),

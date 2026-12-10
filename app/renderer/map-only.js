@@ -24,8 +24,9 @@ const isCable = (label) => CABLE.test(label || '') || Boolean(info.testCable && 
 const PREFS_KEY = 'mapOnlyDevices';
 const NO_PLAY = 'none'; // "Hear the call on": don't play it here
 const SILENT_CALL_MS = 20000;
-// A first sketch soon after people start talking, then an update every few seconds while they talk.
-const MAP_TIMING = { minLines: 2, minIntervalMs: 6000, maxWaitMs: 9000 };
+// A first sketch as soon as two lines are in, then an update every 8 seconds while people talk
+// (as in Smile & Wave); a lone line waits at most 10 seconds.
+const MAP_TIMING = { minLines: 2, minIntervalMs: 8000, maxWaitMs: 10000 };
 
 let info = { platform: '', version: '' };
 let settings = null;
@@ -500,6 +501,10 @@ async function start() {
     }
     pipeline = p;
     call.status = 'listening';
+    // Smile & Wave open too, and playing the call as well: you would hear it twice.
+    if (play && (await sawApp.mainAppRunning?.().catch(() => false))) {
+      showNotice('Smile & Wave is open too. If you hear the call twice, stop it there or quit it (right-click its icon by the clock ▸ Quit).', 25000);
+    }
     lastCall = null;
     sawApp.sessionState({ running: true });
     clearInterval(timerId);

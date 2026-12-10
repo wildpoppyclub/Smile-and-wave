@@ -29,7 +29,11 @@
 //                 token stays in memory, as on the join page.
 //
 //                 sawWeb.findCalls(), for the Meet side panel: the calls this
-//                 account can open, and which of them is on now.
+//                 account can open, and which of them is on now. The call
+//                 the desktop app's Meet pointer names comes first: Google
+//                 Drive's search lists a new call's doc a minute or two late,
+//                 and the pointer, read by id, never is (see "the Meet
+//                 pointer" below).
 //
 // Only the follower's side of the workspace runs here: hosting a call stays in
 // the extension and the desktop app.
@@ -41,8 +45,12 @@
 //
 // Paths are as published (dist-web/web/ beside dist-web/map/ and dist-web/lib/).
 
+// From the older modules, only names every published copy of them exports: a
+// browser keeps each module for ten minutes, so for a while after an update it
+// can pair this file with the copies from before. meet-pointer.js is new.
 import { DOCS_BASE, docIdFromLink, docUrl } from '../lib/gdocs.js';
 import { WORKSPACE_FIELDS, readWorkspace } from '../lib/workspace-share.js';
+import { POINTER_QUERY, POINTER_TITLE, fetchPointer, pointedCall } from '../lib/meet-pointer.js';
 import { FOLLOW_KEY } from '../map/collab-view.js';
 import { h } from '../map/dom.js';
 
@@ -395,6 +403,121 @@ function hostAlive(id, at, now, gap = 0) {
   return now - changedAt < LIVE_MS;
 }
 
+// ---------- the Meet pointer ----------
+
+// The desktop app (1.6.15 and later) writes which call is on into one Google
+// Doc of its own, its Meet pointer (../lib/meet-pointer.js), shared with each
+// account it shares calls with. Google Drive's search lists a doc made or
+// shared a moment ago only a minute or two later, and every call is a new doc:
+// found by name, each new call waited that long. The pointer is found by name
+// once (that first time it is late too), its id kept in this browser, and read
+// by id from then on, which is never late: the call it names opens at the
+// panel's next look. It is only read here, never written.
+const POINTERS_KEY = 'sawMeetPointers'; // { [address]: [pointer doc ids, newest first] }
+const KEEP_POINTERS = 5;
+const KEEP_POINTER_ACCOUNTS = 10;
+// With a pointer known, Drive is still asked for pointers now and then: the
+// app may have made a new one (its old one deleted, or another Google account
+// connected to it), and a known one that still reads well would hide it.
+const POINTERS_AGAIN_MS = 10 * 60 * 1000;
+
+const pointers = {
+  memo: new Map(),       // address → ids, for a browser that keeps nothing (storage off)
+  searchedAt: new Map(), // address → when this page last asked Drive for pointers
+  said: new Map(),       // pointer id → its value as last read, for a read that fails for a moment
+  key: (email) => String(email || '').trim().toLowerCase(),
+  stored() {
+    const v = JSON.parse(localStorage.getItem(POINTERS_KEY) || 'null');
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  },
+  /** The pointer ids known for this address, newest first. */
+  get(email) {
+    const k = pointers.key(email);
+    let list = pointers.memo.get(k);
+    try { list = pointers.stored()[k]; } catch { /* storage off: this page's own list */ }
+    return [...new Set((Array.isArray(list) ? list : []).map((id) => docIdFromLink(String(id ?? '')) || ''))].filter(Boolean).slice(0, KEEP_POINTERS);
+  },
+  set(email, ids) {
+    const k = pointers.key(email);
+    const list = [...new Set(ids)].slice(0, KEEP_POINTERS);
+    pointers.memo.set(k, list);
+    try {
+      const all = pointers.stored();
+      delete all[k]; // put back last: the accounts kept are the ones seen latest
+      if (list.length) all[k] = list;
+      localStorage.setItem(POINTERS_KEY, JSON.stringify(Object.fromEntries(Object.entries(all).slice(-KEEP_POINTER_ACCOUNTS))));
+    } catch { /* storage off: known to this page only */ }
+  },
+};
+
+/** Drive's search for this account's Meet pointers: their ids, newest first ([] when it fails: the search for calls goes on). */
+async function searchPointers(token) {
+  const q = new URLSearchParams({ q: POINTER_QUERY, orderBy: 'modifiedTime desc', pageSize: '5', fields: 'files(id,name)' });
+  try {
+    const res = await googleGet(`${test?.driveBase ? `${test.driveBase}/files` : DRIVE_FILES}?${q}`, token);
+    if (!res.ok) return [];
+    return ((await res.json())?.files || []).filter((f) => f?.name === POINTER_TITLE).map((f) => docIdFromLink(String(f.id ?? '')) || '').filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+/** What fetchPointer() reads a doc with: this page's token; a refusal throws with Google's status. */
+const docsReader = (token) => ({
+  async getDoc(id, { fields = '' } = {}) {
+    const r = await googleGet(`${test?.docsBase || DOCS_BASE}/v1/documents/${encodeURIComponent(id)}${fields ? `?fields=${encodeURIComponent(fields)}` : ''}`, token);
+    if (!r.ok) throw Object.assign(new Error(`Google Docs answered HTTP ${r.status}.`), { status: r.status });
+    return r.json();
+  },
+});
+
+/**
+ * The calls this account's Meet pointers name, newest first, as findCalls()
+ * candidates `at` Google's `now`: a call that is on (state '', read and judged
+ * as any other), or one the app has ended (state 'ended': there is nothing to
+ * read). Drive is asked for pointers while none is known (and every
+ * POINTERS_AGAIN_MS besides). A pointer Google says is gone (403, 404) is
+ * forgotten; one that can't be read just now says what it said last.
+ * Returns { calls, known }, `known` the number of pointers known after this.
+ */
+async function pointedCalls(token, now) {
+  const email = auth.email;
+  if (!email) return { calls: [], known: 0 };
+  const k = pointers.key(email);
+  let ids = pointers.get(email);
+  if (!ids.length || Date.now() - (pointers.searchedAt.get(k) || 0) >= POINTERS_AGAIN_MS) {
+    pointers.searchedAt.set(k, Date.now());
+    const found = await searchPointers(token);
+    if (found.some((id) => !ids.includes(id))) {
+      ids = [...new Set([...found, ...ids])].slice(0, KEEP_POINTERS);
+      pointers.set(email, ids);
+    }
+  }
+  const gone = [];
+  const read = await Promise.all(ids.map(async (id) => {
+    try {
+      const value = await fetchPointer(docsReader(token), id);
+      pointers.said.set(id, value);
+      return value;
+    } catch (e) {
+      if (e?.status === 403 || e?.status === 404) {
+        gone.push(id); // deleted, or no longer shared with this account
+        pointers.said.delete(id);
+        return null;
+      }
+      return pointers.said.get(id) || null;
+    }
+  }));
+  if (gone.length) pointers.set(email, pointers.get(email).filter((id) => !gone.includes(id)));
+  const calls = [];
+  for (const p of read.filter((v) => v?.call).sort((a, b) => (b.call.startedAt - a.call.startedAt) || (b.at - a.at))) {
+    const on = pointedCall(p); // null once the app has ended it
+    if (calls.some((c) => c.id === p.call.workspaceId)) continue;
+    calls.push({ id: p.call.workspaceId, title: p.call.title, at: now, live: false, state: on ? '' : 'ended' });
+  }
+  return { calls, known: pointers.get(email).length };
+}
+
 export const sawWeb = {
   clientId,
   google: {
@@ -419,7 +542,15 @@ export const sawWeb = {
     },
   },
   /**
-   * The calls this person can open, newest first: [{ id, title, at, live, state }].
+   * The calls this person can open: [{ id, title, at, live, state }], with
+   * `pointers` on the list: how many Meet pointers this account has (0 while
+   * none is known: then a new call is found by Drive's search alone, which
+   * lists it a minute or two late).
+   *
+   * First come the calls the account's Meet pointers name (pointedCalls), then
+   * the workspace docs Drive's search finds, newest first (for calls without a
+   * pointer: a guest following someone else's call, a desktop app before
+   * 1.6.15).
    *
    * `live` says the call is on now, by its host's own word. Google Drive only
    * says which workspace docs changed lately, and that is not the same thing:
@@ -479,10 +610,15 @@ export const sawWeb = {
     // this computer's clock four minutes fast would otherwise find no call ever changed lately. It also
     // ages a host's snapshot the first time this page sees it (hostAlive).
     const listed = Date.parse(res.headers.get('date') || '') || Date.now();
-    const calls = ((await res.json())?.files || [])
+    const found = ((await res.json())?.files || [])
       .filter((f) => f?.id && String(f.name || '').endsWith(WORKSPACE_NAME))
       .map((f) => ({ id: String(f.id), title: String(f.name).slice(0, -WORKSPACE_NAME.length).replace(/[\s·]+$/, ''), at: Date.parse(f.modifiedTime) || 0, live: false, state: '' }));
-    await Promise.all(calls.filter((c) => listed - c.at < LIVE_MS).map(async (c) => {
+    // The pointers' calls first (one the search found too is theirs), each as changed just now: it is read.
+    const pointed = await pointedCalls(token, listed);
+    for (const p of pointed.calls) p.title ||= found.find((c) => c.id === p.id)?.title || '';
+    const calls = [...pointed.calls, ...found.filter((c) => !pointed.calls.some((p) => p.id === c.id))];
+    // A call whose state is known already (one a pointer says has ended) has nothing to read.
+    await Promise.all(calls.filter((c) => !c.state && listed - c.at < LIVE_MS).map(async (c) => {
       try {
         const r = await googleGet(`${test?.docsBase || DOCS_BASE}/v1/documents/${encodeURIComponent(c.id)}?fields=${encodeURIComponent(WORKSPACE_FIELDS)}`, token);
         if (!r.ok) {
@@ -500,7 +636,7 @@ export const sawWeb = {
         c.state = 'unread'; // offline for a moment: not live this time round
       }
     }));
-    return calls;
+    return Object.assign(calls, { pointers: pointed.known });
   },
   /**
    * Forget this account and sign in again (a page reload starts the call afresh).

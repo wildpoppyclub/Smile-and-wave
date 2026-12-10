@@ -29,9 +29,12 @@
 // Checks, in the order they run:
 //   1-5   the session is created with the project number; the side panel is
 //         Meet's from its first render, waits with Start listening while no call
-//         is on and follows the call when it starts, at 360px wide; "Show the
-//         map to everyone" calls startActivity; the main stage shows the map
-//         large, from the URL's fragment or the activity's additionalData
+//         is on (its pill: "No call open") and follows the call when it starts,
+//         at 360px wide, where the map pane keeps the call's scope and its
+//         questions to ask next in view above the map; "Show the map to
+//         everyone" calls startActivity; the main stage shows the map large
+//         (with the right column, no strip), from the URL's fragment or the
+//         activity's additionalData
 //   6     the empty state is Meet's in both tabs when meet-addon.js arrives late
 //   7     Start listening inside Meet's frame: our own window opens, asks for
 //         the app once, the frame stays, a second press replaces the window,
@@ -54,6 +57,11 @@
 //         panel's first look, once or every time), a computer clock five
 //         minutes fast (also with a host that writes once a minute) or ten
 //         minutes slow (with a host that stopped), a search that fails
+//   13    the desktop app's Meet pointer, with Drive's search two minutes late
+//         for every new doc (drive.searchLagMs): the first time, after a press,
+//         the panel says it waits and why; once the pointer is known, each new
+//         call opens at the panel's next look or the one after, and the usual
+//         lines come back; a pointer that is gone is forgotten and looked for
 // Fails on any page error.
 
 import http from 'node:http';
@@ -64,6 +72,7 @@ import { createRequire } from 'node:module';
 import { docUrl } from '../../extension/lib/gdocs.js';
 import { LISTEN_LINK, buildListenLink } from '../../extension/lib/listen-link.js';
 import { WorkspacePublisher, buildSnapshot, createWorkspace, mirrorSharing } from '../../extension/lib/workspace-share.js';
+import { createPointer, sharePointer, writePointer } from '../../extension/lib/meet-pointer.js';
 import { FakeDrive } from '../mocks/fake-docs-client.mjs';
 import { build, serve, hostCall, installGoogle, PREFIX, GUEST, HOST } from './run-web.mjs';
 
@@ -93,6 +102,9 @@ const STARTING = 'Starting Smile & Wave on your computer… If the small window 
 const STARTING_CALL = 'Smile & Wave is starting this call…';
 const FOLLOWING = 'Follow the call here, then put its map on everyone’s main stage.';
 const ENDED = 'That call has ended. Press Start listening for this one.';
+// After a press, while the account has no Meet pointer yet and Drive doesn't list the new call.
+const FIRST_WAIT = `Waiting for your call. The first time, Google can take a minute or two to show Smile & Wave’s calls to ${GUEST.email}.`;
+const NO_CALL_PILL = 'No call open'; // the title bar's pill on a page that follows no call (the page itself never listens)
 const BLOCKED = 'If no Smile & Wave window opened, allow pop-ups for meet.google.com and press Start listening again, or open it in a new tab.';
 const HINT = `Nothing yet? Look at Smile & Wave on your computer: the first time, it asks whether to share your calls with ${GUEST.email}. It needs Smile & Wave 1.6.14 or later (open the app and press Restart to update). No Smile & Wave on this computer? Get the desktop app, open it once, then press Start listening again.`;
 // The same, for an address the link can't carry: the app is asked without it, so no question comes.
@@ -335,14 +347,18 @@ ${frames.map((f) => `<iframe id="${f.id}" src="${f.src}" sandbox="${f.sandbox ??
       && await frame.evaluate(() => window.__sameDocument === true && Boolean(document.getElementById('meetBar'))).catch(() => false);
     return { page, frame, untouched };
   }
-  /** A call by the test's host in this drive, shared with the guest: its two docs, and nothing of the call in them yet. */
+  /**
+   * A call by the test's host in this drive, shared with the guest: its two docs, and nothing of the call in
+   * them yet. Its snapshot says `state` ('live'; 'ended' once the app has stopped it).
+   */
   async function newCall(drive, name) {
     const host = drive.client(HOST.email);
     const { documentId: notesId, title } = await host.createCallDoc({ title: name, subtitle: 'Written live by Smile & Wave.' });
     const workspaceId = await createWorkspace(host, { notesId, notesTitle: title });
     await host.share(notesId, { email: GUEST.email, role: 'writer' });
     await mirrorSharing(host, notesId, workspaceId);
-    const pub = new WorkspacePublisher({
+    const made = { notesId, workspaceId, title, state: 'live', pub: null };
+    made.pub = new WorkspacePublisher({
       client: host,
       notesId,
       workspaceId,
@@ -350,12 +366,12 @@ ${frames.map((f) => `<iframe id="${f.id}" src="${f.src}" sandbox="${f.sandbox ??
       snapshot: () => buildSnapshot({
         doc: { id: notesId, url: docUrl(notesId), title },
         host: { name: HOST.name },
-        call: { state: 'live', startedAt: Date.now(), notes: true },
+        call: { state: made.state, startedAt: Date.now(), notes: true },
         notes: 'Summary\nThe call has begun.',
         lines: [{ at: Date.now(), speakerLabel: 'Speaker 1', polite: 'Hello.' }],
       }),
     });
-    return { notesId, workspaceId, pub };
+    return made;
   }
   const VS = 'Resolve Damage Claim';
 
@@ -392,12 +408,14 @@ ${frames.map((f) => `<iframe id="${f.id}" src="${f.src}" sandbox="${f.sandbox ??
     await signIn(side);
     await says(side, NO_CALL, 10000);
     check((await status(side)) === NO_CALL, `side panel: signed in with no call on, it says so (${await status(side)})`);
+    check((await text(side, '#liveText')) === NO_CALL_PILL, `side panel: with no call open its pill says so, not “Not listening”: the page itself never listens (${await text(side, '#liveText')})`);
     const listen = await side.$eval('#meetListen', (b) => ({ tag: b.tagName, type: b.getAttribute('type'), href: b.getAttribute('href'), hidden: b.hidden, text: b.textContent }));
     check(listen.tag === 'BUTTON' && listen.type === 'button' && listen.href === null && !listen.hidden && listen.text === 'Start listening', `side panel: Start listening is a button with no link of its own (${JSON.stringify(listen)})`);
     const elsewhere = await side.$$eval('a[href]', (as) => as.map((a) => a.href).filter((u) => !/^https?:\/\//.test(u)));
     check(elsewhere.length === 0, `side panel: it has no link to anything but web pages (${JSON.stringify(elsewhere)})`);
     check(await hidden(side, '#meetStage'), 'side panel: with no call on, Show the map to everyone gives way to Start listening');
     check(!(await side.$eval('#followDialog', (d) => d.open)), 'side panel: no link is asked for');
+    check(await side.evaluate(() => document.getElementById('askNext')?.hidden !== false), 'side panel: with no call shown, no scope or questions above the map');
     await shot(side, 'meet-side-waiting-360');
     // The host's call starts: it opens by itself.
     call.drive.liveCalls = true;
@@ -418,6 +436,85 @@ ${frames.map((f) => `<iframe id="${f.id}" src="${f.src}" sandbox="${f.sandbox ??
     check((await status(side)) === FOLLOWING, `side panel: it says what to do with the call (${await status(side)})`);
     await shot(side, 'meet-side-following-360');
     await neverJoinWording(side, 'side panel');
+
+    // 1b. The map at 360px. The right column (the call's boundary and what to ask next) is the Details pane
+    // here, out of sight while the map shows: the scope (one line, the rest on a tap or on hover) and up to
+    // three questions stay in view above the map's tabs, and a question that comes in is lit up.
+    {
+      const { LIVE } = call;
+      await side.click('[data-pane="map"]');
+      await side.waitForSelector('[data-pane="map"][aria-pressed="true"]', { timeout: 3000 });
+      await side.waitForSelector('#askNext:not([hidden])', { timeout: 5000 }).catch(() => {});
+      const strip = () => side.evaluate(() => {
+        const el = document.getElementById('askNext');
+        if (!el) return null;
+        const box = (e) => e.getBoundingClientRect();
+        const scope = el.querySelector('.an-scope');
+        return {
+          shown: !el.hidden && getComputedStyle(el).display !== 'none' && box(el).height > 0,
+          top: Math.round(box(el).top),
+          above: box(el).bottom <= box(document.getElementById('tabs')).top + 0.5,
+          scope: scope.hidden ? null : scope.querySelector('.an-scope-text').textContent,
+          title: scope.getAttribute('title'),
+          expanded: scope.getAttribute('aria-expanded'),
+          // Lines the scope takes (its height less its padding, over its line height), and whether it is cut short.
+          scopeLines: Math.round((box(scope).height - parseFloat(getComputedStyle(scope).paddingTop) - parseFloat(getComputedStyle(scope).paddingBottom)) / parseFloat(getComputedStyle(scope).lineHeight)),
+          tall: Math.round(box(scope).height),
+          cut: scope.scrollWidth > scope.clientWidth + 1,
+          first: scope.hidden || box(scope).top < box(el.querySelector('.an-qs')).top,
+          questions: [...el.querySelectorAll('.an-q')].map((q) => q.textContent),
+          fresh: [...el.querySelectorAll('.an-q')].map((q) => q.classList.contains('is-fresh')),
+          // Lines each question takes, and whether any is cut short.
+          lines: [...el.querySelectorAll('.an-q-text')].map((q) => Math.round(box(q).height / parseFloat(getComputedStyle(q).lineHeight))),
+          qCut: [...el.querySelectorAll('.an-q-text')].some((q) => q.scrollHeight > q.clientHeight + 1),
+          strip: Math.round(box(el).height),
+          doc: document.documentElement.scrollWidth,
+          body: document.body.scrollWidth,
+          vw: window.innerWidth,
+        };
+      });
+      let st = await strip();
+      check(st?.shown && st.above, `360px, the map: the scope and questions show above the map’s tabs (${JSON.stringify(st && { shown: st.shown, above: st.above })})`);
+      check(st?.scope === LIVE.boundary.scope && st.title === LIVE.boundary.scope && st.first, `360px, the map: the call’s scope statement comes first, the whole of it on hover (${st?.scope})`);
+      check(st?.expanded === 'false' && st.scopeLines === 1 && st.cut && st.tall >= 24, `360px, the map: the scope takes one line, cut short, and is big enough to tap (${st?.scopeLines} line, ${st?.tall}px tall; cut: ${st?.cut})`);
+      check(same(st?.questions, LIVE.questions.slice(0, 3)), `360px, the map: the questions to ask next, up to three (${JSON.stringify(st?.questions)})`);
+      // In a panel 720px tall the map needs the room: a line a question, the rest on hover (title) or a tap.
+      check(same(st?.lines, [1, 1, 1]) && st.qCut && st.strip <= 130, `360x720, the map: compact, a line a question (${JSON.stringify(st?.lines)}; the strip ${st?.strip}px tall)`);
+      check(st?.doc <= st?.vw && st?.body <= st?.vw, `360px, the map: no horizontal scroll with them (${st?.doc}/${st?.body}/${st?.vw})`);
+      await shot(side, 'meet-side-map-360');
+      if (st?.shown) {
+        const scrolled = await side.$eval('#view', (v) => { v.scrollTop = 300; return v.scrollTop; });
+        const after = await strip();
+        check(scrolled > 0 && after.top === st.top && after.shown, `360px, the map: they stay in view while the map scrolls (scrolled ${scrolled}px; strip at ${st.top} → ${after.top}px)`);
+        await side.$eval('#view', (v) => { v.scrollTop = 0; });
+        // A tap shows the rest of the scope, and the questions in full; another, one line again.
+        await side.click('#askNext .an-scope');
+        st = await strip();
+        check(st.expanded === 'true' && st.scopeLines > 1 && !st.cut && st.doc <= st.vw, `360px, the map: a tap on the scope shows the rest of it (${st.scopeLines} lines; cut: ${st.cut})`);
+        check(!st.qCut && st.lines.some((n) => n > 1), `360px, the map: and the questions in full (${JSON.stringify(st.lines)})`);
+        await shot(side, 'meet-side-map-scope-360');
+        await side.click('#askNext .an-scope');
+        // The Boundary view starts with the scope: shown once, there; the questions stay above the tabs.
+        await side.click('[role="tab"][data-tab="boundary"]');
+        await side.waitForSelector('#view.view-boundary');
+        st = await strip();
+        const inView = await side.$$eval('#view .scope', (els) => els.map((e) => e.textContent));
+        check(st.shown && st.scope === null && same(inView, [LIVE.boundary.scope]) && st.questions.length === 3, `360px, the Boundary view: the scope once, in the view; the questions stay above the tabs (${JSON.stringify({ strip: st.scope, view: inView.length })})`);
+        await side.click('[role="tab"][data-tab="streams"]');
+        await side.waitForSelector('#view.view-streams');
+      }
+      // The map's questions change as they get answered: one that comes in goes up, lit up as new.
+      const had = [...LIVE.questions];
+      const NEW_Q = 'Who signs off a settlement above the $5,000 limit?';
+      LIVE.questions = [NEW_Q, ...had];
+      await call.pub.tick({ force: true });
+      const came = await yes(side.waitForFunction((q) => document.querySelector('#askNext .an-q')?.textContent === q, NEW_Q, { timeout: 12000 }));
+      st = await strip();
+      check(came && same(st?.questions, [NEW_Q, ...had.slice(0, 2)]) && same(st?.fresh, [true, false, false]), `360px, the map: a new question shows first, lit up, and three at most (${JSON.stringify(st?.questions)} ${JSON.stringify(st?.fresh)})`);
+      await shot(side, 'meet-side-map-new-question-360');
+      LIVE.questions = had;
+      await call.pub.tick({ force: true });
+    }
 
     // 2. Show the map to everyone.
     await side.click('#meetStage');
@@ -468,6 +565,12 @@ ${frames.map((f) => `<iframe id="${f.id}" src="${f.src}" sandbox="${f.sandbox ??
     const box = await stage.evaluate(() => ({ call: getComputedStyle(document.getElementById('call')).display, view: Math.round(document.getElementById('view').getBoundingClientRect().width), bar: !!document.getElementById('meetBar') }));
     check(box.call === 'none' && box.view >= 900, `main stage: the map is large, the call column hidden (map ${box.view}px wide, call ${box.call})`);
     check(!box.bar, 'main stage: no side-panel controls');
+    // Wide, the right column keeps the scope and what to ask next, as it was: no strip above the map.
+    const wideAsk = await stage.evaluate(() => {
+      const el = document.getElementById('askNext');
+      return { strip: Boolean(el) && !el.hidden && getComputedStyle(el).display !== 'none', side: document.getElementById('side')?.textContent || '' };
+    });
+    check(!wideAsk.strip && wideAsk.side.includes(call.LIVE.boundary.scope) && call.LIVE.questions.every((q) => wideAsk.side.includes(q)), `main stage: wide, the scope and the questions are in the right column, with no strip above the map (strip shown: ${wideAsk.strip})`);
     await stage.evaluate(() => document.fonts.ready);
     await shot(stage, 'meet-stage-1280');
     await stageCtx.context.close();
@@ -1238,7 +1341,7 @@ ${frames.map((f) => `<iframe id="${f.id}" src="${f.src}" sandbox="${f.sandbox ??
             if (answered(s)) break;
             if (reads >= 1) end = Math.min(end, Date.now() + 3000);
           }
-          const looks = off.log.filter((l) => l.what === 'drive' && l.path === '/drive/v3/files').length;
+          const looks = off.log.filter((l) => l.what === 'drive' && l.path === '/drive/v3/files' && l.search === 'workspace').length;
           const after = await bar();
           const lines = [...said];
           if (on) {
@@ -1279,6 +1382,88 @@ ${frames.map((f) => `<iframe id="${f.id}" src="${f.src}" sandbox="${f.sandbox ??
       call.drive.liveCalls = true;
       check(await yes(followed(p)), 'a search that fails: the call still opens by itself when it starts');
       await flaky.context.close();
+    }
+
+    // 13. The desktop app's Meet pointer. Google Drive's search lists a doc made or shared a moment ago a
+    // minute or two late (seen in a real call: about 1.5 to 2 minutes), and every call is a new doc, so a
+    // panel that finds calls by name alone waited that long for each. The app (1.6.15) writes which call is
+    // on into one doc of its own, shared once with the panel's account: the panel finds that doc by name
+    // once (late too, that first time), keeps its id, and reads it by id from then on, which is never late.
+    // Here Drive's search is two minutes late for every new doc, but where the test says Google caught up.
+    {
+      const drive = new FakeDrive();
+      drive.searchLagMs = 120000;
+      const host = drive.client(HOST.email);
+      const pc = await newContext({ drive });
+      const searches = (kind) => pc.log.filter((l) => l.what === 'drive' && l.search === kind);
+      const keptPointers = async () => JSON.parse((await p.evaluate(() => localStorage.getItem('sawMeetPointers'))) || '{}');
+      const pointing = (made, state = 'live') => ({ workspaceId: made.workspaceId, notesId: made.notesId, title: made.title, startedAt: Date.now(), state });
+      // The browser's own note of the 404 a deleted pointer brings (the last check here) is expected.
+      const p = watch(await pc.context.newPage(), 'side pointer', /status of 404/);
+      await p.clock.install(); // the minutes after a press go by in a moment
+      await p.goto(SIDE);
+      await signIn(p);
+      check(await says(p, NO_CALL), `pointer: signed in with no call on and nothing pressed, the usual line (${await status(p)})`);
+      check(searches('pointer').length >= 1, 'pointer: while it knows none, the panel asks Drive for the app’s Meet pointer by its name');
+      // The first time. Start listening; the app makes its pointer and shares it with this account, then the
+      // call's two docs, shares them, writes the call's first snapshot and points at the call.
+      const win = await opened(pc.context, () => p.click('#meetListen'), 'listen window, pointer');
+      const pointerId = await createPointer(host, HOST.email);
+      await sharePointer(host, pointerId, GUEST.email);
+      const first = await newCall(drive, 'Call notes · the first call');
+      await first.pub.tick({ force: true });
+      await writePointer(host, pointerId, { owner: HOST.email, call: pointing(first) });
+      check(await says(p, STARTING), `pointer, the first time: the press’s own line for its minute (${await status(p)})`);
+      await p.clock.fastForward(61000);
+      const waits = await says(p, FIRST_WAIT, 15000);
+      check(waits && !(await hidden(p, '#meetListen')) && (await p.evaluate(() => location.hash)) === '', `pointer, the first time: Drive lists neither the pointer nor the call yet, and the panel says it is waiting and why, not that no call is on (${await status(p)})`);
+      check(!pc.log.some((l) => l.listed?.length), `pointer, the first time: Drive’s searches have listed nothing (${searches('workspace').length} for calls, ${searches('pointer').length} for pointers)`);
+      await shot(p, 'meet-side-first-wait-360');
+      await p.clock.fastForward(4 * 60000); // five minutes after the press
+      check(await says(p, NO_CALL, 15000), `pointer, the first time: five minutes after the press, the usual line again (${await status(p)})`);
+      // Google has caught up: Drive lists the pointer and the call. The panel keeps the pointer's id and opens the call.
+      drive.searchLagMs = 0;
+      const one = await yes(p.waitForFunction((id) => location.hash === `#${id}`, first.workspaceId, { timeout: 20000 }));
+      check(one && same(await keptPointers(), { [GUEST.email]: [pointerId] }), `pointer: once Drive lists it, its id is kept for this account, and the call opens (${JSON.stringify(await keptPointers())})`);
+      await followed(p);
+      check(win.isClosed() || await yes(win.waitForEvent('close', { timeout: 10000 })), 'pointer: and the Start listening window is closed');
+      // From here on Drive is two minutes late again, for every new doc. Stop, then Start: the app ends the
+      // first call (its last snapshot and the pointer say so), makes the next one's docs and points at it.
+      drive.searchLagMs = 120000;
+      first.state = 'ended';
+      await first.pub.tick({ force: true });
+      await writePointer(host, pointerId, { owner: HOST.email, call: pointing(first, 'ended') });
+      const second = await newCall(drive, 'Call notes · the second call');
+      await second.pub.tick({ force: true });
+      const looked = searches('workspace').length;
+      const t0 = Date.now();
+      await writePointer(host, pointerId, { owner: HOST.email, call: pointing(second) });
+      const two = await yes(p.waitForFunction((id) => location.hash === `#${id}`, second.workspaceId, { timeout: 25000 }));
+      const looks = searches('workspace').length - looked;
+      check(two && looks <= 2, `pointer: the next call opens at the panel’s next look or the one after (${two ? `${looks} looks, ${Date.now() - t0} ms` : 'never'})`);
+      check(!pc.log.some((l) => l.listed?.includes(second.workspaceId) || l.listed?.includes(second.notesId)), 'pointer: Drive’s search had not listed that call: the pointer opened it');
+      await followed(p);
+      check(await says(p, FOLLOWING) && await hidden(p, '#meetListen'), `pointer: the call is followed, Start listening gives way (${await status(p)})`);
+      // The app stops it. With a pointer known, the lines are the usual ones, a press's own minute too.
+      second.state = 'ended';
+      await second.pub.tick({ force: true });
+      await writePointer(host, pointerId, { owner: HOST.email, call: pointing(second, 'ended') });
+      check(await says(p, ENDED, 20000) && !(await hidden(p, '#meetListen')), `pointer: the call the pointer says has ended is not on (${await status(p)})`);
+      const win2 = await opened(pc.context, () => p.click('#meetListen'), 'listen window, pointer again');
+      await p.clock.fastForward(61000);
+      const usual = await says(p, ENDED, 15000);
+      const lines = await p.evaluate(() => document.getElementById('meetStatus').textContent);
+      check(usual && lines !== FIRST_WAIT, `pointer: pressed again with a pointer known, after the press’s minute the usual line, not the first time’s (${lines})`);
+      await win2.close();
+      // The panel only reads the pointer: it never writes it, and asks Drive nothing but its searches.
+      check(!pc.log.some((l) => (l.what === 'docs' && l.method !== 'GET' && l.path.includes(pointerId)) || (l.what === 'drive' && (l.method !== 'GET' || !l.search))), 'pointer: the panel never writes the pointer, and only searches Drive');
+      // Gone (deleted; Google answers 404): its id is forgotten, and the panel asks Drive for one by name again.
+      const asked = searches('pointer').length;
+      drive.docs.delete(pointerId);
+      const forgot = await until(async () => !((await keptPointers())[GUEST.email] || []).includes(pointerId), 25000);
+      const again = await until(() => searches('pointer').length > asked, 25000);
+      check(forgot && again, `pointer: one Google says is gone is forgotten (${JSON.stringify(await keptPointers())}), and looked for by name again (${searches('pointer').length - asked} searches)`);
+      await pc.context.close();
     }
 
     const blocked = logs.flat().filter((l) => l.what === 'blocked').map((l) => l.url);

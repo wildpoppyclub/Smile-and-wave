@@ -1,7 +1,8 @@
 // Runs the enterprise map for one live call: collects the call's final lines,
 // sends Claude the new ones every so often (one request at a time), merges each
-// reply into the stored map and reports what it is doing. Used by the desktop
-// app and by the extension's offscreen document; storage is up to the caller.
+// reply into the stored map and reports what it is doing. The first update of a
+// call goes soon after the first line, so people see the map start. Used by the
+// desktop app and by the extension's offscreen document; storage is up to the caller.
 
 import { applyUpdate, docText, endDiscussion, mapStats, normalizeMap, removeDiscussion, startDiscussion } from './enterprise-map.js';
 import { buildMapUserMessage, MAX_REQUEST_CHARS } from './enterprise-mapper.js';
@@ -10,6 +11,10 @@ export const MAP_TIMING = {
   minLines: 3, // new lines that make an update worth sending
   minIntervalMs: 8000, // at most one update this often
   maxWaitMs: 15000, // a line never waits longer than this while people talk
+  // Until the call has something on the map, a line waits at most this long: people
+  // are watching for the map to start. minIntervalMs still holds, so Claude is never
+  // asked more often than in a busy call.
+  firstWaitMs: 3000,
   retryMs: 20000, // after a passing error
   maxBatch: 80, // lines per request
   earlier: 12, // lines already mapped, sent again for context
@@ -29,10 +34,14 @@ export class MapSession {
    * @param {{load: () => Promise<object>, save: (map: object) => Promise<void>, live: (state: object) => void}} o.store
    * @param {{id: string, title?: string, host?: string}} o.discussion
    * @param {(event: object) => void} [o.emit]
+   * @param {{orgDomains?: string[]}|null} [o.context]  who uses Smile & Wave, for spelling
+   *   names (see contextBlock in enterprise-mapper.js). Read at every update, so it can
+   *   be replaced during the call. None by default: the requests are as they were.
    */
-  constructor({ mapper, store, discussion, emit = () => {}, timing = {}, now = () => Date.now() }) {
+  constructor({ mapper, store, discussion, emit = () => {}, timing = {}, now = () => Date.now(), context = null }) {
     this.mapper = mapper;
     this.store = store;
+    this.context = context;
     this.discussion = { title: '', host: '', ...discussion };
     this.id = discussion.id;
     this.emitFn = emit;
@@ -48,6 +57,7 @@ export class MapSession {
     this.running = null; // the update in flight
     this.abort = null;
     this.failures = 0;
+    this.hasMapped = false; // this call has something of its own on the map (see mapped())
     this.stopped = false;
     this.fatal = false;
     this.state = 'listening';
@@ -136,13 +146,33 @@ export class MapSession {
       this.run();
       return;
     }
-    const gap = this.failures ? Math.max(this.t.retryMs, this.t.minIntervalMs) : this.t.minIntervalMs;
-    const due = this.fresh.length >= this.t.minLines
-      ? this.lastRun + gap
-      : Math.max(this.fresh[0].receivedAt + this.t.maxWaitMs, this.lastRun + gap);
-    const wait = due - this.now();
+    const wait = this.dueAt() - this.now();
     if (wait <= 0) this.run();
     else this.timer = setTimeout(() => this.run(), wait);
+  }
+
+  /**
+   * When the lines waiting now go to Claude: once there are enough of them, or
+   * once the oldest has waited long enough, and never sooner than the gap after
+   * the last update. Until this call has something on the map, one line is
+   * enough after a short wait (firstWaitMs), so the map starts soon after the
+   * first words about the business; the gap still holds.
+   */
+  dueAt() {
+    const gap = this.failures ? Math.max(this.t.retryMs, this.t.minIntervalMs) : this.t.minIntervalMs;
+    if (this.fresh.length >= this.t.minLines) return this.lastRun + gap;
+    const hold = this.mapped() ? this.t.maxWaitMs : Math.min(this.t.firstWaitMs, this.t.maxWaitMs);
+    return Math.max(this.fresh[0].receivedAt + hold, this.lastRun + gap);
+  }
+
+  /** True once this call has a value stream, capability or unit of its own on the map; it stays true. */
+  mapped() {
+    // Without this call's record, mapStats would count the whole map.
+    if (!this.hasMapped && this.map.discussions.some((d) => d.id === this.id)) {
+      const s = this.stats();
+      this.hasMapped = Boolean(s.valueStreams || s.capabilities || s.orgUnits);
+    }
+    return this.hasMapped;
   }
 
   /** Send the waiting lines to Claude and merge the reply. */
@@ -168,7 +198,7 @@ export class MapSession {
     this.working = asks.length ? `Working on: ${asks.map((a) => quote(a.text)).join(', ')}` : '';
     this.report('updating', this.working);
     this.abort = new AbortController();
-    const userContent = buildMapUserMessage({ map: this.map, discussionId: this.id, earlier, lines: batch, requests: asks, final });
+    const userContent = buildMapUserMessage({ map: this.map, discussionId: this.id, earlier, lines: batch, requests: asks, final, context: this.context });
     const streaming = this.streamIn();
     const { update, refusal, error } = await this.mapper.update({
       userContent, signal: this.abort.signal, effort: final ? 'medium' : 'low', onPartial: streaming.take,

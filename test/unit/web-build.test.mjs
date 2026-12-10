@@ -34,7 +34,8 @@ test('the join page is the workspace page with the web stand-ins, the client ID 
 
 test('the web build publishes only what the page imports, all of it relative', async () => {
   const mods = await moduleGraph();
-  for (const m of ['map/map.js', 'map/collab.js', 'lib/workspace-share.js', 'lib/workspace-page.js', 'web/web-shim.js', 'web/listen.js', 'lib/listen-link.js']) assert.ok(mods.includes(m), m);
+  // lib/meet-pointer.js: the Meet side panel reads the desktop app's Meet pointer with it (web-shim.js).
+  for (const m of ['map/map.js', 'map/collab.js', 'lib/workspace-share.js', 'lib/workspace-page.js', 'web/web-shim.js', 'web/listen.js', 'lib/listen-link.js', 'lib/meet-pointer.js']) assert.ok(mods.includes(m), m);
   for (const m of ['lib/pipeline.js', 'lib/google-auth.js', 'lib/stt-deepgram.js']) assert.ok(!mods.includes(m), `${m} is not needed`);
 });
 
@@ -124,6 +125,7 @@ test('the built site: the Start listening window is published, and the Meet page
       assert.deepEqual(await readFile(path.join(out, f)), await readFile(new URL(`../../${f}`, import.meta.url)), `${f} is copied as it is`);
     }
     assert.deepEqual(await readFile(path.join(out, 'lib/listen-link.js')), await readFile(new URL('../../extension/lib/listen-link.js', import.meta.url)));
+    assert.deepEqual(await readFile(path.join(out, 'lib/meet-pointer.js')), await readFile(new URL('../../extension/lib/meet-pointer.js', import.meta.url)), 'the Meet pointer’s module is published as it is');
     for (const f of ['web/web.css', 'ui/base.css', 'icons/icon.svg']) assert.ok((await readFile(path.join(out, f))).length > 0, `${f} is there for it`);
     assert.ok((await readFile(path.join(out, 'web/listen.html'), 'utf8')).includes(`content="${LISTEN_CSP}"`), 'published with its policy');
     // The Meet pages say what they are before any script runs; the join page is no Meet page.

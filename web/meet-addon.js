@@ -17,7 +17,9 @@
 // storage, which Chrome keys to meet.google.com for an iframe). Whichever it
 // starts on, the call that is on now for this Google account takes over
 // (findCall: sawWeb.findCalls() in web-shim.js, asked every few seconds for as
-// long as the panel is open). While no call is on, "Start listening" starts the
+// long as the panel is open; the call the desktop app's Meet pointer names
+// opens at the next look, where Drive's search lists a new call a minute or two
+// late). While no call is on, "Start listening" starts the
 // desktop app. "Show the map to everyone" starts an activity: every
 // participant's main stage opens main-stage.html#<doc id>.
 //
@@ -151,6 +153,8 @@ const ui = {};
 
 const STARTING = 'Starting Smile & Wave on your computer… If the small window asks, choose Open Smile & Wave.';
 const FOLLOWING = 'Follow the call here, then put its map on everyone’s main stage.';
+// After a press, while this account has no Meet pointer yet (findCall says when).
+const FIRST_WAIT = (email) => `Waiting for your call. The first time, Google can take a minute or two to show Smile & Wave’s calls to ${email}.`;
 
 /**
  * The bar's line about finding the call. What it said last is kept, so that
@@ -379,6 +383,7 @@ async function sidePanel() {
 const FIND_EVERY_MS = 8000;
 const FIND_SOON_MS = 2500; // just after Start listening, or while a call is starting: it is about to appear
 const ASKED_MS = 60000; // how long "just after Start listening" lasts
+const FIRST_WAIT_MS = 5 * 60 * 1000; // how long after a press FIRST_WAIT may be said
 // How long a call that was on may go unread (its doc couldn't be read) before
 // it counts as over: as long as it counts as on without a word from its host
 // (LIVE_MS in web-shim.js).
@@ -454,12 +459,18 @@ async function findCall() {
         }
       } else {
         waiting(true);
-        const justAsked = Date.now() - (ui.asked || 0) < ASKED_MS;
+        const sincePress = ui.asked ? Date.now() - ui.asked : Infinity;
+        const justAsked = sincePress < ASKED_MS;
+        // No Meet pointer known yet (web-shim.js counts them): the call the press brings is found by Drive's
+        // search alone, which lists a new doc a minute or two late, so "No call is on" would be false. With a
+        // pointer the call opens at the next look, and the usual lines are true.
+        const firstWait = sincePress < FIRST_WAIT_MS && !(calls.pointers > 0);
         // Its doc is there with nothing from the host in it yet: the app has only just begun.
         const starting = calls.some((c) => c.state === 'starting');
         startingSince = starting ? startingSince || Date.now() : 0;
         if (starting) say('Smile & Wave is starting this call…');
         else if (justAsked) say(STARTING);
+        else if (firstWait) say(FIRST_WAIT(me.email));
         // Only of a call this account's search knows: one opened by a link may be on without being listed.
         else if (now && calls.some((c) => c.id === now)) say('That call has ended. Press Start listening for this one.');
         else say(`No call is on for ${me.email} yet.`);

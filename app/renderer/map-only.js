@@ -10,8 +10,8 @@
 // window (extension/map/map.html?only=map) reads the map from storage and
 // follows the call live; "Ask the map" there reaches the MapSession here.
 
-import { MAP_ASKS_KEY, MAP_KEY, MAP_LIVE_KEY, mapStats, normalizeMap, statsLine } from '/extension/lib/enterprise-map.js';
-import { EnterpriseMapper } from '/extension/lib/enterprise-mapper.js';
+import { applyUpdate, MAP_ASKS_KEY, MAP_LIVE_KEY, normalizeMap, startDiscussion, statsLine } from '/extension/lib/enterprise-map.js';
+import { buildMapUserMessage, EnterpriseMapper } from '/extension/lib/enterprise-mapper.js';
 import { MapSession } from '/extension/lib/map-session.js';
 import { MicScribe } from '/extension/lib/mic-scribe.js';
 import { Pipeline } from '/extension/lib/pipeline.js';
@@ -37,8 +37,8 @@ let pipeline = null;
 let mic = null;
 let mapSession = null;
 let mapState = null; // { state, message, stats }
-let call = null; // { startedAt, host, discussionId, heardAt, silent }
-let lastCall = null; // { startedAt, endedAt, host, discussionId }
+let call = null; // { startedAt, host, heardAt, silent, status }
+let lastCall = null; // { startedAt, endedAt, host, discussionId, mapId }
 let busy = false;
 let timerId = 0;
 let heard = []; // the last few lines, for "Last heard"
@@ -122,7 +122,8 @@ async function importKeys() {
     settings = await loadSettings();
     const missing = [!settings.deepgramApiKey && 'Deepgram', !settings.anthropicApiKey && 'Claude'].filter(Boolean);
     if (missing.length) keyMessage(`Copied. Still missing: your ${missing.join(' and ')} key. Paste it below.`, 'error');
-    else keysDone('Your keys are in. Press Start when the call begins.');
+    else keysDone(r.map ? `Your keys are in, and your map from Smile & Wave too: “${r.map.name}”. Press Start when the call begins.` : 'Your keys are in. Press Start when the call begins.');
+    if (r.map) library = await sawApp.maps.list().catch(() => library);
   } finally {
     $('importBtn').disabled = false;
     render();
@@ -295,7 +296,10 @@ function addLine({ at, speaker, text, mine = false }) {
   lineCount += 1;
   heard.push({ speaker, text: t, mine });
   if (heard.length > 4) heard.splice(0, heard.length - 4);
-  mapSession?.addLine({ at: at || Date.now(), speaker, text: t });
+  const line = { at: at || Date.now(), speaker, text: t };
+  recent.push(line);
+  if (recent.length > 12) recent.splice(0, recent.length - 12);
+  mapSession?.addLine(line);
   renderHeard();
   render();
 }
@@ -354,42 +358,87 @@ async function stopMic() {
 }
 
 // ---------------------------------------------------------------------------
-// The map
+// The maps: many of them (app/map-library.js). A call feeds one map and one
+// session in it at a time: the one shown in the map window. Switching there
+// (another map, another session, or a new named one) switches the feed: from
+// that moment new lines go to the new place, and the place it left gets its
+// last update in the background.
 
-const mapStore = {
-  load: async () => (await chrome.storage.local.get(MAP_KEY))[MAP_KEY] || null,
-  save: (map) => chrome.storage.local.set({ [MAP_KEY]: map }),
-  live: (state) => {
-    chrome.storage.session.set({ [MAP_LIVE_KEY]: state }).catch(() => {});
-  },
-};
+let library = { maps: [], active: '', mainAppMap: false };
+let target = null; // { mapId, sessionId, title } what the call feeds now
+const callSessions = new Map(); // mapId -> this call's own session in that map
+let recent = []; // the last lines, both sides: context for a session that takes over
+const askedIds = new Set(); // "Ask the map" requests already taken
+const offlineAsks = []; // requests answered between calls, and how they went
+let offlineChain = Promise.resolve();
 
-async function startMap() {
-  if (mapSession || !call || !settings?.anthropicApiKey) return;
-  const c = call;
+const mapNameOf = (id) => library.maps.find((m) => m.id === id)?.name || 'Untitled map';
+
+function publishLive(state) {
+  chrome.storage.session.set({ [MAP_LIVE_KEY]: state }).catch(() => {});
+}
+
+function storeFor(mapId, owns) {
+  return {
+    load: async () => (await sawApp.maps.get(mapId))?.map || null,
+    save: (map) => sawApp.maps.save(mapId, map),
+    // Only the session the call feeds speaks for the map window; one that is finishing keeps quiet.
+    live: (state) => {
+      if (owns()) publishLive({ ...state, mapId });
+    },
+  };
+}
+
+function newMapSession({ mapId, sessionId, title, keep }) {
   const m = new MapSession({
     mapper: new EnterpriseMapper({ apiKey: settings.anthropicApiKey, baseURL: settings.anthropicBaseUrl, model: settings.mapModel }),
-    store: mapStore,
-    discussion: { id: c.discussionId, title: callTitle(c.startedAt), host: c.host },
+    store: storeFor(mapId, () => mapSession === m),
+    discussion: { id: sessionId, title, host: call?.host || '', keep },
     emit: (ev) => {
-      if (mapSession !== m && !(mapSession === null && m === lastMap)) return;
+      if (mapSession !== m) return;
       mapState = { state: ev.state, message: ev.message || '', stats: ev.stats };
       render();
     },
     timing: info.fastMap ? { minLines: 1, minIntervalMs: 1500, maxWaitMs: 2500 } : MAP_TIMING,
   });
+  m.mapId = mapId;
+  return m;
+}
+
+/**
+ * From now on the call feeds { mapId, sessionId?, title?, keep? }. Without a session: this
+ * call's own session in that map ("Call · date, time"), made the first time.
+ */
+async function feed(next = {}) {
+  if (!call || !settings?.anthropicApiKey) return;
+  const mapId = next.mapId || target?.mapId;
+  if (!mapId) return;
+  let { sessionId, title = '', keep = false } = next;
+  if (!sessionId) {
+    sessionId = callSessions.get(mapId) || `d-${call.startedAt}`;
+    callSessions.set(mapId, sessionId);
+    title = callTitle(call.startedAt);
+  }
+  if (target && target.mapId === mapId && target.sessionId === sessionId) return;
+  const old = mapSession;
+  const m = newMapSession({ mapId, sessionId, title, keep });
   mapSession = m;
-  lastMap = m;
+  target = { mapId, sessionId, title };
   mapState = { state: 'listening', message: '', stats: null };
+  render();
   try {
     await m.start();
+    if (mapSession === m) {
+      m.addContext(recent); // what was said just before, so the new place starts in the conversation
+      target.title = m.map.discussions.find((d) => d.id === sessionId)?.title || title;
+    }
   } catch (e) {
-    if (mapSession === m) mapSession = null;
-    mapState = { state: 'error', message: `Couldn’t start the map: ${e.message}`, stats: null };
+    if (mapSession === m) mapState = { state: 'error', message: `Couldn’t switch the map: ${e.message}`, stats: null };
   }
+  // The place it left: its last lines and its boundary, in the background.
+  if (old) old.finish().catch(() => {});
   render();
 }
-let lastMap = null;
 
 async function finishMap() {
   const m = mapSession;
@@ -398,7 +447,77 @@ async function finishMap() {
   mapState = { ...(mapState || {}), state: 'finishing' };
   render();
   await m.finish().catch(() => {});
+  mapState = { ...(mapState || {}), state: 'ended' };
   render();
+}
+
+/** "Ask the map": to the call's session while it is fed, otherwise answered here between calls. */
+function routeAsks(list) {
+  for (const a of Array.isArray(list) ? list : []) {
+    if (!a?.id || askedIds.has(a.id)) continue;
+    askedIds.add(a.id);
+    const fed = call && mapSession && target && (!a.mapId || a.mapId === target.mapId) && (!a.discussionId || a.discussionId === target.sessionId);
+    if (fed) mapSession.ask(a);
+    else if (a.mapId) askBetweenCalls(a);
+  }
+}
+
+function publishOffline(mapId, discussionId, state, changes = null) {
+  if (call) return; // a call's own live state wins
+  publishLive({
+    mapId, discussionId, state, message: '', at: Date.now(), offline: true,
+    lastChanges: changes ? { ...changes, at: Date.now() } : { added: [], touched: [], removed: [], at: 0 },
+    asks: offlineAsks.filter((x) => x.mapId === mapId).map(({ id, who, text, at, status, note }) => ({ id, who, text, at, status, note })),
+  });
+}
+
+function askBetweenCalls(a) {
+  const entry = { id: a.id, who: a.who || 'You', text: String(a.text || ''), at: Number(a.at) || Date.now(), status: 'queued', note: '', mapId: a.mapId };
+  offlineAsks.push(entry);
+  if (offlineAsks.length > 20) offlineAsks.splice(0, offlineAsks.length - 20);
+  publishOffline(a.mapId, a.discussionId || '', 'listening');
+  offlineChain = offlineChain.then(() => runOfflineAsk(a, entry)).catch(() => {});
+}
+
+async function runOfflineAsk(a, entry) {
+  const fail = (note) => {
+    entry.status = 'failed';
+    entry.note = note;
+    publishOffline(a.mapId, a.discussionId || '', 'updated');
+  };
+  settings = await loadSettings();
+  if (!settings.anthropicApiKey) return fail('Add your Claude key first.');
+  const got = await sawApp.maps.get(a.mapId).catch(() => null);
+  if (!got) return fail('That map is gone.');
+  let base = normalizeMap(got.map);
+  let discId = a.discussionId && base.discussions.some((d) => d.id === a.discussionId) ? a.discussionId : '';
+  let made = null;
+  if (!discId) {
+    // No session to put it in: a notes session of its own.
+    const at = Date.now();
+    discId = `s-${at}`;
+    made = { id: discId, title: `Notes · ${callTitle(at).replace(/^Call · /, '')}`, startedAt: at };
+    base = startDiscussion(base, made);
+  }
+  entry.status = 'working';
+  publishOffline(a.mapId, discId, 'updating');
+  const mapper = new EnterpriseMapper({ apiKey: settings.anthropicApiKey, baseURL: settings.anthropicBaseUrl, model: settings.mapModel });
+  const userContent = buildMapUserMessage({ map: base, discussionId: discId, requests: [{ at: entry.at, who: entry.who, text: entry.text }] });
+  const { update, refusal, error } = await mapper.update({ userContent, effort: 'low' });
+  if (error) return fail(error.message);
+  if (refusal) return fail('Claude declined this request.');
+  // Merged into the map as it is now (it may have changed meanwhile).
+  let current = normalizeMap((await sawApp.maps.get(a.mapId).catch(() => null))?.map);
+  if (made && !current.discussions.some((d) => d.id === discId)) current = startDiscussion(current, made);
+  const at = Date.now();
+  const { map: next, changes } = applyUpdate(current, update, { discussionId: discId, at });
+  const d = next.discussions.find((x) => x.id === discId);
+  if (d && !d.endedAt) d.endedAt = at; // between calls: nothing stays live
+  await sawApp.maps.save(a.mapId, next);
+  const changed = (changes.added?.length || 0) + (changes.touched?.length || 0) + (changes.removed?.length || 0);
+  entry.status = 'done';
+  entry.note = changed ? '' : 'Nothing on the map changed.';
+  publishOffline(a.mapId, discId, 'updated', changes);
 }
 
 function renderMap() {
@@ -416,11 +535,31 @@ function renderMap() {
         updating: `Updating the map…${mapped ? ` ${mapped}` : ''}`,
         updated: mapped ? `Mapped: ${mapped}` : 'Nothing to map yet. It fills in as people describe the business.',
         finishing: 'Finishing the map…',
-        ended: mapped ? `This call’s map: ${mapped}` : 'Nothing was mapped in this call.',
+        ended: mapped ? `Last call: ${mapped}` : 'The map fills in as people talk. Press Start when the call begins.',
       }[m.state] || 'Enterprise map';
   }
   $('mapText').textContent = text;
   $('mapDot').className = `dot ${m?.state === 'error' ? 'warn' : pipeline && m && ['listening', 'updating', 'updated'].includes(m.state) ? 'live' : ''}`;
+  // Which map, and while a call is on, which session it feeds.
+  const feedTo = target && pipeline ? `${mapNameOf(target.mapId)} ▸ ${target.title || 'this call'}` : '';
+  $('feedText').textContent = feedTo ? `Feeding: ${feedTo}` : library.active ? `Map: ${mapNameOf(library.active)}` : '';
+  $('feedText').title = feedTo ? 'Switch maps or sessions in the map window (Ctrl+K): the call feeds what is shown there.' : '';
+  $('importMap').hidden = !library.mainAppMap;
+}
+
+async function importMap() {
+  $('importMap').disabled = true;
+  try {
+    const r = await sawApp.maps.importFromMainApp();
+    if (r?.ok) {
+      showNotice(`Your map from Smile & Wave is in: “${r.entry?.name || 'Map from Smile & Wave'}”. Open the map to see it.`, 15000);
+      if (r.entry?.id && !pipeline) await sawApp.maps.setActive(r.entry.id).catch(() => {});
+    } else showNotice(r?.error || 'Couldn’t bring the map in.', 15000);
+  } finally {
+    $('importMap').disabled = false;
+    library = await sawApp.maps.list().catch(() => library);
+    render();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -435,7 +574,8 @@ function callView() {
     endedAt: call ? 0 : c.endedAt || 0,
     title: callTitle(c.startedAt),
     host: c.host || 'desktop app',
-    discussionId: c.discussionId || '',
+    discussionId: call ? target?.sessionId || '' : c.discussionId || '',
+    mapId: call ? target?.mapId || '' : c.mapId || '',
     doc: null,
     notes: false,
     transcript: false,
@@ -488,9 +628,12 @@ async function start() {
       },
     });
     const startedAt = Date.now();
-    call = { startedAt, host: labelOf($('inputDevice')) || 'desktop app', discussionId: `d-${startedAt}`, heardAt: 0, silent: false, status: 'starting' };
+    call = { startedAt, host: labelOf($('inputDevice')) || 'desktop app', heardAt: 0, silent: false, status: 'starting' };
     heard = [];
+    recent = [];
     lineCount = 0;
+    callSessions.clear();
+    target = null;
     renderHeard();
     try {
       await p.start();
@@ -509,7 +652,14 @@ async function start() {
     sawApp.sessionState({ running: true });
     clearInterval(timerId);
     timerId = setInterval(renderTimer, 1000);
-    await startMap();
+    // The map shown in the map window. A session made there for this call (named, nothing in it
+    // yet) is fed; otherwise the call gets its own session in that map.
+    library = await sawApp.maps.list().catch(() => library);
+    let mapId = library.active || library.maps.find((x) => !x.archived)?.id || '';
+    if (!mapId) mapId = (await sawApp.maps.create({ name: 'My map' })).id;
+    const view = (await chrome.storage.session.get('mapView').catch(() => ({})))?.mapView;
+    const prepared = view && view.mapId === mapId && view.sessionId && view.fresh ? view : null;
+    await feed(prepared ? { mapId, sessionId: prepared.sessionId, title: prepared.title, keep: true } : { mapId });
     startMic();
     sawApp.openMap();
   } catch (e) {
@@ -526,12 +676,13 @@ async function stop(reason = 'user', message = '') {
   clearInterval(timerId);
   if (p) await p.stop().catch(() => {});
   await stopMic();
-  if (call) lastCall = { startedAt: call.startedAt, endedAt: Date.now(), host: call.host, discussionId: call.discussionId };
+  if (call) lastCall = { startedAt: call.startedAt, endedAt: Date.now(), host: call.host, discussionId: target?.sessionId || '', mapId: target?.mapId || '' };
   call = null;
   sawApp.sessionState({ running: false });
   if (reason === 'error' && message) showError(message);
   render();
-  await finishMap(); // the last update: what was said since the one before, and the call's boundary
+  await finishMap(); // the last update: what was said since the one before, and the session's boundary
+  target = null;
   startPreview();
   render();
 }
@@ -590,6 +741,11 @@ function wire() {
   $('startBtn').addEventListener('click', () => start());
   $('stopBtn').addEventListener('click', () => stop('user'));
   $('openMap').addEventListener('click', () => sawApp.openMap());
+  $('importMap').addEventListener('click', importMap);
+  sawApp.maps.onIndex((i) => {
+    library = i || library;
+    render();
+  });
   $('importBtn').addEventListener('click', importKeys);
   $('keyForm').addEventListener('submit', saveKeys);
   $('changeKeys').addEventListener('click', () => {
@@ -615,11 +771,10 @@ function wire() {
     else if (cmd?.type === 'stop' && pipeline) stop('user');
   });
   chrome.storage.onChanged.addListener((changes, area) => {
-    // "Ask the map" in the map window: MapSession skips the ones it has.
-    if (area === 'session' && changes[MAP_ASKS_KEY] && mapSession) {
-      const s = mapSession;
-      for (const a of changes[MAP_ASKS_KEY].newValue || []) if (!a?.discussionId || a.discussionId === s.id) s.ask(a);
-    }
+    // "Ask the map" in the map window: to the call's session, or answered between calls.
+    if (area === 'session' && changes[MAP_ASKS_KEY]) routeAsks(changes[MAP_ASKS_KEY].newValue);
+    // The map window switched map or session (or made a new one): the call feeds that from now on.
+    if (area === 'session' && changes.mapFeed?.newValue && call) feed(changes.mapFeed.newValue);
     if (area === 'local' && changes.settings) {
       settings = normalizeSettings(changes.settings.newValue);
       render();
@@ -639,12 +794,13 @@ async function init() {
   } catch {
     /* first run */
   }
-  // A map left from an earlier run shows its size on the card until a call starts.
+  library = await sawApp.maps.list().catch(() => library);
+  // Requests already on the list from before this window opened are not taken again.
   try {
-    const map = normalizeMap(await mapStore.load());
-    if (map.discussions.length) mapState = { state: 'ended', message: '', stats: mapStats(map, null) };
+    const old = (await chrome.storage.session.get(MAP_ASKS_KEY))?.[MAP_ASKS_KEY];
+    for (const a of Array.isArray(old) ? old : []) if (a?.id) askedIds.add(a.id);
   } catch {
-    /* nothing stored yet */
+    /* none */
   }
   mainKeys = await sawApp.keys.mainApp().catch(() => mainKeys);
   render();

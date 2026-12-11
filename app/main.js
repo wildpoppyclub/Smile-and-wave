@@ -14,12 +14,14 @@
 // and Stop; it runs the engine) and the map window (extension/map/map.html, in
 // its map-only layout). Pages get a small chrome.* bridge from preload.cjs.
 
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, safeStorage, screen, session, shell, systemPreferences, Tray } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, safeStorage, screen, session, shell, systemPreferences, Tray } from 'electron';
 import { existsSync } from 'node:fs';
 import { mkdir, open, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { mainAppKeyStatus, readMainAppKeys } from './main-app-keys.js';
+import { normalizeMap } from '../extension/lib/enterprise-map.js';
+import { mainAppKeyStatus, readMainAppKeys, readMainAppMap } from './main-app-keys.js';
+import { cleanName, isEmptyMap, MapLibrary } from './map-library.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ORIGIN = 'app://smile';
@@ -29,6 +31,8 @@ const API_HOSTS = new Set(['api.anthropic.com', 'api.deepgram.com']);
 const SECRET_FIELDS = ['anthropicApiKey', 'deepgramApiKey', 'elevenlabsApiKey'];
 // The installed Smile & Wave's settings folder (read once, only when you ask to use its keys).
 const MAIN_APP_NAME = 'Smile & Wave';
+// Brings the map window up with its switcher, even while the call app has the keyboard.
+const SWITCH_SHORTCUT = 'CommandOrControl+Alt+K';
 
 if (process.env.SAW_USER_DATA) app.setPath('userData', process.env.SAW_USER_DATA);
 if (['light', 'dark'].includes(process.env.SAW_THEME)) nativeTheme.themeSource = process.env.SAW_THEME;
@@ -51,6 +55,8 @@ const sessionStore = {}; // chrome.storage.session stand-in (memory only)
 let localStore = {}; // chrome.storage.local stand-in, persisted with API keys encrypted
 let storePath = '';
 let saving = Promise.resolve();
+let library = null; // the maps (map-library.js)
+let mainAppMap = false; // whether the installed Smile & Wave has a map to bring in
 
 // ---------------------------------------------------------------------------
 // Storage (API keys encrypted with the OS keychain via safeStorage)
@@ -192,7 +198,53 @@ async function importMainAppKeys() {
   }
   const current = localStore.settings && typeof localStore.settings === 'object' ? localStore.settings : {};
   await storageSet('local', { settings: { ...current, ...patch, enterpriseMap: true } });
-  return { ok: true, deepgram: Boolean(patch.deepgramApiKey), anthropic: Boolean(patch.anthropicApiKey) };
+  // The map comes along in the same click, as a map of its own.
+  const brought = library && !library.index.importedFromMainApp ? await importMainAppMap().catch(() => null) : null;
+  return { ok: true, deepgram: Boolean(patch.deepgramApiKey), anthropic: Boolean(patch.anthropicApiKey), map: brought?.ok ? brought.entry : null };
+}
+
+// ---------------------------------------------------------------------------
+// The maps: many named maps, one file each (map-library.js). Pages read and
+// write them here; every change goes out to every window.
+
+function indexInfo() {
+  return { maps: library.list(), active: library.active, importedFromMainApp: library.index.importedFromMainApp, mainAppMap: mainAppMap && !library.index.importedFromMainApp };
+}
+
+function sendIndex() {
+  broadcast('maps:index', indexInfo());
+}
+
+/** A name for a map from what it is about: its enterprises. */
+function nameFromMap(map, fallback) {
+  const names = normalizeMap(map).enterprises.map((e) => e.name).filter(Boolean);
+  if (!names.length) return fallback;
+  return cleanName(names.length > 2 ? `${names.slice(0, 2).join(', ')} and more` : names.join(', '), fallback);
+}
+
+async function setUpLibrary() {
+  library = await new MapLibrary({ dir: path.join(app.getPath('userData'), 'maps') }).init();
+  if (!library.list().length) {
+    // From the first version: its one map becomes the first map of the library.
+    const old = localStore.enterpriseMap;
+    if (old && !isEmptyMap(old)) await library.create({ name: nameFromMap(old, 'My map'), map: old });
+    else await library.create({ name: 'My map' });
+  }
+  mainAppMap = Boolean(await readMainAppMap(mainAppDir()).catch(() => null));
+}
+
+/** The installed Smile & Wave's map, as a map of its own here (once). */
+async function importMainAppMap() {
+  const map = await readMainAppMap(mainAppDir());
+  if (!map) return { ok: false, error: 'Smile & Wave has no map to bring in.' };
+  const before = library.active;
+  const wasEmpty = before && isEmptyMap((await library.get(before))?.map);
+  const entry = await library.create({ name: nameFromMap(map, 'Map from Smile & Wave'), map });
+  await library.markImported();
+  // An empty map nobody used yet makes way for it.
+  if (wasEmpty && before !== entry.id && !sessionState?.running) await library.remove(before);
+  sendIndex();
+  return { ok: true, entry };
 }
 
 // ---------------------------------------------------------------------------
@@ -347,11 +399,19 @@ function createControlWindow() {
 }
 
 // The enterprise map, its own window (extension/map/map.html in its map-only layout).
-function openMap() {
+function sendMapCommand(cmd) {
+  if (!cmd || !mapWin || mapWin.isDestroyed()) return;
+  const go = () => mapWin?.webContents.send('map:command', cmd);
+  if (mapWin.webContents.isLoading()) mapWin.webContents.once('did-finish-load', () => setTimeout(go, 300));
+  else go();
+}
+
+function openMap(opts = {}) {
   if (mapWin && !mapWin.isDestroyed()) {
     if (mapWin.isMinimized()) mapWin.restore();
     mapWin.show();
     mapWin.focus();
+    sendMapCommand(opts.command ? { type: opts.command } : null);
     return;
   }
   const saved = localStore.mapWindow;
@@ -374,6 +434,7 @@ function openMap() {
   });
   lockDown(mapWin);
   mapWin.loadURL(`${ORIGIN}/extension/map/map.html?only=map`);
+  sendMapCommand(opts.command ? { type: opts.command } : null);
   mapWin.on('close', () => {
     if (mapWin.isMaximized() || mapWin.isMinimized() || mapWin.isFullScreen()) return;
     const b = mapWin.getBounds();
@@ -442,8 +503,8 @@ function registerIpc() {
   // "Settings" anywhere means this app's one window, where the keys are.
   ipcMain.handle('app:open-settings', () => showControl());
   ipcMain.handle('app:show', () => showControl());
-  ipcMain.handle('app:open-map', () => {
-    openMap();
+  ipcMain.handle('app:open-map', (_e, opts) => {
+    openMap(opts && typeof opts === 'object' ? opts : {});
     return { ok: true };
   });
   ipcMain.handle('app:relay', () => {});
@@ -487,6 +548,44 @@ function registerIpc() {
   ipcMain.handle('keys:main-app', () => mainAppKeys().catch(() => ({ found: false, deepgram: false, anthropic: false })));
   ipcMain.handle('keys:import', () => importMainAppKeys().catch((e) => ({ ok: false, error: e.message })));
   ipcMain.handle('main-app:running', () => mainAppRunning().catch(() => false));
+
+  // The map library.
+  ipcMain.handle('maps:list', () => indexInfo());
+  ipcMain.handle('maps:get', (_e, id) => library.get(String(id || '')));
+  ipcMain.handle('maps:save', async (_e, id, map) => {
+    const key = String(id || '');
+    await library.save(key, map);
+    const rec = await library.get(key);
+    broadcast('maps:changed', { id: key, entry: library.entry(key), map: rec?.map || null });
+    sendIndex();
+    return { ok: true, updatedAt: library.entry(key)?.updatedAt || 0 };
+  });
+  ipcMain.handle('maps:create', async (_e, o) => {
+    const entry = await library.create({ name: o?.name, map: o?.map || null, activate: o?.activate !== false });
+    sendIndex();
+    return entry;
+  });
+  ipcMain.handle('maps:duplicate', async (_e, id, name) => {
+    const entry = await library.duplicate(String(id || ''), name);
+    sendIndex();
+    return entry;
+  });
+  ipcMain.handle('maps:update', async (_e, id, patch) => {
+    const entry = await library.update(String(id || ''), patch && typeof patch === 'object' ? patch : {});
+    sendIndex();
+    return entry;
+  });
+  ipcMain.handle('maps:remove', async (_e, id) => {
+    const ok = await library.remove(String(id || ''));
+    sendIndex();
+    return ok;
+  });
+  ipcMain.handle('maps:set-active', async (_e, id) => {
+    await library.setActive(String(id || ''));
+    sendIndex();
+    return library.active;
+  });
+  ipcMain.handle('maps:import-main-app', () => importMainAppMap().catch((e) => ({ ok: false, error: e.message })));
 }
 
 // ---------------------------------------------------------------------------
@@ -498,6 +597,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(async () => {
     await loadStore();
+    await setUpLibrary();
     protocol.handle('app', serveApp);
     protocol.handle('https', handleHttps);
     session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'media' || permission === 'clipboard-sanitized-write'));
@@ -507,12 +607,24 @@ if (!app.requestSingleInstanceLock()) {
     if (!OFFSCREEN) tray = new Tray(nativeImage.createFromPath(path.join(ROOT, 'app', 'assets', process.platform === 'darwin' ? 'trayTemplate.png' : 'tray.png')));
     tray?.on('click', showControl);
     updateTray();
+    if (!OFFSCREEN && !globalShortcut.register(SWITCH_SHORTCUT, () => openMap({ command: 'switcher' }))) console.warn(`Shortcut ${SWITCH_SHORTCUT} is taken by another app.`);
   });
 
   app.on('activate', showControl);
   app.on('before-quit', () => {
     quitting = true;
     sendCommand('stop');
+  });
+  // Maps still being written finish before the app goes.
+  let flushed = false;
+  app.on('will-quit', (e) => {
+    globalShortcut.unregisterAll();
+    if (flushed || !library) return;
+    e.preventDefault();
+    library.flush().catch(() => {}).finally(() => {
+      flushed = true;
+      app.quit();
+    });
   });
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();

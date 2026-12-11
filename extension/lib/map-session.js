@@ -35,6 +35,8 @@ export class MapSession {
     this.store = store;
     this.discussion = { title: '', host: '', ...discussion };
     this.id = discussion.id;
+    // A session someone named and started on purpose stays, even with nothing mapped in it.
+    this.keep = Boolean(discussion.keep);
     this.emitFn = emit;
     this.t = { ...MAP_TIMING, ...timing };
     this.now = now;
@@ -68,7 +70,7 @@ export class MapSession {
     const key = String(id || '').slice(0, 80) || `a${this.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     if (!t || this.asks.some((a) => a.id === key)) return false;
     // Left over from before this map started (passed on again after a reload, or the map was switched off and on).
-    if (Number(at) && this.discussion.startedAt && Number(at) < this.discussion.startedAt - 5000) return false;
+    if (Number(at) && (this.openedAt || this.discussion.startedAt) && Number(at) < (this.openedAt || this.discussion.startedAt) - 5000) return false;
     const a = { id: key, who: String(who || 'Someone').slice(0, 60), text: t, at: Number(at) || this.now(), status: 'queued', note: '', tries: 0 };
     this.asks.push(a);
     if (this.asks.length > this.t.maxAsks) this.asks.splice(0, this.asks.length - this.t.maxAsks);
@@ -99,11 +101,23 @@ export class MapSession {
   }
 
   async start() {
-    this.discussion.startedAt = this.now();
-    this.map = startDiscussion(normalizeMap(await this.store.load()), this.discussion);
+    const stored = normalizeMap(await this.store.load());
+    // Going back to a session that is already on the map keeps when it began.
+    const before = stored.discussions.find((d) => d.id === this.id);
+    this.discussion.startedAt = before?.startedAt || this.now();
+    this.openedAt = this.now();
+    this.map = startDiscussion(stored, this.discussion);
     this.docMap = this.map;
     await this.store.save(this.map);
     this.report('listening');
+  }
+
+  /** Lines said just before this session took over: context for its first update, not mapped again. */
+  addContext(lines = []) {
+    for (const l of lines.slice(-this.t.earlier)) {
+      const t = String(l?.text || '').trim();
+      if (t) this.seen.push({ at: l.at || this.now(), speaker: l.speaker || 'Speaker', text: t, receivedAt: this.now(), tries: 0 });
+    }
   }
 
   /** One final line of the call, either side, in the speaker's own words. */
@@ -345,6 +359,7 @@ export class MapSession {
 
   /** True when the stored map has this call's record and nothing was ever mapped in it. */
   emptyIn(map) {
+    if (this.keep) return false;
     const d = map.discussions.find((x) => x.id === this.id);
     return Boolean(d) && d.updates === 0;
   }

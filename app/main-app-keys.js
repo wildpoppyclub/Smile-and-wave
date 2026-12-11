@@ -99,3 +99,19 @@ export async function readMainAppKeys(dir) {
   }
   return patch;
 }
+
+/**
+ * The installed Smile & Wave's enterprise map (it keeps one), as stored there: not
+ * encrypted. null when it has none or nothing in it.
+ */
+export async function readMainAppMap(dir) {
+  try {
+    const raw = JSON.parse(await readFile(path.join(dir, 'smile-and-wave.json'), 'utf8'));
+    const m = raw?.local?.enterpriseMap;
+    if (!m || typeof m !== 'object') return null;
+    const any = ['discussions', 'enterprises', 'orgUnits', 'capabilities', 'valueStreams'].some((k) => Array.isArray(m[k]) && m[k].length);
+    return any ? m : null;
+  } catch {
+    return null;
+  }
+}

@@ -286,6 +286,40 @@ export function endDiscussion(map, id, at = Date.now()) {
   return m;
 }
 
+// ---------------------------------------------------------------------------
+// Edits by hand (Smile & Wave Map): rename or remove an element, rename a
+// discussion (a session). Each returns a new map, or null when nothing changed.
+
+export function renameElement(map, id, name, at = Date.now()) {
+  const m = structuredClone(normalizeMap(map));
+  const item = indexMap(m).get(id);
+  const n = clean(name, 90);
+  if (!item || !n || item.name === n) return null;
+  item.name = n;
+  m.updatedAt = at;
+  return m;
+}
+
+/** Off the whole map (every session); an enterprise only once nothing belongs to it. */
+export function deleteElement(map, id, at = Date.now()) {
+  const m = structuredClone(normalizeMap(map));
+  const idx = indexMap(m);
+  if (!removeElement(m, idx, id)) return null;
+  tidy(m);
+  m.updatedAt = at;
+  return m;
+}
+
+export function renameDiscussion(map, id, title, at = Date.now()) {
+  const m = structuredClone(normalizeMap(map));
+  const d = m.discussions.find((x) => x.id === id);
+  const t = clean(title, 120);
+  if (!d || !t) return null;
+  d.title = t;
+  m.updatedAt = at;
+  return m;
+}
+
 /** Fix references to things that are gone, levels and tiers after a change. */
 function tidy(m) {
   const idx = indexMap(m);

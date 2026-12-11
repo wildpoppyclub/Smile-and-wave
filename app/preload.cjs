@@ -118,7 +118,7 @@ contextBridge.exposeInMainWorld('sawApp', {
   sessionState: (state) => ipcRenderer.invoke('app:session-state', state),
   showCaptions: (show) => ipcRenderer.invoke('app:show-captions', Boolean(show)),
   openSettings: (hash) => ipcRenderer.invoke('app:open-settings', hash),
-  openMap: () => ipcRenderer.invoke('app:open-map'),
+  openMap: (opts) => ipcRenderer.invoke('app:open-map', opts || {}),
   saveFile: (filename, data) => ipcRenderer.invoke('app:save-file', { filename, data }),
   mediaAccess: () => ipcRenderer.invoke('app:media-access'),
   reply: (id, value) => ipcRenderer.invoke('app:reply', id, value),
@@ -162,6 +162,28 @@ contextBridge.exposeInMainWorld('sawApp', {
   },
   // Whether the installed Smile & Wave is open too (two apps playing the call: you hear it twice).
   mainAppRunning: () => ipcRenderer.invoke('main-app:running'),
+  // Smile & Wave Map's library: many named maps, one file each (app/map-library.js).
+  maps: {
+    list: () => ipcRenderer.invoke('maps:list'),
+    get: (id) => ipcRenderer.invoke('maps:get', String(id || '')),
+    save: (id, map) => ipcRenderer.invoke('maps:save', String(id || ''), map),
+    create: (o) => ipcRenderer.invoke('maps:create', o || {}),
+    duplicate: (id, name) => ipcRenderer.invoke('maps:duplicate', String(id || ''), String(name || '')),
+    update: (id, patch) => ipcRenderer.invoke('maps:update', String(id || ''), patch || {}),
+    remove: (id) => ipcRenderer.invoke('maps:remove', String(id || '')),
+    setActive: (id) => ipcRenderer.invoke('maps:set-active', String(id || '')),
+    importFromMainApp: () => ipcRenderer.invoke('maps:import-main-app'),
+    onChanged: (fn) => {
+      ipcRenderer.on('maps:changed', (_e, c) => fn(c));
+    },
+    onIndex: (fn) => {
+      ipcRenderer.on('maps:index', (_e, i) => fn(i));
+    },
+  },
+  // The map window: commands from the app (the switcher shortcut).
+  onMapCommand: (fn) => {
+    ipcRenderer.on('map:command', (_e, c) => fn(c));
+  },
   // The optional Chrome extension.
   chrome: {
     add: () => ipcRenderer.invoke('chrome:add'),

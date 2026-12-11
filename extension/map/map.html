@@ -25,6 +25,10 @@
           <span class="visually-hidden">Discussion</span>
           <select id="discussion" aria-label="Discussion"></select>
         </label>
+        <!-- Smile & Wave Map only (library.js): sessions and the switcher. -->
+        <button type="button" class="btn btn-secondary btn-small" id="newSession" title="New session (Ctrl+Shift+N)" hidden>+ Session</button>
+        <button type="button" class="btn btn-ghost btn-small" id="renameSession" title="Rename this session" hidden>Rename session</button>
+        <button type="button" class="btn btn-ghost btn-small" id="openSwitcher" title="Switch map or session (Ctrl+K)" hidden>Switch <kbd>Ctrl K</kbd></button>
         <div class="segmented" role="radiogroup" aria-label="What to show" id="scope">
           <button type="button" role="radio" aria-checked="true" data-scope="inside"><span class="scope-long">Inside the boundary</span><span class="scope-short">Inside</span></button>
           <button type="button" role="radio" aria-checked="false" data-scope="whole">Whole map</button>
@@ -61,6 +65,22 @@
     </header>
 
     <div class="body">
+      <!-- Smile & Wave Map only (library.js): every map. -->
+      <aside id="library" class="library" aria-label="Maps" hidden>
+        <div class="lib-head">
+          <h2>Maps</h2>
+          <button type="button" class="btn btn-secondary btn-small" id="newMap">+ New map</button>
+        </div>
+        <input type="search" id="libSearch" class="lib-search" placeholder="Search maps" aria-label="Search maps" autocomplete="off" spellcheck="false" />
+        <ul id="libList" class="lib-list" aria-label="Maps"></ul>
+        <button type="button" class="lib-fold" id="libArchived" aria-controls="libArchivedList" aria-expanded="false" hidden>Archived</button>
+        <ul id="libArchivedList" class="lib-list lib-archived" aria-label="Archived maps" hidden></ul>
+        <div class="lib-foot">
+          <button type="button" class="btn btn-secondary btn-small" id="libImport" hidden>Bring in my map from Smile &amp; Wave</button>
+          <button type="button" class="btn btn-ghost btn-small" id="libImportJson" title="A map saved with the JSON button">Open a map file…</button>
+          <input type="file" id="libImportFile" accept=".json,application/json" hidden />
+        </div>
+      </aside>
       <section id="call" class="call" aria-label="This call">
         <div class="tabs call-tabs" role="tablist" aria-label="This call" id="callTabs"></div>
         <p id="callMeta" class="call-meta" data-state="none"><span id="callDot" class="dot"></span><span id="callMetaText">No call yet</span></p>
@@ -161,6 +181,31 @@
           <p id="followError" class="dialog-status is-error" role="alert"></p>
         </div>
         <div id="followWhy" class="dialog-msg" hidden></div>
+      </div>
+    </dialog>
+
+    <!-- Smile & Wave Map only (library.js): a name, and the switcher. -->
+    <dialog id="nameDialog" class="dialog name-dialog" aria-labelledby="nameTitle">
+      <form id="nameForm" class="dialog-in" autocomplete="off">
+        <div class="dialog-head"><h2 id="nameTitle">Name</h2></div>
+        <p id="nameHint" class="dialog-lede" hidden></p>
+        <div class="dialog-body">
+          <label class="visually-hidden" for="nameInput">Name</label>
+          <input type="text" id="nameInput" maxlength="120" spellcheck="true" />
+        </div>
+        <div class="dialog-foot">
+          <span class="dialog-hint">Enter to save · Esc to cancel</span>
+          <button type="button" class="btn btn-ghost btn-small" id="nameCancel">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-small" id="nameOk">Save</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="switcher" class="dialog switcher" aria-label="Switch map or session">
+      <div class="dialog-in">
+        <label class="visually-hidden" for="switchInput">Find a map or session, or name a new session</label>
+        <input type="text" id="switchInput" class="switch-input" placeholder="Find a map or session, or name a new session…" autocomplete="off" spellcheck="false" />
+        <ul id="switchList" class="switch-list" role="listbox" aria-label="Maps and sessions"></ul>
+        <p class="switch-hint">Enter to switch · ↑↓ to choose · Esc to close. During a call, the map shown is the one being drawn.</p>
       </div>
     </dialog>
 

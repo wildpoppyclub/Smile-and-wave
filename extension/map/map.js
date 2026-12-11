@@ -14,6 +14,7 @@
 import {
   LABELS, EXTERNAL_KINDS,
   normalizeMap, indexMap, boundaryOf, mapStats, statsLine, removeDiscussion,
+  renameElement, deleteElement,
 } from '../lib/enterprise-map.js';
 import { SETTINGS_KEY, normalizeSettings } from '../lib/settings.js';
 import { layoutOrg, outlineAround, edgeAnchor, nodeLabel, boundsOf } from './map-layout.js';
@@ -22,6 +23,7 @@ import { h, s, SVG_NS, plain } from './dom.js';
 import { createCallColumn, openSettings } from './call-column.js';
 import { createCollab } from './collab.js';
 import { createAskBar } from './ask-bar.js';
+import { createLibrary } from './library.js';
 // By namespace, not by name: the site is cached module by module for ten minutes, so for a while
 // after an update a browser can pair this file with the collab-view.js from before mapOffView
 // existed. A named import of a missing export would stop this whole page from loading; a missing
@@ -54,6 +56,7 @@ const state = {
   scroll: new Map(),     // scroll positions by key
   renderedTab: null,
   confirmDelete: null,
+  confirmRemove: null,  // map-only: an element asked to be removed (asks again)
   loaded: false,
 };
 
@@ -96,9 +99,24 @@ const call = createCallColumn({
 // or didn't start): what the title bar and the empty views say then, or null.
 // The wording, and how it is told from a map with nothing in it yet, are
 // mapOffView's (collab-view.js).
+// Map-only: the maps (library.js): sidebar, sessions, switcher, Ask the map between calls.
+const library = MAP_ONLY ? createLibrary({
+  connect: (src) => connect(src),
+  view: () => ({ map: state.map, discussionId: currentDiscussionId(), liveDiscussionId: liveDiscussionId(), callView: call.view }),
+  pin: (id) => pickDiscussion(id),
+  saveMap: async (map) => {
+    if (!source?.saveMap) throw new Error('this map is read-only');
+    await source.saveMap(map);
+    state.map = normalizeMap(map);
+    render();
+  },
+  toast,
+}) : null;
+
 let mapOwn = null; // this device's map setting once read, { on, keyed }: why its own map isn't running
 let offDrawn = ''; // what the views, as last drawn, say about it ('' when nothing)
 function mapOff() {
+  if (MAP_ONLY) return null; // keys and the map's switch live in the control window
   return mapOffView({ callView: call.view, live: state.live, following: collab.following, own: mapOwn });
 }
 
@@ -131,6 +149,7 @@ function newestDiscussion(map) {
 }
 
 function liveDiscussionId() {
+  if (state.live?.offline) return null; // a request answered between calls: nothing is live
   const id = state.live?.discussionId;
   return id && state.live?.state !== 'ended' && state.map.discussions.some((d) => d.id === id) ? id : null;
 }
@@ -252,7 +271,11 @@ function renderLive() {
   const dot = el.querySelector('.dot');
   let text = 'Not listening'; let cls = '';
   // The call's own state wins when it is paused, or when the map is off for it.
-  if (callState === 'paused') {
+  if (live?.offline) {
+    // Map-only: "Ask the map" between calls.
+    text = live.state === 'updating' ? 'Working on your request…' : live.state === 'listening' ? 'Request waiting…' : 'Not listening';
+    cls = ['updating', 'listening'].includes(live.state) ? 'live' : '';
+  } else if (callState === 'paused') {
     text = 'Paused'; cls = 'paused';
   } else if (off) {
     text = off.pill; cls = 'live';
@@ -829,7 +852,40 @@ function details(ctx) {
     c?.note && c.level !== 'none' ? h('p', { class: 'det-concern' }, c.note) : null,
     item.description ? h('p', { class: 'det-desc' }, item.description) : null,
     h('dl', { class: 'det-rows' }, rows),
-    item.status === 'inferred' ? h('p', { class: 'muted small' }, 'Claude added this to make the sketch hang together; nobody said it in so many words.') : null);
+    item.status === 'inferred' ? h('p', { class: 'muted small' }, 'Claude added this to make the sketch hang together; nobody said it in so many words.') : null,
+    MAP_ONLY && source?.saveMap && type !== 'relationship' ? h('div', { class: 'el-actions' },
+      h('button', { type: 'button', class: 'btn btn-ghost btn-small', 'data-el-act': 'rename', 'data-el-id': id }, 'Rename'),
+      state.confirmRemove === id
+        ? h('button', { type: 'button', class: 'btn btn-danger btn-small', 'data-el-act': 'remove-confirm', 'data-el-id': id }, 'Remove from the whole map')
+        : h('button', { type: 'button', class: 'btn btn-ghost btn-small', 'data-el-act': 'remove', 'data-el-id': id }, 'Remove')) : null);
+}
+
+/** Map-only: rename or remove an element by hand (between calls or during one). */
+async function elementAction(kind, id) {
+  const item = indexMap(state.map).get(id);
+  if (!item || !source?.saveMap) return;
+  try {
+    if (kind === 'rename') {
+      const name = await library.askName({ title: 'Rename', value: item.name || '', ok: 'Rename' });
+      if (!name) return;
+      const next = renameElement(state.map, id, name);
+      if (next) { await source.saveMap(next); state.map = normalizeMap(next); }
+    } else if (kind === 'remove') {
+      state.confirmRemove = id;
+      setTimeout(() => { if (state.confirmRemove === id) { state.confirmRemove = null; render(); } }, 6000);
+    } else if (kind === 'remove-confirm') {
+      state.confirmRemove = null;
+      const next = deleteElement(state.map, id);
+      if (!next) { toast('Remove what belongs to it first.'); render(); return; }
+      await source.saveMap(next);
+      state.map = normalizeMap(next);
+      state.selected = null;
+      toast(`“${item.name}” is off the map.`);
+    }
+  } catch (err) {
+    toast(`Couldn’t change the map: ${err?.message || err}`);
+  }
+  render();
 }
 
 // ---------- render ----------
@@ -890,8 +946,9 @@ function render() {
   const parts = document.createDocumentFragment();
   parts.append(...renderSide(ctx));
   side.insertBefore(parts, keep);
-  collab.showTarget(selectedTarget(ctx));
+  if (!MAP_ONLY) collab.showTarget(selectedTarget(ctx));
   restoreScroll();
+  library?.afterRender(ctx);
 
   if (focusId && focusIn) {
     const again = $(focusIn).querySelector(`[data-id="${CSS.escape(focusId)}"]`);
@@ -986,7 +1043,9 @@ function installEvents() {
       return;
     }
     const pick = t.closest('[data-pick]');
-    if (pick) { pickDiscussion(pick.dataset.pick); return; }
+    if (pick) { if (library) library.pickSession(pick.dataset.pick); else pickDiscussion(pick.dataset.pick); return; }
+    const elAct = t.closest('[data-el-act]');
+    if (elAct && library) { elementAction(elAct.dataset.elAct, elAct.dataset.elId); return; }
     const fix = t.closest('#view [data-settings]'); // an empty view's way to Settings (see emptyYet)
     if (fix) { openSettings(fix.dataset.settings); return; }
     const del = t.closest('[data-delete]');
@@ -1039,7 +1098,7 @@ function installEvents() {
     tabs[j].focus();
   });
 
-  $('discussion').addEventListener('change', (e) => pickDiscussion(e.target.value || null));
+  $('discussion').addEventListener('change', (e) => (library ? library.pickSession(e.target.value || null) : pickDiscussion(e.target.value || null)));
   $('scope').addEventListener('click', (e) => {
     const b = e.target.closest('[data-scope]');
     if (!b || b.disabled) return;
@@ -1060,6 +1119,14 @@ function installEvents() {
     saveText(exportFilename(state.map, id, 'md'), mapToMarkdown(state.map, id), 'text/markdown');
   });
   $('exportJson').addEventListener('click', () => {
+    if (library) {
+      const name = library.title();
+      const d = new Date();
+      const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const file = `${name.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'map'} ${ymd}.json`;
+      saveText(file, `${JSON.stringify({ version: 1, kind: 'smile-and-wave-map', name, exportedAt: Date.now(), map: state.map }, null, 2)}\n`, 'application/json');
+      return;
+    }
     saveText(exportFilename(state.map, null, 'json'), mapToJson(state.map), 'application/json');
   });
   installOrgPointer($('view'));
@@ -1170,14 +1237,14 @@ function applySnapshot(u, { initial = false } = {}) {
   }
   // This device's own call decides which Google Doc comments and team notes come from.
   if ('callView' in u && source?.kind === 'local') collab.setCallView(call.view);
-  if ('map' in u) collab.mapChanged();
+  if ('map' in u && !MAP_ONLY) collab.mapChanged();
   if ('live' in u || 'callView' in u || initial) paintAsk();
 }
 
 // "Ask the map": what people type to the live map (see ask-bar.js).
 let askBar = null;
 function paintAsk() {
-  askBar ||= createAskBar({ send: (text) => collab.ask(text) });
+  askBar ||= createAskBar({ send: (text) => (library ? library.ask(text) : collab.ask(text)), always: Boolean(library) });
   askBar.update({ live: state.live, callView: call.view, following: collab.following });
 }
 
@@ -1225,7 +1292,8 @@ async function load() {
   } catch { /* private mode */ }
   installEvents();
   watchMapSetting();
-  await collab.start();
+  if (library) await library.start(); // the maps, not the shared call
+  else await collab.start();
 }
 
 load();

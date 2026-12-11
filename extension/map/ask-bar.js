@@ -18,7 +18,7 @@ const STATUS = {
  * @param {object} o
  * @param {(text: string) => Promise<{ok: boolean, id?: string, who?: string, error?: string}>} o.send
  */
-export function createAskBar({ send }) {
+export function createAskBar({ send, always = false }) {
   const $ = (id) => document.getElementById(id);
   const form = $('askForm');
   const input = $('askInput');
@@ -78,8 +78,9 @@ export function createAskBar({ send }) {
     update({ live, callView, following }) {
       const callLive = callView && (callView.state === 'live' || callView.state === 'paused');
       const mapLive = live && live.state && live.state !== 'ended' && (!callView?.discussionId || !live.discussionId || live.discussionId === callView.discussionId);
-      st.enabled = Boolean(callLive && mapLive);
-      st.why = !callLive
+      // Smile & Wave Map: the map can be asked between calls too (the app answers it then).
+      st.enabled = always || Boolean(callLive && mapLive);
+      st.why = always ? '' : !callLive
         ? 'Ask the map while a call is live'
         : !mapLive
           ? (following ? 'The host’s enterprise map isn’t on' : 'Turn on the enterprise map to ask it')

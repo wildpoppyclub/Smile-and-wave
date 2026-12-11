@@ -54,6 +54,7 @@ export class MapLibrary {
     this.queue = new Map(); // id -> { writing: Promise, next: object|null }
     this.indexTimer = null;
     this.indexWrite = Promise.resolve();
+    this.deleted = new Set(); // ids deleted while saves of them were still queued: those saves are dropped
   }
 
   file(id) {
@@ -176,7 +177,7 @@ export class MapLibrary {
   /** Save a map's content. Resolves once it is on disk. */
   save(id, map) {
     const e = this.entry(id);
-    if (!e) return Promise.reject(new Error('No such map'));
+    if (!e || this.deleted.has(id)) return Promise.reject(new Error('No such map'));
     const m = normalizeMap(map);
     const rec = this.cache.get(id);
     this.cache.set(id, { id, name: e.name, createdAt: e.createdAt, map: m, ...(rec ? { createdAt: rec.createdAt } : {}) });
@@ -200,6 +201,13 @@ export class MapLibrary {
     const waiters = q.waiters;
     q.next = null;
     q.waiters = [];
+    if (this.deleted.has(id)) {
+      // Deleted meanwhile: nothing more is written, or the map would come back.
+      waiters.forEach((w) => w.reject(new Error('No such map')));
+      q.writing = null;
+      this.queue.delete(id);
+      return;
+    }
     const e = this.entry(id);
     q.writing = this.writeAtomic(this.file(id), JSON.stringify({ version: VERSION, id, name: e?.name || 'Untitled map', createdAt: e?.createdAt || 0, map: m }))
       .then(() => waiters.forEach((w) => w.resolve()), (err) => waiters.forEach((w) => w.reject(err)))
@@ -229,7 +237,9 @@ export class MapLibrary {
   async remove(id) {
     const e = this.entry(id);
     if (!e) return false;
-    await this.queue.get(id)?.writing?.catch(() => {});
+    this.deleted.add(id);
+    // Let a write on its way finish (queued ones are dropped), then move the file.
+    while (this.queue.get(id)?.writing) await this.queue.get(id).writing.catch(() => {});
     await mkdir(path.join(this.dir, 'trash'), { recursive: true });
     try {
       await rename(this.file(id), path.join(this.dir, 'trash', `${id}.json`));

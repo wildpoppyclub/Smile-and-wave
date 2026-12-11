@@ -224,13 +224,20 @@ function nameFromMap(map, fallback) {
 
 async function setUpLibrary() {
   library = await new MapLibrary({ dir: path.join(app.getPath('userData'), 'maps') }).init();
-  if (!library.list().length) {
+  const fresh = !library.list().length;
+  if (fresh) {
     // From the first version: its one map becomes the first map of the library.
     const old = localStore.enterpriseMap;
     if (old && !isEmptyMap(old)) await library.create({ name: nameFromMap(old, 'My map'), map: old });
     else await library.create({ name: 'My map' });
   }
   mainAppMap = Boolean(await readMainAppMap(mainAppDir()).catch(() => null));
+  // Someone who already uses this app (keys copied or pasted in the first version) gets the
+  // installed Smile & Wave's map brought across once, on this version's first start.
+  const s = localStore.settings || {};
+  if (fresh && mainAppMap && !library.index.importedFromMainApp && (s.deepgramApiKey || s.anthropicApiKey)) {
+    await importMainAppMap().catch((e) => console.warn('Could not bring in the Smile & Wave map:', e.message));
+  }
 }
 
 /** The installed Smile & Wave's map, as a map of its own here (once). */

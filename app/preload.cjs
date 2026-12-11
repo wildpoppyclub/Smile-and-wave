@@ -182,6 +182,26 @@ contextBridge.exposeInMainWorld('sawApp', {
       ipcRenderer.on('maps:index', (_e, i) => fn(i));
     },
   },
+  // Smile & Wave Map's calls: one file each (app/call-library.js), shown in the Calls window.
+  calls: {
+    list: () => ipcRenderer.invoke('calls:list'),
+    get: (id) => ipcRenderer.invoke('calls:get', String(id || '')),
+    forSession: (mapId, sessionId) => ipcRenderer.invoke('calls:for', String(mapId || ''), String(sessionId || '')),
+    create: (o) => ipcRenderer.invoke('calls:create', o || {}),
+    appendLines: (id, lines) => ipcRenderer.invoke('calls:append', String(id || ''), Array.isArray(lines) ? lines : []),
+    addFeed: (id, feed) => ipcRenderer.invoke('calls:add-feed', String(id || ''), feed || {}),
+    end: (id, at) => ipcRenderer.invoke('calls:end', String(id || ''), Number(at) || 0),
+    update: (id, patch) => ipcRenderer.invoke('calls:update', String(id || ''), patch || {}),
+    remove: (id) => ipcRenderer.invoke('calls:remove', String(id || '')),
+    onChanged: (fn) => {
+      ipcRenderer.on('calls:changed', (_e, c) => fn(c));
+    },
+    // The window was open already and is asked to show one call.
+    onShow: (fn) => {
+      ipcRenderer.on('calls:show', (_e, s) => fn(s));
+    },
+  },
+  openCalls: (opts) => ipcRenderer.invoke('app:open-calls', opts || {}),
   // The map window: commands from the app (the switcher shortcut).
   onMapCommand: (fn) => {
     ipcRenderer.on('map:command', (_e, c) => fn(c));

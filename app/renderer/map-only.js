@@ -43,6 +43,7 @@ let busy = false;
 let timerId = 0;
 let heard = []; // the last few lines, for "Last heard"
 let lineCount = 0;
+let callSpeakers = new Map(); // names given to this call's voices in the Calls window ("Speaker 1" -> "Andrew, Volt")
 let mainKeys = { found: false, deepgram: false, anthropic: false };
 let editingKeys = false;
 let noticeTimer = 0;
@@ -293,15 +294,25 @@ function watchCallSound(level) {
 function addLine({ at, speaker, text, mine = false }) {
   const t = String(text || '').trim();
   if (!call || !t) return;
+  const when = at || Date.now();
+  // The call's file keeps each line as heard; the map and "Last heard" get the name given to that voice.
+  saveToCall((id) => sawApp.calls.appendLines(id, [{ at: when, speaker, text: t, mine }]));
+  const who = callSpeakers.get(speaker) || speaker;
   lineCount += 1;
-  heard.push({ speaker, text: t, mine });
+  heard.push({ speaker: who, text: t, mine });
   if (heard.length > 4) heard.splice(0, heard.length - 4);
-  const line = { at: at || Date.now(), speaker, text: t };
+  const line = { at: when, speaker: who, text: t };
   recent.push(line);
   if (recent.length > 12) recent.splice(0, recent.length - 12);
   mapSession?.addLine(line);
   renderHeard();
   render();
+}
+
+/** Something for this call's file (made at Start), in the order asked. */
+function saveToCall(fn, c = call) {
+  if (!c?.record) return Promise.resolve();
+  return c.record.then((r) => (r ? fn(r.id) : null)).catch(() => {});
 }
 
 function onPipelineEvent(ev) {
@@ -445,6 +456,7 @@ async function feed(next = {}) {
   if (target && target.mapId === mapId && target.sessionId === sessionId) return;
   const old = mapSession;
   const before = target;
+  const from = Date.now();
   const m = newMapSession({ mapId, sessionId, title, keep });
   mapSession = m;
   target = { mapId, sessionId, title };
@@ -468,6 +480,11 @@ async function feed(next = {}) {
       render();
       return;
     }
+  }
+  // The call's file keeps where its lines went from now on (not when the switch failed: it returned above).
+  if (mapSession === m) {
+    const place = { mapId, sessionId, title: target.title, from };
+    saveToCall((id) => sawApp.calls.addFeed(id, place));
   }
   // The place it left: its last lines and its boundary, in the background.
   if (old && old !== mapSession) track(old.finish().catch(() => {}));
@@ -616,6 +633,7 @@ function callView() {
     host: c.host || 'desktop app',
     discussionId: call ? target?.sessionId || '' : c.discussionId || '',
     mapId: call ? target?.mapId || '' : c.mapId || '',
+    callId: call ? call.id || '' : c.callId || '',
     doc: null,
     notes: false,
     transcript: false,
@@ -684,6 +702,13 @@ async function start() {
     }
     pipeline = p;
     call.status = 'listening';
+    // The call as a file of its own (the Calls window): its lines and the maps it feeds go in as they come.
+    callSpeakers = new Map();
+    const made = call;
+    made.record = sawApp.calls.create({ startedAt, host: made.host }).then((r) => {
+      made.id = r?.id || '';
+      return r;
+    }).catch(() => null);
     // Smile & Wave open too, and playing the call as well: you would hear it twice.
     if (play && (await sawApp.mainAppRunning?.().catch(() => false))) {
       showNotice('Smile & Wave is open too. If you hear the call twice, stop it there or quit it (right-click its icon by the clock ▸ Quit).', 25000);
@@ -726,7 +751,12 @@ async function stopCall(reason, message) {
   clearInterval(timerId);
   if (p) await p.stop().catch(() => {});
   await stopMic();
-  if (call) lastCall = { startedAt: call.startedAt, endedAt: Date.now(), host: call.host, discussionId: target?.sessionId || '', mapId: target?.mapId || '' };
+  if (call) {
+    lastCall = { startedAt: call.startedAt, endedAt: Date.now(), host: call.host, discussionId: target?.sessionId || '', mapId: target?.mapId || '', callId: call.id || '' };
+    const { endedAt } = lastCall;
+    // The call's file: it ended now, and its feed with it (quitting waits for this).
+    track(saveToCall((id) => sawApp.calls.end(id, endedAt)));
+  }
   call = null;
   reportState();
   if (reason === 'error' && message) showError(message);
@@ -793,6 +823,11 @@ function wire() {
   $('stopBtn').addEventListener('click', () => stop('user'));
   $('openMap').addEventListener('click', () => sawApp.openMap());
   $('importMap').addEventListener('click', importMap);
+  $('openCalls').addEventListener('click', () => sawApp.openCalls(call?.id ? { callId: call.id } : lastCall?.callId ? { callId: lastCall.callId } : {}));
+  // Names given to this call's voices in the Calls window: the map uses them from the next line on.
+  sawApp.calls.onChanged((c) => {
+    if (call?.id && c?.id === call.id && c.speakers) callSpeakers = new Map(Object.entries(c.speakers));
+  });
   sawApp.maps.onIndex((i) => {
     library = i || library;
     render();

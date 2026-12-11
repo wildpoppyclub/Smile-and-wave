@@ -456,6 +456,20 @@ export function createLibrary({ connect, view, pin, saveMap, toast }) {
     viewSig = sig;
     storage()?.session?.set({ mapView: v }).catch(() => {});
     $('renameSession').disabled = !d;
+    linkCall(v.mapId, v.sessionId);
+  }
+
+  // The call that fed the session shown (the newest, when there were several): a link to it.
+  let linkSeq = 0;
+  async function linkCall(mapId, sessionId) {
+    const mine = ++linkSeq;
+    const b = $('sessionCall');
+    let found = null;
+    if (mapId && sessionId) found = (await window.sawApp?.calls?.forSession?.(mapId, sessionId).catch(() => []))?.[0] || null;
+    if (mine !== linkSeq) return;
+    b.hidden = !found;
+    b.dataset.call = found?.id || '';
+    b.title = found ? 'Open the call that fed this session: its transcript and speakers' : '';
   }
 
   // ---------- wiring ----------
@@ -546,8 +560,21 @@ export function createLibrary({ connect, view, pin, saveMap, toast }) {
       }
     });
     // From anywhere (Ctrl+Alt+K, registered by the app): the switcher.
-    window.sawApp?.onMapCommand?.((c) => {
+    window.sawApp?.onMapCommand?.(async (c) => {
       if (c?.type === 'switcher') openSwitcher();
+      // From the Calls window: a map's session to look at. It doesn't move a call's feed.
+      else if (c?.type === 'session' && entry(c.mapId)) {
+        if (st.mapId !== c.mapId) await show(c.mapId, { feedCall: false });
+        if (st.mapId === c.mapId && c.sessionId) pin(c.sessionId);
+      }
+    });
+    // A call's feeds change while it runs: the link to the session's call follows.
+    window.sawApp?.calls?.onChanged?.((c) => {
+      if (c?.feeds || c?.removed || c?.call) linkCall(st.mapId, view().discussionId || '');
+    });
+    $('sessionCall').addEventListener('click', () => {
+      const id = $('sessionCall').dataset.call;
+      if (id) window.sawApp?.openCalls?.({ callId: id });
     });
   }
 

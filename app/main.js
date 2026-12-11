@@ -22,6 +22,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { deleteElement, normalizeMap, removeDiscussion, renameDiscussion, renameElement, startDiscussion } from '../extension/lib/enterprise-map.js';
 import { mainAppKeyStatus, readMainAppKeys, readMainAppMap } from './main-app-keys.js';
 import { cleanName, isEmptyMap, MapLibrary } from './map-library.js';
+import { CallLibrary } from './call-library.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ORIGIN = 'app://smile';
@@ -57,6 +58,8 @@ let storePath = '';
 let saving = Promise.resolve();
 let library = null; // the maps (map-library.js)
 let mainAppMap = false; // whether the installed Smile & Wave has a map to bring in
+let calls = null; // the calls (call-library.js)
+let callsWin = null;
 
 // ---------------------------------------------------------------------------
 // Storage (API keys encrypted with the OS keychain via safeStorage)
@@ -265,6 +268,11 @@ async function setUpLibrary() {
   if (fresh && mainAppMap && !library.index.importedFromMainApp && (s.deepgramApiKey || s.anthropicApiKey)) {
     await importMainAppMap().catch((e) => console.warn('Could not bring in the Smile & Wave map:', e.message));
   }
+}
+
+/** The calls: one file each (call-library.js). Every change goes out to every window. */
+async function setUpCalls() {
+  calls = await new CallLibrary({ dir: path.join(app.getPath('userData'), 'calls'), onChange: (c) => broadcast('calls:changed', c) }).init();
 }
 
 /** The installed Smile & Wave's map, as a map of its own here: once, one import at a time. */
@@ -479,7 +487,7 @@ function openMap(opts = {}) {
     if (mapWin.isMinimized()) mapWin.restore();
     mapWin.show();
     mapWin.focus();
-    sendMapCommand(opts.command ? { type: opts.command } : null);
+    sendMapCommand(mapCommand(opts));
     return;
   }
   const saved = localStore.mapWindow;
@@ -502,7 +510,7 @@ function openMap(opts = {}) {
   });
   lockDown(mapWin);
   mapWin.loadURL(`${ORIGIN}/extension/map/map.html?only=map`);
-  sendMapCommand(opts.command ? { type: opts.command } : null);
+  sendMapCommand(mapCommand(opts));
   mapWin.on('close', () => {
     if (mapWin.isMaximized() || mapWin.isMinimized() || mapWin.isFullScreen()) return;
     const b = mapWin.getBounds();
@@ -529,9 +537,45 @@ function quitWhenDone() {
   }
   quitWhenIdle = true;
   sendCommand('stop');
-  for (const w of [controlWin, mapWin]) if (w && !w.isDestroyed()) w.hide();
+  for (const w of [controlWin, mapWin, callsWin]) if (w && !w.isDestroyed()) w.hide();
   clearTimeout(quitTimer);
   quitTimer = setTimeout(finalQuit, 60000);
+}
+
+// The calls, their own window (app/renderer/calls.html). With a call id: opens on that call.
+function openCalls(opts = {}) {
+  const id = typeof opts.callId === 'string' ? opts.callId : '';
+  if (callsWin && !callsWin.isDestroyed()) {
+    if (callsWin.isMinimized()) callsWin.restore();
+    callsWin.show();
+    callsWin.focus();
+    if (id) callsWin.webContents.send('calls:show', { id });
+    return;
+  }
+  callsWin = new BrowserWindow({
+    width: 1100,
+    height: 760,
+    ...offscreen(),
+    minWidth: 720,
+    minHeight: 480,
+    title: 'Calls · Smile & Wave Map',
+    ...windowIcon,
+    backgroundColor: palette().bg,
+    ...titleBar(40),
+    webPreferences: secureWebPreferences(),
+  });
+  lockDown(callsWin);
+  callsWin.loadURL(`${ORIGIN}/app/renderer/calls.html${id ? `?call=${encodeURIComponent(id)}` : ''}`);
+  callsWin.on('closed', () => {
+    callsWin = null;
+  });
+}
+
+/** What the map window is asked to do: its switcher, or one map's session (from the Calls window). */
+function mapCommand(opts) {
+  if (opts.command) return { type: opts.command };
+  if (typeof opts.mapId === 'string' && opts.mapId) return { type: 'session', mapId: opts.mapId, sessionId: typeof opts.sessionId === 'string' ? opts.sessionId : '' };
+  return null;
 }
 
 function showControl() {
@@ -554,7 +598,8 @@ function updateTray() {
       { label: running ? 'Stop' : 'Start', click: () => sendCommand('toggle') },
       { type: 'separator' },
       { label: 'Show Smile & Wave Map', click: showControl },
-      { label: 'Enterprise map', click: openMap },
+      { label: 'Enterprise map', click: () => openMap() },
+      { label: 'Calls', click: () => openCalls() },
       { type: 'separator' },
       { label: 'Quit', click: () => app.quit() },
     ]),
@@ -592,14 +637,23 @@ function registerIpc() {
   // "Settings" anywhere means this app's one window, where the keys are.
   ipcMain.handle('app:open-settings', () => showControl());
   ipcMain.handle('app:show', () => showControl());
-  ipcMain.handle('app:open-map', (_e, opts) => {
-    openMap(opts && typeof opts === 'object' ? opts : {});
+  ipcMain.handle('app:open-map', async (_e, opts) => {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    // From the Calls window: that map becomes the active one (the map window follows it the way it
+    // follows another window's choice, without moving a call's feed), then that session is asked for.
+    if (typeof o.mapId === 'string' && library.entry(o.mapId) && library.active !== o.mapId) {
+      await library.setActive(o.mapId);
+      sendIndex();
+    }
+    openMap(o);
     return { ok: true };
   });
   ipcMain.handle('app:relay', () => {});
   ipcMain.handle('app:session-state', (_e, state) => {
     sessionState = state && typeof state === 'object' ? state : null;
     updateTray();
+    // The control window was reloaded or crashed mid-call: a call still marked live ends at its last line.
+    if (!sessionState?.running && !sessionState?.busy) calls?.endLive().catch(() => {});
     if (quitWhenIdle && !sessionState?.busy) finalQuit();
   });
   ipcMain.handle('app:show-captions', () => {});
@@ -683,6 +737,30 @@ function registerIpc() {
     return library.active;
   });
   ipcMain.handle('maps:import-main-app', () => importMainAppMap().catch((e) => ({ ok: false, error: e.message })));
+
+  // The calls (call-library.js). The library itself sends every change out as calls:changed.
+  const callKey = (id) => String(id || '');
+  ipcMain.handle('calls:list', () => calls.list());
+  ipcMain.handle('calls:get', (_e, id) => calls.get(callKey(id)));
+  ipcMain.handle('calls:for', (_e, mapId, sessionId) => calls.callsFor(String(mapId || ''), String(sessionId || '')));
+  ipcMain.handle('calls:create', (_e, o) => calls.create(o && typeof o === 'object' ? o : {}));
+  ipcMain.handle('calls:append', async (_e, id, lines) => (await calls.appendLines(callKey(id), Array.isArray(lines) ? lines : [])).length);
+  ipcMain.handle('calls:add-feed', (_e, id, feed) => calls.addFeed(callKey(id), feed && typeof feed === 'object' ? feed : {}));
+  ipcMain.handle('calls:end', (_e, id, at) => calls.end(callKey(id), Number(at) || 0));
+  ipcMain.handle('calls:update', (_e, id, patch) => calls.update(callKey(id), patch && typeof patch === 'object' ? patch : {}));
+  ipcMain.handle('calls:remove', async (_e, id) => {
+    const e = calls.entry(callKey(id));
+    if (e && !e.endedAt) return { ok: false, error: 'The call is still on. Stop it first.' };
+    try {
+      return { ok: await calls.remove(callKey(id)) };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+  ipcMain.handle('app:open-calls', (_e, opts) => {
+    openCalls(opts && typeof opts === 'object' ? opts : {});
+    return { ok: true };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -695,6 +773,7 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     await loadStore();
     await setUpLibrary();
+    await setUpCalls().catch((e) => console.error('Could not open the calls:', e.message));
     protocol.handle('app', serveApp);
     protocol.handle('https', handleHttps);
     session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'media' || permission === 'clipboard-sanitized-write'));
@@ -719,7 +798,7 @@ if (!app.requestSingleInstanceLock()) {
     globalShortcut.unregisterAll();
     if (flushed || !library) return;
     e.preventDefault();
-    library.flush().catch(() => {}).finally(() => {
+    Promise.all([library.flush(), calls?.flush()]).catch(() => {}).finally(() => {
       flushed = true;
       app.quit();
     });

@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Calls · Smile &amp; Wave Map</title>
+    <link rel="stylesheet" href="/extension/ui/base.css" />
+    <link rel="stylesheet" href="calls.css" />
+    <script src="chrome-bridge.js"></script>
+    <script type="module" src="calls.js"></script>
+  </head>
+  <body>
+    <header class="titlebar">
+      <svg class="mark" viewBox="10 12 108 108" aria-hidden="true"><defs><clipPath id="saw-mark-c"><path d="M14 120 V119 C14 98 36 87 64 87 C92 87 114 98 114 119 V120 Z"/></clipPath></defs> <path d="M14 120 V119 C14 98 36 87 64 87 C92 87 114 98 114 119 V120 Z" fill="#8e929b"/> <g clip-path="url(#saw-mark-c)"> <path d="M50.5 87 L64 115 L77.5 87 Z" fill="#f4f4f6"/> <path d="M60.2 88 H67.8 L69.4 106 L64 112 L58.6 106 Z" fill="#3ddc97"/> </g> <circle cx="64" cy="48" r="31" fill="#ffd23f"/> <ellipse cx="53" cy="41" rx="4.6" ry="7.4" fill="#18181b"/> <ellipse cx="75" cy="41" rx="4.6" ry="7.4" fill="#18181b"/> <path d="M44 54 Q64 79 84 54" fill="none" stroke="#18181b" stroke-width="6.4" stroke-linecap="round"/></svg>
+      <h1 class="appname">Calls</h1>
+      <span class="spacer"></span>
+    </header>
+
+    <div class="layout">
+      <!-- Every call, newest first. -->
+      <nav class="side" aria-label="Calls">
+        <div class="search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>
+          <input type="search" id="search" placeholder="Search calls" aria-label="Search calls" autocomplete="off" spellcheck="false" />
+        </div>
+        <ul id="list" class="list" aria-label="Calls, newest first"></ul>
+        <p id="listEmpty" class="list-empty" hidden></p>
+      </nav>
+
+      <!-- The call picked on the left. -->
+      <main class="main">
+        <div id="detail" class="detail">
+          <div id="empty" class="empty" hidden>
+            <h2 id="emptyTitle">No calls yet</h2>
+            <p id="emptyText"></p>
+          </div>
+
+          <article id="call" class="page" aria-labelledby="title" hidden>
+            <header class="call-head">
+              <div class="title-row">
+                <input type="text" id="title" class="title-input" maxlength="120" spellcheck="false" autocomplete="off" aria-label="Title of this call" title="Rename: type, then press Enter" />
+                <button type="button" id="deleteBtn" class="btn btn-ghost btn-small">Delete</button>
+              </div>
+              <p class="meta">
+                <span id="liveBadge" class="live-badge" hidden><span class="dot live"></span>Live</span>
+                <span id="when"></span>
+                <span id="length" class="length"></span>
+              </p>
+              <div id="confirm" class="confirm" role="alertdialog" aria-labelledby="confirmText" hidden>
+                <p id="confirmText">Delete this call and its transcript?</p>
+                <button type="button" id="confirmDelete" class="btn btn-danger btn-small">Delete</button>
+                <button type="button" id="cancelDelete" class="btn btn-ghost btn-small">Cancel</button>
+              </div>
+              <p id="msg" class="msg error" role="alert" hidden></p>
+            </header>
+
+            <section class="section" aria-labelledby="speakersTitle">
+              <h3 id="speakersTitle">Speakers</h3>
+              <div id="speakers" class="speakers"></div>
+              <p id="speakersEmpty" class="none" hidden></p>
+              <p id="speakersNote" class="note" hidden>The map uses these names from now on.</p>
+            </section>
+
+            <section class="section" aria-labelledby="fedTitle">
+              <h3 id="fedTitle">Fed</h3>
+              <ul id="feeds" class="feeds"></ul>
+              <p id="feedsEmpty" class="none" hidden></p>
+            </section>
+
+            <section class="section" aria-labelledby="transcriptTitle">
+              <h3 id="transcriptTitle">Transcript</h3>
+              <ol id="transcript" class="transcript"></ol>
+              <p id="transcriptEmpty" class="none" hidden></p>
+            </section>
+          </article>
+        </div>
+        <button type="button" id="follow" class="btn btn-secondary btn-small follow" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14m0 0-5-5m5 5 5-5"/></svg>Follow the call
+        </button>
+      </main>
+    </div>
+  </body>
+</html>

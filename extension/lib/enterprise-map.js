@@ -276,6 +276,8 @@ export function startDiscussion(map, { id, title = '', host = '', startedAt = Da
   d.host = clean(host, 120) || d.host;
   d.startedAt = startedAt;
   d.endedAt = 0;
+  // A new version of the map: a reply streaming in for another session sees the change and merges into it.
+  m.updatedAt = Math.max(Date.now(), (m.updatedAt || 0) + 1);
   return m;
 }
 
@@ -283,6 +285,7 @@ export function endDiscussion(map, id, at = Date.now()) {
   const m = structuredClone(normalizeMap(map));
   const d = m.discussions.find((x) => x.id === id);
   if (d) d.endedAt = at;
+  m.updatedAt = Math.max(Date.now(), (m.updatedAt || 0) + 1);
   return m;
 }
 

@@ -14,7 +14,6 @@
 import {
   LABELS, EXTERNAL_KINDS,
   normalizeMap, indexMap, boundaryOf, mapStats, statsLine, removeDiscussion,
-  renameElement, deleteElement,
 } from '../lib/enterprise-map.js';
 import { SETTINGS_KEY, normalizeSettings } from '../lib/settings.js';
 import { layoutOrg, outlineAround, edgeAnchor, nodeLabel, boundsOf } from './map-layout.js';
@@ -860,27 +859,31 @@ function details(ctx) {
         : h('button', { type: 'button', class: 'btn btn-ghost btn-small', 'data-el-act': 'remove', 'data-el-id': id }, 'Remove')) : null);
 }
 
-/** Map-only: rename or remove an element by hand (between calls or during one). */
+/**
+ * Map-only: rename or remove an element by hand (between calls or during one). The change is made
+ * by the main process on the newest copy of the map (sawApp.maps.edit), never from this window's copy.
+ */
 async function elementAction(kind, id) {
   const item = indexMap(state.map).get(id);
-  if (!item || !source?.saveMap) return;
+  const edit = window.sawApp?.maps?.edit;
+  const mapId = library?.mapId();
+  if (!item || !edit || !mapId) return;
   try {
     if (kind === 'rename') {
       const name = await library.askName({ title: 'Rename', value: item.name || '', ok: 'Rename' });
       if (!name) return;
-      const next = renameElement(state.map, id, name);
-      if (next) { await source.saveMap(next); state.map = normalizeMap(next); }
+      const r = await edit(mapId, { kind: 'rename-element', id, name });
+      if (!r?.ok && !r?.unchanged) toast(r?.error || 'Couldn’t rename it.');
     } else if (kind === 'remove') {
       state.confirmRemove = id;
       setTimeout(() => { if (state.confirmRemove === id) { state.confirmRemove = null; render(); } }, 6000);
     } else if (kind === 'remove-confirm') {
       state.confirmRemove = null;
-      const next = deleteElement(state.map, id);
-      if (!next) { toast('Remove what belongs to it first.'); render(); return; }
-      await source.saveMap(next);
-      state.map = normalizeMap(next);
-      state.selected = null;
-      toast(`“${item.name}” is off the map.`);
+      const r = await edit(mapId, { kind: 'delete-element', id });
+      if (r?.ok) {
+        state.selected = null;
+        toast(`“${item.name}” is off the map.`);
+      } else toast(r?.unchanged ? 'Remove what belongs to it first.' : r?.error || 'Couldn’t remove it.');
     }
   } catch (err) {
     toast(`Couldn’t change the map: ${err?.message || err}`);
@@ -1017,6 +1020,17 @@ async function saveText(filename, text, mime) {
 }
 
 async function deleteDiscussion(id) {
+  if (library) {
+    // Map-only: made by the main process on the newest copy of the map.
+    state.confirmDelete = null;
+    const r = await window.sawApp.maps.edit(library.mapId(), { kind: 'delete-session', id }).catch((e) => ({ ok: false, error: e?.message || String(e) }));
+    if (r?.ok) {
+      if (state.pinned === id) state.pinned = null;
+      toast('Session deleted');
+    } else toast(`Could not delete: ${r?.error || 'unknown error'}`);
+    render();
+    return;
+  }
   const next = removeDiscussion(state.map, id);
   state.confirmDelete = null;
   if (state.pinned === id) state.pinned = null;

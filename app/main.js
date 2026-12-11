@@ -16,10 +16,10 @@
 
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, safeStorage, screen, session, shell, systemPreferences, Tray } from 'electron';
 import { existsSync } from 'node:fs';
-import { mkdir, open, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { normalizeMap } from '../extension/lib/enterprise-map.js';
+import { deleteElement, normalizeMap, removeDiscussion, renameDiscussion, renameElement, startDiscussion } from '../extension/lib/enterprise-map.js';
 import { mainAppKeyStatus, readMainAppKeys, readMainAppMap } from './main-app-keys.js';
 import { cleanName, isEmptyMap, MapLibrary } from './map-library.js';
 
@@ -84,10 +84,35 @@ function reveal(v) {
   return typeof v === 'string' ? v : '';
 }
 
+/** Replace a file in one step (a temporary file, then a rename), retried while Windows holds it. */
+async function replaceFile(file, data) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  await writeFile(tmp, data, { mode: 0o600, flush: true });
+  for (let i = 0; ; i += 1) {
+    try {
+      await rename(tmp, file);
+      return;
+    } catch (e) {
+      if (!['EPERM', 'EBUSY', 'EACCES'].includes(e?.code) || i >= 9) {
+        await rm(tmp, { force: true }).catch(() => {});
+        throw e;
+      }
+      await new Promise((r) => setTimeout(r, 40 * 2 ** Math.min(i, 5)));
+    }
+  }
+}
+
 async function loadStore() {
   storePath = path.join(app.getPath('userData'), 'smile-and-wave-map.json');
+  let text = null;
   try {
-    const raw = JSON.parse(await readFile(storePath, 'utf8'));
+    text = await readFile(storePath, 'utf8');
+  } catch {
+    text = null; // first run
+  }
+  try {
+    if (text === null) throw Object.assign(new Error('none'), { none: true });
+    const raw = JSON.parse(text);
     const s = raw.local?.settings;
     if (s) {
       for (const f of SECRET_FIELDS) {
@@ -95,8 +120,10 @@ async function loadStore() {
       }
     }
     localStore = raw.local || {};
-  } catch {
+  } catch (e) {
     localStore = {};
+    // A settings file that can't be read is kept aside, never overwritten: keys and the first version's map stay recoverable.
+    if (!e?.none) await rename(storePath, `${storePath}.unreadable-${Date.now()}`).catch(() => {});
   }
 }
 
@@ -108,7 +135,7 @@ function persistStore() {
   }
   saving = saving
     .then(() => mkdir(path.dirname(storePath), { recursive: true }))
-    .then(() => writeFile(storePath, JSON.stringify({ version: 1, local: copy }, null, 2), { mode: 0o600 }))
+    .then(() => replaceFile(storePath, JSON.stringify({ version: 1, local: copy }, null, 2)))
     .catch((e) => console.error('Could not save settings:', e.message));
   return saving;
 }
@@ -229,7 +256,7 @@ async function setUpLibrary() {
     // From the first version: its one map becomes the first map of the library.
     const old = localStore.enterpriseMap;
     if (old && !isEmptyMap(old)) await library.create({ name: nameFromMap(old, 'My map'), map: old });
-    else await library.create({ name: 'My map' });
+    else await library.create({ name: 'My map', auto: true });
   }
   mainAppMap = Boolean(await readMainAppMap(mainAppDir()).catch(() => null));
   // Someone who already uses this app (keys copied or pasted in the first version) gets the
@@ -240,18 +267,54 @@ async function setUpLibrary() {
   }
 }
 
-/** The installed Smile & Wave's map, as a map of its own here (once). */
-async function importMainAppMap() {
-  const map = await readMainAppMap(mainAppDir());
-  if (!map) return { ok: false, error: 'Smile & Wave has no map to bring in.' };
-  const before = library.active;
-  const wasEmpty = before && isEmptyMap((await library.get(before))?.map);
-  const entry = await library.create({ name: nameFromMap(map, 'Map from Smile & Wave'), map });
-  await library.markImported();
-  // An empty map nobody used yet makes way for it.
-  if (wasEmpty && before !== entry.id && !sessionState?.running) await library.remove(before);
+/** The installed Smile & Wave's map, as a map of its own here: once, one import at a time. */
+let importing = null;
+function importMainAppMap() {
+  importing ||= (async () => {
+    if (library.index.importedFromMainApp) return { ok: false, error: 'Your map from Smile & Wave is already here.' };
+    const map = await readMainAppMap(mainAppDir());
+    if (!map || isEmptyMap(normalizeMap(map))) return { ok: false, error: 'Smile & Wave has no map this version can bring in.' };
+    const before = library.active;
+    // Only the empty "My map" the app made by itself makes way for it, never a map you made or named.
+    const auto = Boolean(library.entry(before)?.auto) && isEmptyMap((await library.get(before).catch(() => null))?.map ?? { version: 0 });
+    const entry = await library.create({ name: nameFromMap(map, 'Map from Smile & Wave'), map });
+    await library.markImported();
+    const fed = sessionState?.running && sessionState.mapId === before;
+    if (auto && before !== entry.id && !fed) await library.remove(before).catch(() => {});
+    sendIndex();
+    return { ok: true, entry };
+  })().finally(() => {
+    importing = null;
+  });
+  return importing;
+}
+
+// Changes made in the map window are applied here, to the newest copy of the map, in one step:
+// a reply streaming in for the call sees the new version and merges into it.
+const EDITS = {
+  'new-session': (map, o) => (map.discussions.some((d) => d.id === o.id) ? null : startDiscussion(map, { id: String(o.id || ''), title: o.title, startedAt: Date.now() })),
+  'rename-session': (map, o) => renameDiscussion(map, String(o.id || ''), o.title),
+  'delete-session': (map, o) => removeDiscussion(map, String(o.id || '')),
+  'rename-element': (map, o) => renameElement(map, String(o.id || ''), o.name),
+  'delete-element': (map, o) => deleteElement(map, String(o.id || '')),
+};
+
+async function editMap(id, op) {
+  const fn = EDITS[op?.kind];
+  if (!fn) return { ok: false, error: 'That change isn’t known here.' };
+  if (op.kind === 'new-session' && !/^s-[a-z0-9]{4,20}$/.test(String(op.id || ''))) return { ok: false, error: 'Not a session id.' };
+  if (op.kind === 'delete-session' && sessionState?.running && sessionState.mapId === id && sessionState.sessionId === op.id) {
+    return { ok: false, error: 'The call is drawing into this session. Switch to another session first.' };
+  }
+  const rec = await library.get(id); // throws when the map can't be read: nothing is changed then
+  if (!rec) return { ok: false, error: 'That map is gone.' };
+  const next = fn(rec.map, op);
+  if (!next) return { ok: false, unchanged: true };
+  next.updatedAt = Math.max(Date.now(), (rec.map.updatedAt || 0) + 1);
+  await library.save(id, next);
+  broadcast('maps:changed', { id, entry: library.entry(id), map: (await library.get(id))?.map || null });
   sendIndex();
-  return { ok: true, entry };
+  return { ok: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -392,16 +455,14 @@ function createControlWindow() {
   controlWin.loadURL(`${ORIGIN}/app/renderer/map-only.html`);
   controlWin.once('ready-to-show', () => controlWin.show());
   controlWin.on('close', (e) => {
+    if (quitting) return;
+    e.preventDefault();
     // Closing the window while listening keeps the call mapped (the tray icon has Stop and Quit).
-    if (!quitting && sessionState?.running) {
-      e.preventDefault();
+    if (sessionState?.running) {
       controlWin.hide();
       return;
     }
-    if (!quitting) {
-      quitting = true;
-      app.quit();
-    }
+    quitWhenDone();
   });
 }
 
@@ -452,6 +513,27 @@ function openMap(opts = {}) {
   });
 }
 
+// Quitting waits (up to a minute) for the map's last update: a call that just stopped, or a
+// session left mid-call, is still being finished. The windows go at once; the app a moment later.
+let quitWhenIdle = false;
+let quitTimer = null;
+function finalQuit() {
+  clearTimeout(quitTimer);
+  quitting = true;
+  app.quit();
+}
+function quitWhenDone() {
+  if (!sessionState?.busy) {
+    finalQuit();
+    return;
+  }
+  quitWhenIdle = true;
+  sendCommand('stop');
+  for (const w of [controlWin, mapWin]) if (w && !w.isDestroyed()) w.hide();
+  clearTimeout(quitTimer);
+  quitTimer = setTimeout(finalQuit, 60000);
+}
+
 function showControl() {
   if (!controlWin || controlWin.isDestroyed()) createControlWindow();
   if (controlWin.isMinimized()) controlWin.restore();
@@ -474,7 +556,7 @@ function updateTray() {
       { label: 'Show Smile & Wave Map', click: showControl },
       { label: 'Enterprise map', click: openMap },
       { type: 'separator' },
-      { label: 'Quit', click: () => { quitting = true; app.quit(); } },
+      { label: 'Quit', click: () => app.quit() },
     ]),
   );
 }
@@ -516,8 +598,9 @@ function registerIpc() {
   });
   ipcMain.handle('app:relay', () => {});
   ipcMain.handle('app:session-state', (_e, state) => {
-    sessionState = state;
+    sessionState = state && typeof state === 'object' ? state : null;
     updateTray();
+    if (quitWhenIdle && !sessionState?.busy) finalQuit();
   });
   ipcMain.handle('app:show-captions', () => {});
   ipcMain.handle('app:reply', () => {});
@@ -583,10 +666,17 @@ function registerIpc() {
     return entry;
   });
   ipcMain.handle('maps:remove', async (_e, id) => {
-    const ok = await library.remove(String(id || ''));
-    sendIndex();
-    return ok;
+    const key = String(id || '');
+    if (sessionState?.running && sessionState.mapId === key) return { ok: false, error: 'The call is drawing on this map. Switch to another map first.' };
+    try {
+      const ok = await library.remove(key);
+      sendIndex();
+      return { ok };
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
   });
+  ipcMain.handle('maps:edit', (_e, id, op) => editMap(String(id || ''), op && typeof op === 'object' ? op : {}).catch((e) => ({ ok: false, error: e.message })));
   ipcMain.handle('maps:set-active', async (_e, id) => {
     await library.setActive(String(id || ''));
     sendIndex();
@@ -618,9 +708,10 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on('activate', showControl);
-  app.on('before-quit', () => {
-    quitting = true;
-    sendCommand('stop');
+  app.on('before-quit', (e) => {
+    if (quitting) return;
+    e.preventDefault();
+    quitWhenDone();
   });
   // Maps still being written finish before the app goes.
   let flushed = false;

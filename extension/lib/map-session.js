@@ -225,23 +225,39 @@ export class MapSession {
       return;
     }
     // Merge into the stored map, not our copy: the map window may have changed it.
-    const current = this.withCall(normalizeMap(await this.store.load()));
     const at = this.now();
-    // Merged from the map as it was before the reply, the whole reply lands exactly
-    // as if nothing had streamed in, unless something else wrote the map meanwhile.
-    const untouched = part.base && part.savedAt && current.updatedAt === part.savedAt;
-    const fromBase = part.base ? applyUpdate(part.base, update, { discussionId: this.id, at }) : null;
-    const merged = untouched ? fromBase : applyUpdate(current, update, { discussionId: this.id, at });
-    const { map } = merged;
-    const { changes } = fromBase || merged; // what the reply added, even when parts of it were shown already
-    const d = map.discussions.find((x) => x.id === this.id);
-    if (d) {
-      d.lines = this.lineCount;
-      if (part.savedAt && !untouched) d.updates = Math.min(d.updates, part.baseUpdates + 1); // one reply, one update
+    let map;
+    let changes;
+    try {
+      const current = this.withCall(normalizeMap(await this.store.load()));
+      // Merged from the map as it was before the reply, the whole reply lands exactly
+      // as if nothing had streamed in, unless something else wrote the map meanwhile.
+      const untouched = part.base && part.savedAt && current.updatedAt === part.savedAt;
+      const fromBase = part.base ? applyUpdate(part.base, update, { discussionId: this.id, at }) : null;
+      const merged = untouched ? fromBase : applyUpdate(current, update, { discussionId: this.id, at });
+      map = merged.map;
+      changes = (fromBase || merged).changes; // what the reply added, even when parts of it were shown already
+      const d = map.discussions.find((x) => x.id === this.id);
+      if (d) {
+        d.lines = this.lineCount;
+        if (part.savedAt && !untouched) d.updates = Math.min(d.updates, part.baseUpdates + 1); // one reply, one update
+      }
+      await this.store.save(map);
+    } catch (err) {
+      // The map couldn't be read or saved (another program held its file): nothing is merged,
+      // and these lines and requests are tried once more with the next update.
+      this.failures += 1;
+      this.fresh.unshift(...batch.filter((l) => (l.tries += 1) < 2));
+      for (const a of asks) {
+        a.tries += 1;
+        if (a.tries < 2) this.settle([a], 'queued');
+        else this.settle([a], 'failed', 'The map couldn’t be saved.');
+      }
+      if (!this.stopped) this.report('error', `Couldn’t save the map: ${err?.message || err}`);
+      return;
     }
     this.map = map;
     this.docMap = map;
-    await this.store.save(map);
     if (this.stopped) return;
     this.lastChanges = { ...changes, at };
     const changed = (changes.added?.length || 0) + (changes.touched?.length || 0) + (changes.removed?.length || 0);

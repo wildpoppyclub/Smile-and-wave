@@ -369,6 +369,29 @@ let target = null; // { mapId, sessionId, title } what the call feeds now
 const callSessions = new Map(); // mapId -> this call's own session in that map
 let recent = []; // the last lines, both sides: context for a session that takes over
 const askedIds = new Set(); // "Ask the map" requests already taken
+let finishing = 0; // maps still getting their last update (a stopped call, a session left mid-call, a request)
+
+/** What the main process needs to know: quitting waits while anything is still being finished. */
+let reported = '';
+function reportState() {
+  const s = { running: Boolean(pipeline), busy: Boolean(pipeline) || busy || finishing > 0, mapId: target?.mapId || '', sessionId: target?.sessionId || '' };
+  const sig = JSON.stringify(s);
+  if (sig === reported) return;
+  reported = sig;
+  sawApp.sessionState(s);
+}
+
+/** Count something being finished while it runs. */
+async function track(promise) {
+  finishing += 1;
+  reportState();
+  try {
+    return await promise;
+  } finally {
+    finishing -= 1;
+    reportState();
+  }
+}
 const offlineAsks = []; // requests answered between calls, and how they went
 let offlineChain = Promise.resolve();
 
@@ -421,6 +444,7 @@ async function feed(next = {}) {
   }
   if (target && target.mapId === mapId && target.sessionId === sessionId) return;
   const old = mapSession;
+  const before = target;
   const m = newMapSession({ mapId, sessionId, title, keep });
   mapSession = m;
   target = { mapId, sessionId, title };
@@ -433,10 +457,20 @@ async function feed(next = {}) {
       target.title = m.map.discussions.find((d) => d.id === sessionId)?.title || title;
     }
   } catch (e) {
-    if (mapSession === m) mapState = { state: 'error', message: `Couldn’t switch the map: ${e.message}`, stats: null };
+    // The switch didn't happen: the call goes on feeding where it was, with the lines said meanwhile.
+    if (mapSession === m) {
+      m.stop();
+      mapSession = old;
+      target = before;
+      if (!next.sessionId && callSessions.get(mapId) === sessionId && !old) callSessions.delete(mapId);
+      for (const l of m.fresh.splice(0)) old?.addLine(l);
+      showNotice(`Couldn’t switch to that map: ${e.message}. The call is still drawing where it was.`, 20000);
+      render();
+      return;
+    }
   }
   // The place it left: its last lines and its boundary, in the background.
-  if (old) old.finish().catch(() => {});
+  if (old && old !== mapSession) track(old.finish().catch(() => {}));
   render();
 }
 
@@ -479,7 +513,11 @@ function askBetweenCalls(a) {
   offlineChain = offlineChain.then(() => runOfflineAsk(a, entry)).catch(() => {});
 }
 
-async function runOfflineAsk(a, entry) {
+function runOfflineAsk(a, entry) {
+  return track(answerOffline(a, entry));
+}
+
+async function answerOffline(a, entry) {
   const fail = (note) => {
     entry.status = 'failed';
     entry.note = note;
@@ -488,7 +526,7 @@ async function runOfflineAsk(a, entry) {
   settings = await loadSettings();
   if (!settings.anthropicApiKey) return fail('Add your Claude key first.');
   const got = await sawApp.maps.get(a.mapId).catch(() => null);
-  if (!got) return fail('That map is gone.');
+  if (!got) return fail('Couldn’t open that map. Nothing was changed.');
   let base = normalizeMap(got.map);
   let discId = a.discussionId && base.discussions.some((d) => d.id === a.discussionId) ? a.discussionId : '';
   let made = null;
@@ -507,7 +545,9 @@ async function runOfflineAsk(a, entry) {
   if (error) return fail(error.message);
   if (refusal) return fail('Claude declined this request.');
   // Merged into the map as it is now (it may have changed meanwhile).
-  let current = normalizeMap((await sawApp.maps.get(a.mapId).catch(() => null))?.map);
+  const again = await sawApp.maps.get(a.mapId).catch(() => null);
+  if (!again) return fail('Couldn’t read the map to add the answer. Nothing was changed.');
+  let current = normalizeMap(again.map);
   if (made && !current.discussions.some((d) => d.id === discId)) current = startDiscussion(current, made);
   const at = Date.now();
   const { map: next, changes } = applyUpdate(current, update, { discussionId: discId, at });
@@ -649,7 +689,7 @@ async function start() {
       showNotice('Smile & Wave is open too. If you hear the call twice, stop it there or quit it (right-click its icon by the clock ▸ Quit).', 25000);
     }
     lastCall = null;
-    sawApp.sessionState({ running: true });
+    reportState();
     clearInterval(timerId);
     timerId = setInterval(renderTimer, 1000);
     // The map shown in the map window. A session made there for this call (named, nothing in it
@@ -671,6 +711,16 @@ async function start() {
 }
 
 async function stop(reason = 'user', message = '') {
+  finishing += 1; // busy until the map's last update is in (quitting waits for it)
+  try {
+    await stopCall(reason, message);
+  } finally {
+    finishing -= 1;
+    reportState();
+  }
+}
+
+async function stopCall(reason, message) {
   const p = pipeline;
   pipeline = null;
   clearInterval(timerId);
@@ -678,7 +728,7 @@ async function stop(reason = 'user', message = '') {
   await stopMic();
   if (call) lastCall = { startedAt: call.startedAt, endedAt: Date.now(), host: call.host, discussionId: target?.sessionId || '', mapId: target?.mapId || '' };
   call = null;
-  sawApp.sessionState({ running: false });
+  reportState();
   if (reason === 'error' && message) showError(message);
   render();
   await finishMap(); // the last update: what was said since the one before, and the session's boundary
@@ -711,6 +761,7 @@ function renderHeard() {
 
 function render() {
   mirrorCall();
+  reportState();
   renderKeys();
   renderMap();
   const running = Boolean(pipeline);

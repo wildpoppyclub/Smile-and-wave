@@ -14,7 +14,7 @@
 // Everything named here was typed by the user or written by Claude from other
 // people's words: text goes in through textContent only (dom.js).
 
-import { MAP_ASKS_KEY, MAP_LIVE_KEY, normalizeMap, renameDiscussion, startDiscussion } from '../lib/enterprise-map.js';
+import { MAP_LIVE_KEY, normalizeMap } from '../lib/enterprise-map.js';
 import { loadSettings } from '../lib/settings.js';
 import { h, plain } from './dom.js';
 import { postAsks } from './workspace-source.js';
@@ -46,8 +46,12 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 // One listener for map changes from the main process, handed to the source on show.
 let mapChangeSink = null;
 
-/** One map of the library as a workspace source (see workspace-source.js for the shape). */
-export function librarySource(mapId) {
+/**
+ * One map of the library as a workspace source (see workspace-source.js for the shape). A map
+ * that can't be read shows empty and says why; changes go to the main process (sawApp.maps.edit),
+ * which applies them to the newest copy, so an empty view is never saved over the map.
+ */
+export function librarySource(mapId, { onError = () => {} } = {}) {
   let run = 0;
   let listener = null;
   const liveFor = (l) => (l && l.mapId === mapId ? l : null);
@@ -57,7 +61,10 @@ export function librarySource(mapId) {
     async start(onUpdate) {
       const mine = ++run;
       const [got, sess] = await Promise.all([
-        maps().get(mapId).catch(() => null),
+        maps().get(mapId).catch((e) => {
+          onError(`Couldn’t open this map: ${String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`);
+          return null;
+        }),
         storage()?.session?.get([MAP_LIVE_KEY, 'callView']).catch(() => ({})),
       ]);
       if (mine !== run) return;
@@ -131,7 +138,7 @@ export function createLibrary({ connect, view, pin, saveMap, toast }) {
     st.active = mapId;
     st.confirmDelete = '';
     paint();
-    if (changed) await connect(librarySource(mapId));
+    if (changed) await connect(librarySource(mapId, { onError: toast }));
     if (st.mapId !== mapId) return; // another map was picked meanwhile
     maps().setActive(mapId).catch(() => {});
     if (feedCall && callLive() && liveMapId() !== mapId) {
@@ -165,8 +172,11 @@ export function createLibrary({ connect, view, pin, saveMap, toast }) {
       toast(`New session “${t}”: the call feeds it from now on.`);
       return;
     }
-    const next = startDiscussion(view().map, { id, title: t, startedAt: Date.now() });
-    await saveMap(next);
+    const r = await maps().edit(st.mapId, { kind: 'new-session', id, title: t });
+    if (!r?.ok) {
+      toast(r?.error || 'Couldn’t make the session.');
+      return;
+    }
     pin(id);
     toast(`New session “${t}”. Press Start in Smile & Wave Map to draw into it during a call.`);
   }
@@ -176,8 +186,8 @@ export function createLibrary({ connect, view, pin, saveMap, toast }) {
     if (!d) return;
     const name = await askName({ title: 'Rename session', value: d.title || '', ok: 'Rename' });
     if (!name) return;
-    const next = renameDiscussion(view().map, id, name);
-    if (next) await saveMap(next);
+    const r = await maps().edit(st.mapId, { kind: 'rename-session', id, title: name });
+    if (!r?.ok && !r?.unchanged) toast(r?.error || 'Couldn’t rename the session.');
   }
 
   // ---------- maps ----------
@@ -227,7 +237,17 @@ export function createLibrary({ connect, view, pin, saveMap, toast }) {
       return;
     } else if (kind === 'delete-confirm') {
       st.confirmDelete = '';
-      await maps().remove(id);
+      if (liveMapId() === id) {
+        toast('The call is drawing on this map. Switch to another map first.');
+        paint();
+        return;
+      }
+      const r = await maps().remove(id);
+      if (!r?.ok) {
+        toast(r?.error || 'Couldn’t delete the map.');
+        await refresh();
+        return;
+      }
       await refresh();
       toast(`“${m.name}” is deleted.`);
       if (st.mapId === id) await show(st.active || st.maps.find((x) => !x.archived)?.id || st.maps[0]?.id, { feedCall: false });
@@ -545,7 +565,7 @@ export function createLibrary({ connect, view, pin, saveMap, toast }) {
     await show(st.active || st.maps.find((m) => !m.archived)?.id || st.maps[0]?.id, { feedCall: false });
   }
 
-  return { start, title, ask, afterRender, pickSession, askName, callLive, newSessionDialog, openSwitcher, liveMapId };
+  return { start, title, ask, afterRender, pickSession, askName, callLive, newSessionDialog, openSwitcher, liveMapId, mapId: () => st.mapId };
 }
 
 export { plain };

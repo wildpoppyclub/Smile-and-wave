@@ -173,6 +173,8 @@ contextBridge.exposeInMainWorld('sawApp', {
     remove: (id) => ipcRenderer.invoke('maps:remove', String(id || '')),
     setActive: (id) => ipcRenderer.invoke('maps:set-active', String(id || '')),
     importFromMainApp: () => ipcRenderer.invoke('maps:import-main-app'),
+    // A change made in the main process to the newest copy: { kind: new-session|rename-session|delete-session|rename-element|delete-element, ... }
+    edit: (id, op) => ipcRenderer.invoke('maps:edit', String(id || ''), op || {}),
     onChanged: (fn) => {
       ipcRenderer.on('maps:changed', (_e, c) => fn(c));
     },

@@ -106,7 +106,9 @@ export class MapSession {
     const before = stored.discussions.find((d) => d.id === this.id);
     this.discussion.startedAt = before?.startedAt || this.now();
     this.openedAt = this.now();
-    this.map = startDiscussion(stored, this.discussion);
+    this.baseLines = before?.lines || 0; // lines it already had: this run's are counted on top
+    // Its title stays as it is (it may have been renamed since).
+    this.map = startDiscussion(stored, before ? { ...this.discussion, title: '' } : this.discussion);
     this.docMap = this.map;
     await this.store.save(this.map);
     this.report('listening');
@@ -143,7 +145,7 @@ export class MapSession {
 
   schedule() {
     const asked = this.pendingAsks().length > 0;
-    if (this.stopped || this.fatal || this.running || (!this.fresh.length && !asked)) return;
+    if (this.stopped || this.finishing || this.fatal || this.running || (!this.fresh.length && !asked)) return;
     clearTimeout(this.timer);
     this.timer = null;
     if (asked) {
@@ -239,7 +241,7 @@ export class MapSession {
       changes = (fromBase || merged).changes; // what the reply added, even when parts of it were shown already
       const d = map.discussions.find((x) => x.id === this.id);
       if (d) {
-        d.lines = this.lineCount;
+        d.lines = (this.baseLines || 0) + this.lineCount;
         if (part.savedAt && !untouched) d.updates = Math.min(d.updates, part.baseUpdates + 1); // one reply, one update
       }
       await this.store.save(map);
@@ -302,7 +304,7 @@ export class MapSession {
           const at = this.now();
           const { map, changes } = applyUpdate(s.base, update, { discussionId: this.id, at });
           const d = map.discussions.find((x) => x.id === this.id);
-          if (d) d.lines = this.lineCount;
+          if (d) d.lines = (this.baseLines || 0) + this.lineCount;
           await this.store.save(map);
           s.savedAt = map.updatedAt;
           s.lastSave = this.now();
@@ -335,10 +337,13 @@ export class MapSession {
   /** The last update, then mark the call ended. */
   async finish() {
     if (this.stopped) return;
+    // From here no update starts by itself (one in flight ending would start the next with the
+    // newest lines, and its reply would come back after the end): the final update takes them all.
+    this.finishing = true;
     clearTimeout(this.timer);
     this.timer = null;
     try {
-      if (this.running) await this.running;
+      while (this.running) await this.running.catch(() => {});
       if ((this.fresh.length || this.pendingAsks().length) && !this.fatal) await this.run({ final: true });
       const current = normalizeMap(await this.store.load());
       let ended;
@@ -346,7 +351,7 @@ export class MapSession {
       else {
         ended = endDiscussion(current, this.id, this.now());
         const d = ended.discussions.find((x) => x.id === this.id);
-        if (d) d.lines = this.lineCount;
+        if (d) d.lines = (this.baseLines || 0) + this.lineCount;
       }
       this.map = ended;
       this.docMap = ended;

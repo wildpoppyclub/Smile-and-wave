@@ -154,7 +154,12 @@ async function main() {
     for (const id of ['call', 'toggleCall', 'callTools', 'followBanner', 'panes']) {
       assert.equal(await map.locator(`#${id}`).isVisible(), false, `#${id} is hidden`);
     }
-    assert.equal(await map.locator('.titlebar h1').textContent(), 'Enterprise map');
+    // Version 2 (the map library): the title bar names the map shown, the library's active map.
+    const shownMap = await control.evaluate(async () => {
+      const l = await sawApp.maps.list();
+      return l.maps.find((m) => m.id === l.active)?.name;
+    });
+    assert.equal(await map.locator('.titlebar h1').textContent(), shownMap);
     assert.equal(await map.locator('#liveText').isVisible(), true);
     log('the map window shows the map alone: no call column, Share, Follow or Google Doc');
     await shot(map, '3-map-live');
@@ -172,7 +177,8 @@ async function main() {
     const beforeStop = mock.log.map.length;
     await control.locator('#stopBtn').click();
     await control.locator('#statusText', { hasText: 'Ready' }).waitFor({ timeout: 20000 });
-    await waitFor(async () => /This call’s map|Nothing was mapped/.test(await control.locator('#mapText').textContent()), { what: 'the map to finish', timeout: 30000 });
+    // (Version 2 says “Last call: …” where the first version said “This call’s map: …”.)
+    await waitFor(async () => /This call’s map|Nothing was mapped|Last call: /.test(await control.locator('#mapText').textContent()), { what: 'the map to finish', timeout: 30000 });
     assert.ok(mock.log.map.length >= beforeStop, 'the last update ran');
     log(`Stop sends the last update and the map stays: “${await control.locator('#mapText').textContent()}”`);
     await shot(control, '4-after-call');

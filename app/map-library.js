@@ -264,12 +264,12 @@ export class MapLibrary {
   async update(id, patch = {}) {
     const e = this.entry(id);
     if (!e) throw new Error('No such map');
+    const rec = await this.get(id); // a map that can't be read: refused before anything changes
     if (typeof patch.name === 'string') {
       e.name = cleanName(patch.name, e.name);
       delete e.auto; // named by you: yours to keep
     }
     if (typeof patch.archived === 'boolean') e.archived = patch.archived;
-    const rec = await this.get(id);
     if (rec) {
       rec.name = e.name;
       await this.save(id, rec.map); // the file carries the name too

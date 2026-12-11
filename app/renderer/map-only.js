@@ -381,6 +381,7 @@ const callSessions = new Map(); // mapId -> this call's own session in that map
 let recent = []; // the last lines, both sides: context for a session that takes over
 const askedIds = new Set(); // "Ask the map" requests already taken
 let finishing = 0; // maps still getting their last update (a stopped call, a session left mid-call, a request)
+let closing = null; // the call's session getting its last update after Stop: it still speaks for the map window
 
 /** What the main process needs to know: quitting waits while anything is still being finished. */
 let reported = '';
@@ -426,7 +427,7 @@ function storeFor(mapId, owns) {
 function newMapSession({ mapId, sessionId, title, keep }) {
   const m = new MapSession({
     mapper: new EnterpriseMapper({ apiKey: settings.anthropicApiKey, baseURL: settings.anthropicBaseUrl, model: settings.mapModel }),
-    store: storeFor(mapId, () => mapSession === m),
+    store: storeFor(mapId, () => mapSession === m || closing === m),
     discussion: { id: sessionId, title, host: call?.host || '', keep },
     emit: (ev) => {
       if (mapSession !== m) return;
@@ -495,9 +496,14 @@ async function finishMap() {
   const m = mapSession;
   mapSession = null;
   if (!m) return;
+  closing = m;
   mapState = { ...(mapState || {}), state: 'finishing' };
   render();
-  await m.finish().catch(() => {});
+  try {
+    await m.finish().catch(() => {});
+  } finally {
+    if (closing === m) closing = null;
+  }
   mapState = { ...(mapState || {}), state: 'ended' };
   render();
 }

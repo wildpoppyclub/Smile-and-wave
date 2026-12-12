@@ -1,12 +1,13 @@
-// Smile & Wave Map: reading the two API keys of the installed Smile & Wave, once,
-// when you click "Use my keys from Smile & Wave".
+// Smile & Wave Map: what it reads from the installed Smile & Wave, never writing there. The two
+// API keys, once, when you click "Use my keys from Smile & Wave"; its map, once (readMainAppMap);
+// and your companies' mail domains, for spelling names (readMainAppDomains).
 //
-// Smile & Wave keeps them in its settings file (smile-and-wave.json), encrypted
+// Smile & Wave keeps the keys in its settings file (smile-and-wave.json), encrypted
 // with Electron's safeStorage. On Windows that is Chromium's OSCrypt: an AES-256-GCM
 // key that Windows protects for your user account (DPAPI), kept in the app's
 // "Local State" file, and values stored as "v10" + 12-byte nonce + ciphertext +
 // 16-byte tag. This app runs as the same user on the same PC, so Windows unlocks
-// that key for it too. Only the two key fields are read; nothing here logs or
+// that key for it too. Only the two key fields are opened; nothing here logs or
 // returns more than it must. Plain Node (no Electron), so it can be tested alone.
 
 import { spawn } from 'node:child_process';
@@ -113,5 +114,36 @@ export async function readMainAppMap(dir) {
     return any ? m : null;
   } catch {
     return null;
+  }
+}
+
+// Public mail: an address there says nothing about a company (the list Smile & Wave uses).
+const PUBLIC_MAIL = new Set([
+  'gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'icloud.com', 'yahoo.com', 'proton.me', 'protonmail.com',
+  'me.com', 'mac.com', 'msn.com', 'aol.com', 'ymail.com', 'pm.me', 'gmx.com', 'gmx.de', 'gmx.net', 'web.de', 'mail.com', 'yandex.com', 'yandex.ru', 'mail.ru', 'qq.com', '163.com', '126.com', 'naver.com', 'fastmail.com', 'zoho.com', 'hey.com',
+  'hotmail.co.uk', 'outlook.co.uk', 'yahoo.co.uk', 'yahoo.co.jp', 'yahoo.fr', 'yahoo.de', 'yahoo.com.au', 'bigpond.com', 'btinternet.com',
+]);
+const DOMAIN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
+
+/**
+ * The companies of the people using the installed Smile & Wave, as mail domains: of the Google
+ * account it is signed in to, and of the accounts approved there for Google Meet. Like Smile &
+ * Wave, it leaves out a list approved under another sign-in, and still counts the list while no
+ * account is signed in. Speech recognition mishears names ("Peek Harbor" for Peak Harbour); the
+ * map spells a name that sounds like one of these as the domain does. Only the part after the @
+ * leaves this function, never an address. [] when there is none.
+ */
+export async function readMainAppDomains(dir) {
+  try {
+    const raw = JSON.parse(await readFile(path.join(dir, 'smile-and-wave.json'), 'utf8'));
+    const lower = (v) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
+    const account = raw?.google?.account;
+    const own = present(account?.refreshToken) ? lower(account.email) : ''; // '' while signed out
+    const owner = lower(raw?.meet?.owner);
+    const approved = owner && (!own || owner === own) && Array.isArray(raw.meet.accounts) ? raw.meet.accounts : [];
+    const domains = new Set([own, ...approved].map((address) => lower(address).split('@')[1] || ''));
+    return [...domains].filter((d) => DOMAIN.test(d) && !PUBLIC_MAIL.has(d)).slice(0, 10);
+  } catch {
+    return [];
   }
 }

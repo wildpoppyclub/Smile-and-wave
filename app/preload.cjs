@@ -162,6 +162,9 @@ contextBridge.exposeInMainWorld('sawApp', {
   },
   // Whether the installed Smile & Wave is open too (two apps playing the call: you hear it twice).
   mainAppRunning: () => ipcRenderer.invoke('main-app:running'),
+  // Your companies' mail domains, from the accounts in the installed Smile & Wave ("peakharbour.com",
+  // never an address): how the map spells a name that was misheard.
+  mainAppDomains: () => ipcRenderer.invoke('main-app:domains'),
   // Smile & Wave Map's library: many named maps, one file each (app/map-library.js).
   maps: {
     list: () => ipcRenderer.invoke('maps:list'),

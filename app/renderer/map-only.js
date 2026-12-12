@@ -425,6 +425,14 @@ function storeFor(mapId, owns) {
   };
 }
 
+// What the map is told about who uses the app (MapSession's `context`): your companies' mail
+// domains, so a name misheard on a call is spelled as they spell it. Read from the installed
+// Smile & Wave at each Start, and before a request between calls; none without it.
+const mapContext = { orgDomains: [] };
+async function readOrgDomains() {
+  mapContext.orgDomains = (await sawApp.mainAppDomains?.().catch(() => [])) || [];
+}
+
 function newMapSession({ mapId, sessionId, title, keep }) {
   const m = new MapSession({
     mapper: new EnterpriseMapper({ apiKey: settings.anthropicApiKey, baseURL: settings.anthropicBaseUrl, model: settings.mapModel }),
@@ -436,6 +444,7 @@ function newMapSession({ mapId, sessionId, title, keep }) {
       render();
     },
     timing: info.fastMap ? { minLines: 1, minIntervalMs: 1500, maxWaitMs: 2500 } : MAP_TIMING,
+    context: mapContext,
   });
   m.mapId = mapId;
   return m;
@@ -564,7 +573,8 @@ async function answerOffline(a, entry) {
   entry.status = 'working';
   publishOffline(a.mapId, discId, 'updating');
   const mapper = new EnterpriseMapper({ apiKey: settings.anthropicApiKey, baseURL: settings.anthropicBaseUrl, model: settings.mapModel });
-  const userContent = buildMapUserMessage({ map: base, discussionId: discId, requests: [{ at: entry.at, who: entry.who, text: entry.text }] });
+  await readOrgDomains();
+  const userContent = buildMapUserMessage({ map: base, discussionId: discId, requests: [{ at: entry.at, who: entry.who, text: entry.text }], context: mapContext });
   const { update, refusal, error } = await mapper.update({ userContent, effort: 'low' });
   if (error) return fail(error.message);
   if (refusal) return fail('Claude declined this request.');
@@ -727,6 +737,7 @@ async function start() {
     // The map shown in the map window. A session made there for this call (named, nothing in it
     // yet) is fed; otherwise the call gets its own session in that map.
     library = await sawApp.maps.list().catch(() => library);
+    await readOrgDomains();
     let mapId = library.active || library.maps.find((x) => !x.archived)?.id || '';
     if (!mapId) mapId = (await sawApp.maps.create({ name: 'My map' })).id;
     const view = (await chrome.storage.session.get('mapView').catch(() => ({})))?.mapView;

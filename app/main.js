@@ -20,7 +20,7 @@ import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { deleteElement, normalizeMap, removeDiscussion, renameDiscussion, renameElement, startDiscussion } from '../extension/lib/enterprise-map.js';
-import { mainAppKeyStatus, readMainAppKeys, readMainAppMap } from './main-app-keys.js';
+import { mainAppKeyStatus, readMainAppDomains, readMainAppKeys, readMainAppMap } from './main-app-keys.js';
 import { cleanName, isEmptyMap, MapLibrary } from './map-library.js';
 import { CallLibrary } from './call-library.js';
 
@@ -692,6 +692,7 @@ function registerIpc() {
   ipcMain.handle('keys:main-app', () => mainAppKeys().catch(() => ({ found: false, deepgram: false, anthropic: false })));
   ipcMain.handle('keys:import', () => importMainAppKeys().catch((e) => ({ ok: false, error: e.message })));
   ipcMain.handle('main-app:running', () => mainAppRunning().catch(() => false));
+  ipcMain.handle('main-app:domains', () => readMainAppDomains(mainAppDir()));
 
   // The map library.
   ipcMain.handle('maps:list', () => indexInfo());

@@ -833,7 +833,9 @@ if (!app.requestSingleInstanceLock()) {
       app.quit();
     });
   });
+  // Quitting starts inside a window's own closing, or ⌘Q, which is held back there for a moment (see
+  // quitWhenDone): macOS takes that for a change of mind. With the windows gone, it is asked again.
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') app.quit();
+    if (process.platform !== 'darwin' || quitting) app.quit();
   });
 }

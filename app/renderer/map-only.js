@@ -43,6 +43,7 @@ let settings = null;
 let prefs = { input: '', mic: '', output: '' };
 let preview = null; // a CallSound: the call's sound, open before and during a call (its level)
 let soundBlocked = false; // macOS has not let the app hear the Mac's sound
+let macAsks = false; // macOS is asking whether it may: nothing goes on until that is answered
 let cableId = ''; // the virtual cable's output, when this PC has one
 let previewing = Promise.resolve();
 let pipeline = null;
@@ -283,6 +284,12 @@ function startPreview() {
 
 async function openPreview() {
   stopPreview();
+  // The first time, macOS puts a question on the screen and the sound opens only once it is answered.
+  const asking = onMac() && listeningToPc() ? setTimeout(() => {
+    macAsks = true;
+    showNotice('macOS is asking whether Smile & Wave Map may record your system audio. That is how it hears the call: choose Allow.', 0);
+    reportState();
+  }, 1500) : 0;
   try {
     const p = new CallSound({
       id: $('inputDevice').value,
@@ -304,6 +311,12 @@ async function openPreview() {
     showError(soundBlocked
       ? `macOS doesn’t let this app hear the Mac’s sound yet. Turn on Smile & Wave Map in ${MAC_SOUND}, then press Start.`
       : `Couldn’t open “${labelOf($('inputDevice'))}”: ${e.message}`);
+  }
+  clearTimeout(asking);
+  if (macAsks) {
+    macAsks = false;
+    showNotice('');
+    reportState();
   }
   renderRouting();
 }
@@ -428,7 +441,7 @@ let closing = null; // the call's session getting its last update after Stop: it
 /** What the main process needs to know: quitting waits while anything is still being finished. */
 let reported = '';
 function reportState() {
-  const s = { running: Boolean(pipeline), busy: Boolean(pipeline) || busy || finishing > 0, mapId: target?.mapId || '', sessionId: target?.sessionId || '' };
+  const s = { running: Boolean(pipeline), busy: Boolean(pipeline) || (busy && !macAsks) || finishing > 0, mapId: target?.mapId || '', sessionId: target?.sessionId || '' };
   const sig = JSON.stringify(s);
   if (sig === reported) return;
   reported = sig;

@@ -3,8 +3,13 @@
 // asks for the two keys; with them, Start alone hears what the computer plays and the microphone,
 // and the map fills in; closing the window ends the app.
 //
+// On a Mac the app hears the Mac's real sound even here (the fake devices don't stand in for it), so
+// the test plays a voice with afplay, aloud; and whatever runs the test must be allowed to record the
+// system audio, or macOS asks and everything waits.
+//
 // Run: node test/map-only/run-newcomer.mjs      (SAW_APP_BIN=<exe, or the program inside the .app>)
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { callHelpers, check, finish, KEYS, launch, part, setUp, sleep, waitFor } from './harness.mjs';
@@ -14,6 +19,12 @@ const SHOTS = process.env.SHOTS ? path.resolve(process.env.SHOTS) : '';
 if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 const here = process.platform === 'darwin' ? 'Mac' : 'PC';
 const userData = path.join(env.tmp, 'profile-n');
+let voice = null;
+const play = () => {
+  if (here !== 'Mac') return;
+  voice = spawn('afplay', [env.wav], { stdio: 'ignore' });
+  voice.once('exit', (code) => code === 0 && play());
+};
 
 await part(`A new person's first call, on a ${here}`, async () => {
   const a = await check('the app opens and asks for two keys; no Smile & Wave to copy them from', async () => {
@@ -30,6 +41,7 @@ await part(`A new person's first call, on a ${here}`, async () => {
     await waitFor(async () => (await control.locator('#inputDevice option').count()) > 0, { what: 'the sound choices' });
     assert.equal(await control.locator('#inputDevice').evaluate((s) => s.selectedOptions[0].textContent), `This ${here}’s sound (nothing to set up)`);
     assert.match(await text('#routeHint'), new RegExp(`^Join the call as you always do\\. The map hears everything this ${here} plays`));
+    play();
     await waitFor(async () => parseInt(await control.locator('#callLevel').evaluate((x) => x.style.width), 10) > 10, { what: 'its sound on the meter' });
     assert.equal(await control.locator('#error').isVisible(), false, await control.locator('#error').textContent());
   });
@@ -80,5 +92,6 @@ await part(`A new person's first call, on a ${here}`, async () => {
     assert.equal(await Promise.race([gone, sleep(15000).then(() => false)]), true);
   });
 });
+voice?.kill();
 await env.tearDown();
 finish(env);

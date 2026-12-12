@@ -284,7 +284,8 @@ export async function launch(env, { userData, mainDir = env.mainDir, fast = true
       // Not --use-fake-ui-for-media-stream: it refuses “This PC’s sound”. The app grants what it needs itself.
       '--use-fake-device-for-media-stream',
       '--mute-audio',
-      ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []), // a Mac would ask for its keychain
+      // A Mac would ask for its keychain, and its sandbox keeps the fake sound's file from being read.
+      ...(process.platform === 'darwin' ? ['--use-mock-keychain', '--no-sandbox'] : []),
       `--use-file-for-fake-audio-capture=${env.wav}`,
       `--host-resolver-rules=MAP api.anthropic.com 127.0.0.1:${env.ports.anthropic}, MAP api.deepgram.com 127.0.0.1:${env.ports.deepgram}`,
       '--no-proxy-server',

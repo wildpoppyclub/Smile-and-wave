@@ -213,12 +213,12 @@ function renderRouting() {
   const cable = listeningToCable();
   $('micRow').classList.toggle('off', !cable);
   if (!cable) {
-    hint.textContent = 'This is a microphone, not the call: the map will hear only this room. For Zoom or Teams, choose “CABLE Output” above, and set the call’s speaker to “CABLE Input”.';
+    hint.textContent = 'This is a microphone, not the call: the map will hear only this room. For Zoom, Teams or Google Meet, choose “CABLE Output” above, and set the call’s speaker to “CABLE Input”.';
     hint.classList.add('warn');
   } else if ($('outputDevice').value === NO_PLAY) {
     hint.textContent = 'The call isn’t played here. Choose your headphones if you hear nothing from the call.';
   } else {
-    hint.textContent = 'In Zoom or Teams, set the speaker to “CABLE Input”. You hear the call here, on the device above.';
+    hint.textContent = 'In Zoom, Teams or Google Meet, set the speaker to “CABLE Input”. You hear the call here, on the device above.';
   }
 }
 
@@ -284,7 +284,7 @@ function watchCallSound(level) {
   }
   if (call.silent || call.heardAt || now - call.startedAt < SILENT_CALL_MS) return;
   call.silent = true;
-  showNotice('No sound from the call yet. In Zoom or Teams, set the speaker to “CABLE Input” (Zoom: Settings ▸ Audio ▸ Speaker. Teams: Settings ▸ Devices ▸ Speaker). What you say is still mapped.', 30000);
+  showNotice('No sound from the call yet. In Zoom, Teams or Google Meet, set the speaker to “CABLE Input” (Zoom: Settings ▸ Audio ▸ Speaker. Teams: Settings ▸ Devices ▸ Speaker. Google Meet: ⋮ ▸ Settings ▸ Audio ▸ Speaker). What you say is still mapped.', 30000);
   render();
 }
 

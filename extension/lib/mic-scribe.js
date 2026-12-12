@@ -21,10 +21,15 @@ export function level(pcm) {
 }
 
 export class MicScribe {
-  constructor({ settings, workletUrl, deviceId = '', onLine, onError, onLevel }) {
+  /**
+   * `echo`: what is kept out of the microphone (the echoCancellation constraint). true: what this
+   * app plays itself. { ideal: 'all' }: everything the computer plays, for a call in another app.
+   */
+  constructor({ settings, workletUrl, deviceId = '', echo = true, onLine, onError, onLevel }) {
     this.settings = settings;
     this.workletUrl = workletUrl;
     this.deviceId = deviceId;
+    this.echo = echo;
     this.onLine = onLine;
     this.onError = onError;
     this.onLevel = onLevel;
@@ -35,7 +40,7 @@ export class MicScribe {
     const s = this.settings;
     const id = this.deviceId && this.deviceId !== 'default' ? { exact: this.deviceId } : undefined;
     this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { deviceId: id, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      audio: { deviceId: id, echoCancellation: this.echo, noiseSuppression: true, autoGainControl: true },
     });
     this.audio = new AudioGraph(this.stream, { monitor: false });
     await this.audio.init(this.workletUrl);

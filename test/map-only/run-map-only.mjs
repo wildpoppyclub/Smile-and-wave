@@ -7,8 +7,10 @@
 //   npm install --no-save playwright-core@1.65.2
 //   node test/map-only/run-map-only.mjs            (SHOTS=<folder> keeps screenshots)
 //
-// Checks: the one-click key copy from "Smile & Wave"; Start listens to the call's sound
-// (a fake input standing in for CABLE Output) and your microphone; lines reach the map;
+// Checks: the one-click key copy from "Smile & Wave"; Start listens to what this PC plays (a fake
+// sound here) with nothing to set up, and to your microphone; a call that comes through the cable
+// (a fake input standing in for CABLE Output) works too, as does the cable chosen by hand; only
+// the PC's sound can be asked for, never its screen; lines reach the map;
 // the map window shows the map alone (no call column, sharing, following or Google Doc),
 // with "Ask next" at the top and new questions marked; "Ask the map" reaches Claude; Stop
 // sends the last update; keys are stored encrypted; nothing registers smileandwave://.
@@ -77,11 +79,13 @@ async function main() {
 
   const packaged = process.env.SAW_APP_BIN ? path.resolve(process.env.SAW_APP_BIN) : null;
   const userData = path.join(tmp, 'userdata');
-  const app = await _electron.launch({
+  // `cable`: the name of the fake input that stands in for the cable's output ('' for a PC without one).
+  const open = (cable) => _electron.launch({
     executablePath: packaged || electronPath,
     args: [
+      // Not --use-fake-ui-for-media-stream: it refuses “This PC’s sound”. The app grants what it needs itself.
       '--use-fake-device-for-media-stream',
-      '--use-fake-ui-for-media-stream',
+      '--mute-audio',
       `--use-file-for-fake-audio-capture=${wav}`,
       `--host-resolver-rules=${HOSTS.map((h) => `MAP ${h} 127.0.0.1:${mock.port}`).join(', ')}`,
       '--no-proxy-server',
@@ -94,11 +98,12 @@ async function main() {
       SAW_USER_DATA: userData,
       SAW_OFFSCREEN: '1',
       SAW_MAIN_APP_DIR: mainDir,
-      SAW_TEST_CABLE_LABEL: 'fake',
+      SAW_TEST_CABLE_LABEL: cable,
       SAW_FAST_MAP: '1',
     },
     timeout: 60000,
   });
+  const app = await open('fake');
   try {
     const control = await app.firstWindow();
     await control.waitForLoadState('domcontentloaded');
@@ -117,12 +122,26 @@ async function main() {
     assert.match(stored, /"deepgramApiKey": \{\s*"enc"/);
     log('the keys are saved encrypted in the app’s own settings file');
 
-    // Devices: the fake input stands in for CABLE Output; nothing is played on this PC.
+    // What this PC plays, by itself. The fake cable carries sound too, as when the call's speaker is
+    // CABLE Input: the window says so and offers where to hear it. Nothing is played on this PC.
     await waitFor(async () => (await control.locator('#inputDevice option').count()) > 0, { what: 'the inputs' });
+    const chosen = () => control.locator('#inputDevice').evaluate((x) => x.selectedOptions[0]?.textContent);
+    assert.match(await chosen(), /^This PC’s sound \(nothing to set up\)$/);
+    await control.locator('#routeHint', { hasText: 'The call’s speaker is set to “CABLE Input”. That works too' }).waitFor({ timeout: 15000 });
     await control.locator('#outputDevice').selectOption('none');
-    const callInput = await control.locator('#inputDevice').evaluate((s) => s.selectedOptions[0]?.textContent);
-    assert.match(callInput || '', /fake/i);
-    log(`"The call’s sound" picks the cable by itself (${callInput}); "Hear the call on" set to don’t play`);
+    await control.locator('#routeHint', { hasText: 'The call isn’t played here' }).waitFor({ timeout: 5000 });
+    log('"The call’s sound" is this PC’s sound by itself; a call in the cable is noticed, and can be heard here or not');
+
+    // Only the sound: this window can't get a picture of the screen, the map window gets neither.
+    const ask = (page, want) => page.evaluate((c) => navigator.mediaDevices.getDisplayMedia(c).then((x) => {
+      const kinds = x.getTracks().map((t) => t.kind).join('+');
+      for (const t of x.getTracks()) t.stop();
+      return kinds;
+    }, (e) => `refused (${e.name})`), want);
+    assert.equal(await ask(control, { video: false, audio: true }), 'audio');
+    assert.match(await ask(control, { video: true, audio: true }), /^refused/);
+    assert.match(await ask(control, { video: true }), /^refused/);
+    log('the app can ask for this PC’s sound, never for a picture of its screen');
 
     // Start: listening, the map window opens.
     const mapOpened = app.waitForEvent('window', { timeout: 20000 });
@@ -161,6 +180,7 @@ async function main() {
     });
     assert.equal(await map.locator('.titlebar h1').textContent(), shownMap);
     assert.equal(await map.locator('#liveText').isVisible(), true);
+    assert.match(await ask(map, { video: false, audio: true }), /^refused/, 'the map window can’t hear this PC');
     log('the map window shows the map alone: no call column, Share, Follow or Google Doc');
     await shot(map, '3-map-live');
     await shot(control, '2-listening');
@@ -182,6 +202,50 @@ async function main() {
     assert.ok(mock.log.map.length >= beforeStop, 'the last update ran');
     log(`Stop sends the last update and the map stays: “${await control.locator('#mapText').textContent()}”`);
     await shot(control, '4-after-call');
+
+    // The cable chosen by hand works as before.
+    const short = async (page) => {
+      await page.locator('#startBtn').click();
+      await page.locator('#stopBtn').waitFor({ state: 'visible', timeout: 20000 });
+      await waitFor(async () => (await page.locator('#lines li').count()) >= 2, { what: 'lines heard', timeout: 30000 });
+      const said = await page.locator('#lines li').allTextContents();
+      assert.ok(said.some((l) => l.startsWith('You:')), 'your microphone');
+      const others = await page.evaluate(async () => {
+        const got = await sawApp.calls.list();
+        const newest = (Array.isArray(got) ? got : got.calls).reduce((a, b) => (b.startedAt > a.startedAt ? b : a));
+        const c = await sawApp.calls.get(newest.id);
+        return { host: c.host, others: c.lines.filter((l) => !l.mine).length };
+      });
+      await page.locator('#stopBtn').click();
+      await page.locator('#statusText', { hasText: 'Ready' }).waitFor({ timeout: 20000 });
+      await waitFor(async () => !/Finishing/.test(await page.locator('#mapText').textContent()), { what: 'the map to finish', timeout: 30000 });
+      assert.ok(others.others > 0, 'the other side');
+      return others.host;
+    };
+    await control.locator('#inputDevice').selectOption({ label: 'Fake Default Audio Input' });
+    await control.locator('#outputDevice').selectOption('default');
+    await control.locator('#routeHint', { hasText: 'In Zoom, Teams or Google Meet, set the speaker to “CABLE Input”' }).waitFor({ timeout: 5000 });
+    await control.locator('#outputDevice').selectOption('none');
+    assert.match(await short(control), /^Fake Default Audio Input/);
+    log('the cable chosen by hand works as before');
+    await app.close();
+
+    // A PC without the cable: nothing to set up, nothing to choose.
+    const bare = await open('');
+    try {
+      const page = await bare.firstWindow();
+      await page.waitForLoadState('domcontentloaded');
+      await waitFor(async () => (await page.locator('#inputDevice option').count()) > 0, { what: 'the inputs' });
+      await page.locator('#inputDevice').selectOption('this-pc');
+      await page.locator('#routeHint', { hasText: 'Join the call as you always do.' }).waitFor({ timeout: 5000 });
+      assert.equal(await page.locator('#outputRow').isVisible(), false, 'nowhere to choose: you hear the call as always');
+      await waitFor(async () => parseInt(await page.locator('#callLevel').evaluate((x) => x.style.width), 10) > 10, { what: 'the PC’s sound on the meter' });
+      await shot(page, '5-this-pc');
+      assert.equal(await short(page), 'This PC');
+      log('a PC without the cable: Start alone hears both sides');
+    } finally {
+      await bare.close().catch(() => {});
+    }
 
     // Nothing in this app registers smileandwave:// or starts with Windows.
     const src = readFileSync(path.join(root, 'app', 'main.js'), 'utf8');

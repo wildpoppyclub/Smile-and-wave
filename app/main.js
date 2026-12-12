@@ -474,6 +474,17 @@ function createControlWindow() {
   });
 }
 
+/**
+ * "This PC's sound" (app/renderer/call-sound.js): the control window may hear what the PC plays, so a
+ * call needs no setting up. Sound only: a request for a picture is refused, so the screen is never
+ * captured. "loopbackWithoutChrome" is Chromium's name for every app on every speaker but this app
+ * itself (Electron documents "loopback", which is the default speaker alone, this app included).
+ */
+function hearThisPc(request, give) {
+  const ours = controlWin && !controlWin.isDestroyed() && request.frame === controlWin.webContents.mainFrame;
+  give(process.platform === 'win32' && ours && request.audioRequested && !request.videoRequested ? { audio: 'loopbackWithoutChrome' } : null);
+}
+
 // The enterprise map, its own window (extension/map/map.html in its map-only layout).
 function sendMapCommand(cmd) {
   if (!cmd || !mapWin || mapWin.isDestroyed()) return;
@@ -777,8 +788,10 @@ if (!app.requestSingleInstanceLock()) {
     await setUpCalls().catch((e) => console.error('Could not open the calls:', e.message));
     protocol.handle('app', serveApp);
     protocol.handle('https', handleHttps);
-    session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'media' || permission === 'clipboard-sanitized-write'));
+    // "display-capture" is how a page asks for the PC's sound: the control window only (hearThisPc).
+    session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => cb(permission === 'media' || permission === 'clipboard-sanitized-write' || (permission === 'display-capture' && wc === controlWin?.webContents)));
     session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === 'media' || permission === 'clipboard-sanitized-write');
+    session.defaultSession.setDisplayMediaRequestHandler(hearThisPc, { useSystemPicker: false });
     registerIpc();
     createControlWindow();
     if (!OFFSCREEN) tray = new Tray(nativeImage.createFromPath(path.join(ROOT, 'app', 'assets', process.platform === 'darwin' ? 'trayTemplate.png' : 'tray.png')));

@@ -1,12 +1,13 @@
 // Smile & Wave Map: the control window, and the engine of a call.
 //
-//   the call's sound (VB-CABLE "CABLE Output") ─┐
-//                                               ├─ Deepgram (what is said) ─ MapSession ─ Claude ─ the map
-//   your microphone ("You") ────────────────────┘
+//   the call's sound (what this PC plays) ─┐
+//                                          ├─ Deepgram (what is said) ─ MapSession ─ Claude ─ the map
+//   your microphone ("You") ───────────────┘
 //
 // The same building blocks as Smile & Wave (Pipeline, MicScribe, MapSession),
-// with the polite rewriting and the voice switched off: the call's own sound is
-// played to your headphones as it is, and every line goes to the map. The map
+// with the polite rewriting and the voice switched off. You hear the call as you
+// always do; one that plays into a virtual cable is played to your headphones
+// from here (call-sound.js). Every line goes to the map. The map
 // window (extension/map/map.html?only=map) reads the map from storage and
 // follows the call live; "Ask the map" there reaches the MapSession here.
 
@@ -16,6 +17,7 @@ import { MapSession } from '/extension/lib/map-session.js';
 import { MicScribe } from '/extension/lib/mic-scribe.js';
 import { Pipeline } from '/extension/lib/pipeline.js';
 import { loadSettings, normalizeSettings, saveSettings } from '/extension/lib/settings.js';
+import { CallSound, THIS_PC } from './call-sound.js';
 
 const $ = (id) => document.getElementById(id);
 const CABLE = /blackhole|cable output|vb-audio|virtual[ _-]?cable|loopback|soundflower|background music|voicemeeter|ishowu/i;
@@ -32,7 +34,8 @@ const MAP_TIMING = { minLines: 2, minIntervalMs: 8000, maxWaitMs: 10000 };
 let info = { platform: '', version: '' };
 let settings = null;
 let prefs = { input: '', mic: '', output: '' };
-let preview = null; // { stream, ctx, timer } the call's sound before and during a call (its level)
+let preview = null; // a CallSound: the call's sound, open before and during a call (its level)
+let cableId = ''; // the virtual cable's output, when this PC has one
 let previewing = Promise.resolve();
 let pipeline = null;
 let mic = null;
@@ -192,42 +195,75 @@ async function refreshDevices() {
   const all = await navigator.mediaDevices.enumerateDevices();
   const inputs = all.filter((d) => d.kind === 'audioinput' && d.deviceId !== 'communications');
   const outputs = all.filter((d) => d.kind === 'audiooutput' && d.deviceId !== 'communications');
-  const cable = inputs.find((d) => isCable(d.label));
   const before = $('inputDevice').value;
-  fill($('inputDevice'), inputs, prefs.input || cable?.deviceId || 'default');
+  const cableBefore = cableId;
+  cableId = inputs.find((d) => isCable(d.label))?.deviceId || '';
+  // Windows can give a page what the PC plays: then there is nothing to set up, and that is the choice.
+  const pc = info.platform === 'win32' ? [{ deviceId: THIS_PC, label: 'This PC’s sound (nothing to set up)' }] : [];
+  fill($('inputDevice'), [...pc, ...inputs], prefs.input || pc[0]?.deviceId || cableId || 'default');
   const mics = inputs.filter((d) => !isCable(d.label) || info.testCable);
   fill($('micDevice'), mics, prefs.mic || mics.find((d) => d.deviceId === 'default')?.deviceId || mics[0]?.deviceId || '', [['', 'Don’t write down my microphone']]);
   const playable = outputs.filter((d) => !CABLE.test(d.label));
   const headphones = playable.find((d) => d.deviceId === 'default') || playable[0];
   fill($('outputDevice'), playable, prefs.output || headphones?.deviceId || 'default', [[NO_PLAY, 'Don’t play it here (I hear it already)']]);
   renderRouting();
-  if (!pipeline && (!preview || before !== $('inputDevice').value)) startPreview();
+  if (!pipeline && (!preview || before !== $('inputDevice').value || (listeningToPc() && cableId !== cableBefore))) startPreview();
 }
 
-function listeningToCable() {
-  return isCable(labelOf($('inputDevice')));
-}
+const listeningToPc = () => $('inputDevice').value === THIS_PC;
+const listeningToCable = () => isCable(labelOf($('inputDevice')));
+/** The call itself is listened to, not this room: your microphone is the other side of it. */
+const listeningToCall = () => listeningToPc() || listeningToCable();
 
 function renderRouting() {
   const hint = $('routeHint');
   hint.classList.remove('warn');
-  const cable = listeningToCable();
-  $('micRow').classList.toggle('off', !cable);
-  if (!cable) {
-    hint.textContent = 'This is a microphone, not the call: the map will hear only this room. For Zoom, Teams or Google Meet, choose “CABLE Output” above, and set the call’s speaker to “CABLE Input”.';
+  const pc = listeningToPc();
+  // With “This PC’s sound” you hear the call as you always do, unless it plays into the cable.
+  const asAlways = pc && !preview?.cableOn;
+  $('micRow').classList.toggle('off', !listeningToCall());
+  $('outputRow').hidden = asAlways;
+  if (asAlways) {
+    hint.textContent = 'Join the call as you always do. The map hears everything this PC plays, so music and other sounds too.';
+  } else if (!listeningToCall()) {
+    hint.textContent = `This is a microphone, not the call: the map will hear only this room. ${info.platform === 'win32' ? 'For a call on this PC, choose “This PC’s sound” above.' : 'For Zoom, Teams or Google Meet, choose “CABLE Output” above, and set the call’s speaker to “CABLE Input”.'}`;
     hint.classList.add('warn');
   } else if ($('outputDevice').value === NO_PLAY) {
     hint.textContent = 'The call isn’t played here. Choose your headphones if you hear nothing from the call.';
+  } else if (pc) {
+    hint.textContent = 'The call’s speaker is set to “CABLE Input”. That works too: you hear it here, on the device above.';
   } else {
     hint.textContent = 'In Zoom, Teams or Google Meet, set the speaker to “CABLE Input”. You hear the call here, on the device above.';
   }
 }
 
+/**
+ * With “This PC’s sound”, a call that plays into the cable would be silent to you: it is played here,
+ * during a call and before it. Not before a call while Smile & Wave is open: it may be playing it.
+ */
+async function playCable() {
+  const p = preview;
+  if (!p || !listeningToPc()) return;
+  const out = $('outputDevice').value;
+  const wanted = out !== NO_PLAY && p.cableOn && (Boolean(pipeline) || !(await smileAndWaveOpen()));
+  if (preview !== p) return;
+  if (wanted) await p.play(out === 'default' ? '' : out);
+  else if (out === NO_PLAY) await p.play(null);
+  if (wanted && pipeline) warnTwice();
+}
+
+const smileAndWaveOpen = () => sawApp.mainAppRunning?.().catch(() => false) ?? Promise.resolve(false);
+
+/** Smile & Wave is open too, and may be playing the call as well: you would hear it twice. */
+async function warnTwice() {
+  if (!call || call.warned || !(await smileAndWaveOpen()) || !call) return;
+  call.warned = true;
+  showNotice(`Smile & Wave is open too. If you hear the call twice, ${listeningToPc() ? 'choose “Don’t play it here” under “Hear the call on”' : 'stop it there or quit it (right-click its icon by the clock ▸ Quit)'}.`, 25000);
+}
+
 function stopPreview() {
   if (!preview) return;
-  clearInterval(preview.timer);
-  for (const t of preview.stream.getTracks()) t.stop();
-  preview.ctx.close().catch(() => {});
+  preview.close();
   preview = null;
   setMeter('callLevel', 0);
 }
@@ -240,40 +276,28 @@ function startPreview() {
 async function openPreview() {
   stopPreview();
   try {
-    const id = $('inputDevice').value;
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        deviceId: id && id !== 'default' ? { exact: id } : undefined,
-        // The call's sound as it is: no echo cancellation or noise suppression on a cable.
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false,
+    const p = new CallSound({
+      id: $('inputDevice').value,
+      cableId,
+      onLevel: (level) => {
+        setMeter('callLevel', level ** 1.3);
+        watchCallSound(level);
+      },
+      onCable: () => {
+        renderRouting();
+        playCable();
       },
     });
-    const ctx = new AudioContext();
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = 1024;
-    ctx.createMediaStreamSource(stream).connect(analyser);
-    const buf = new Float32Array(analyser.fftSize);
-    const p = { stream, ctx, timer: 0 };
-    p.timer = setInterval(() => {
-      analyser.getFloatTimeDomainData(buf);
-      let sum = 0;
-      for (const x of buf) sum += x * x;
-      const db = 20 * Math.log10(Math.sqrt(sum / buf.length) + 1e-9);
-      const level = Math.max(0, Math.min(1, (db + 58) / 52));
-      setMeter('callLevel', level ** 1.3);
-      watchCallSound(level);
-    }, 100);
-    preview = p;
+    preview = await p.open();
   } catch (e) {
     showError(`Couldn’t open “${labelOf($('inputDevice'))}”: ${e.message}`);
   }
+  renderRouting();
 }
 
-/** No sound through the cable for a while into the call: the call app isn't playing into it. */
+/** No sound for a while into the call: nobody has spoken yet, or the call plays somewhere else. */
 function watchCallSound(level) {
-  if (!call || !listeningToCable()) return;
+  if (!call || !listeningToCall()) return;
   const now = Date.now();
   if (level > 0.12) {
     call.heardAt = now;
@@ -285,7 +309,8 @@ function watchCallSound(level) {
   }
   if (call.silent || call.heardAt || now - call.startedAt < SILENT_CALL_MS) return;
   call.silent = true;
-  showNotice('No sound from the call yet. In Zoom, Teams or Google Meet, set the speaker to “CABLE Input” (Zoom: Settings ▸ Audio ▸ Speaker. Teams: Settings ▸ Devices ▸ Speaker. Google Meet: ⋮ ▸ Settings ▸ Audio ▸ Speaker). What you say is still mapped.', 30000);
+  if (listeningToPc()) showNotice('No sound from this PC yet. That’s normal until the others speak. If they are speaking, check that the call is on this PC and not muted. What you say is still mapped.', 30000);
+  else showNotice('No sound from the call yet. In Zoom, Teams or Google Meet, set the speaker to “CABLE Input” (Zoom: Settings ▸ Audio ▸ Speaker. Teams: Settings ▸ Devices ▸ Speaker. Google Meet: ⋮ ▸ Settings ▸ Audio ▸ Speaker). What you say is still mapped.', 30000);
   render();
 }
 
@@ -340,11 +365,14 @@ function onPipelineEvent(ev) {
 
 async function startMic() {
   const id = $('micDevice').value;
-  if (mic || !pipeline || !id || !listeningToCable()) return;
+  if (mic || !pipeline || !id || !listeningToCall()) return;
   const m = new MicScribe({
     settings,
     workletUrl: new URL('/extension/lib/pcm-worklet.js', location.href).href,
     deviceId: id,
+    // The call plays in another app, and a loud headset reaches its own microphone: without this,
+    // what the others say is written down a second time, as yours.
+    echo: { ideal: 'all' },
     onLine: ({ at, text }) => addLine({ at, speaker: settings?.myName || 'You', text, mine: true }),
     onLevel: (v) => setMeter('micLevel', v),
     onError: (e) => {
@@ -682,11 +710,11 @@ async function start() {
     if (!settings.enterpriseMap) settings = await saveSettings({ enterpriseMap: true });
     if (!preview) await startPreview();
     if (!preview) throw new Error('No sound input could be opened.');
-    const fromCable = listeningToCable();
     const out = $('outputDevice').value;
-    const play = fromCable && out !== NO_PLAY;
+    const play = listeningToCable() && out !== NO_PLAY;
     // The engine without the polite parts: no rewriting (no Claude key here), no voice, and the
-    // call's own sound at full volume to your headphones (only from a cable: a microphone would echo).
+    // call's own sound at full volume to your headphones, from a cable only: a microphone would
+    // echo, and what this PC plays you hear already (playCable does it for a call in the cable).
     const engine = normalizeSettings({ ...settings, anthropicApiKey: '', speak: false, originalVolume: 1 });
     engine.originalVolume = 1; // after normalizeSettings, which resets it for old settings
     const p = new Pipeline({
@@ -703,7 +731,7 @@ async function start() {
       },
     });
     const startedAt = Date.now();
-    call = { startedAt, host: labelOf($('inputDevice')) || 'desktop app', heardAt: 0, silent: false, status: 'starting' };
+    call = { startedAt, host: listeningToPc() ? 'This PC' : labelOf($('inputDevice')) || 'desktop app', heardAt: 0, silent: false, status: 'starting' };
     heard = [];
     recent = [];
     lineCount = 0;
@@ -726,10 +754,8 @@ async function start() {
       made.id = r?.id || '';
       return r;
     }).catch(() => null);
-    // Smile & Wave open too, and playing the call as well: you would hear it twice.
-    if (play && (await sawApp.mainAppRunning?.().catch(() => false))) {
-      showNotice('Smile & Wave is open too. If you hear the call twice, stop it there or quit it (right-click its icon by the clock ▸ Quit).', 25000);
-    }
+    if (play) await warnTwice();
+    playCable();
     lastCall = null;
     reportState();
     clearInterval(timerId);
@@ -831,7 +857,8 @@ function render() {
   $('startBtn').disabled = busy || !keysReady();
   $('startBtn').textContent = busy ? 'Starting…' : 'Start';
   $('stopBtn').hidden = !running;
-  for (const id of ['inputDevice', 'micDevice', 'outputDevice']) $(id).disabled = running;
+  for (const id of ['inputDevice', 'micDevice']) $(id).disabled = running;
+  $('outputDevice').disabled = running && !listeningToPc(); // a call in the cable can move to another device
 }
 
 // ---------------------------------------------------------------------------
@@ -867,6 +894,7 @@ function wire() {
   $('outputDevice').addEventListener('change', async () => {
     await savePrefs({ output: $('outputDevice').value });
     renderRouting();
+    playCable();
   });
   navigator.mediaDevices.addEventListener('devicechange', () => refreshDevices().catch(() => {}));
   // The tray's Start / Stop, and Stop when the app quits.

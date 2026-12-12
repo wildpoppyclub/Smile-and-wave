@@ -275,8 +275,9 @@ export async function launch(env, { userData, mainDir = env.mainDir, fast = true
   const app = await _electron.launch({
     executablePath: packaged || electronPath,
     args: [
+      // Not --use-fake-ui-for-media-stream: it refuses “This PC’s sound”. The app grants what it needs itself.
       '--use-fake-device-for-media-stream',
-      '--use-fake-ui-for-media-stream',
+      '--mute-audio',
       `--use-file-for-fake-audio-capture=${env.wav}`,
       `--host-resolver-rules=MAP api.anthropic.com 127.0.0.1:${env.ports.anthropic}, MAP api.deepgram.com 127.0.0.1:${env.ports.deepgram}`,
       '--no-proxy-server',
@@ -355,6 +356,7 @@ export function callHelpers({ app, control, maps }, claude) {
   /** Start in the control window. The map window opens (or comes forward); closeMap closes it again. */
   const startCall = async ({ closeMap = true } = {}) => {
     await waitFor(async () => (await control.locator('#inputDevice option').count()) > 0, { what: 'the inputs' });
+    // “This PC’s sound”, with the call coming through the (fake) cable: then this choice shows.
     await control.locator('#outputDevice').selectOption('none');
     const opened = closeMap ? app.waitForEvent('window', { timeout: 20000 }).catch(() => null) : null;
     await control.locator('#startBtn').click();

@@ -476,17 +476,28 @@ function createControlWindow() {
 }
 
 /**
- * "This PC's sound" (app/renderer/call-sound.js): the control window may hear what the PC plays, so a
- * call needs no setting up. Sound only: a request for a picture is refused, so the screen is never
- * captured. "loopbackWithoutChrome" is Chromium's name for every app on every speaker but this app
- * itself. Windows has that from build 20348 on (Windows 11); an older one gives "loopback", the
+ * What this computer plays, by Chromium's name for it. "loopbackWithoutChrome" is every app on every
+ * speaker but this app itself: Windows has that from build 20348 on (Windows 11), macOS from 14.2 on,
+ * where it asks the person first ("System Audio Recording"). An older Windows gives "loopback", the
  * default speaker alone, this app included (call-sound.js listens to the cable alone while a call
- * plays into it, so what is played here is not heard again).
+ * plays into it, so what is played here is not heard again). '' where there is nothing of the kind.
  */
-const PC_SOUND = Number(os.release().split('.')[2]) >= 20348 ? 'loopbackWithoutChrome' : 'loopback';
+function nameOfPcSound() {
+  if (process.platform === 'win32') return Number(os.release().split('.')[2]) >= 20348 ? 'loopbackWithoutChrome' : 'loopback';
+  if (process.platform !== 'darwin') return '';
+  const [major, minor = 0] = process.getSystemVersion().split('.').map(Number);
+  return major > 14 || (major === 14 && minor >= 2) ? 'loopbackWithoutChrome' : '';
+}
+const PC_SOUND = nameOfPcSound();
+
+/**
+ * "This PC's sound" (app/renderer/call-sound.js): the control window may hear what the computer plays,
+ * so a call needs no setting up. Sound only: a request for a picture is refused, so the screen is
+ * never captured.
+ */
 function hearThisPc(request, give) {
   const ours = controlWin && !controlWin.isDestroyed() && request.frame === controlWin.webContents.mainFrame;
-  give(process.platform === 'win32' && ours && request.audioRequested && !request.videoRequested ? { audio: PC_SOUND } : null);
+  give(PC_SOUND && ours && request.audioRequested && !request.videoRequested ? { audio: PC_SOUND } : null);
 }
 
 // The enterprise map, its own window (extension/map/map.html in its map-only layout).
@@ -703,6 +714,7 @@ function registerIpc() {
     mapOnly: true,
     fastMap: process.env.SAW_FAST_MAP === '1',
     testCable: process.env.SAW_TEST_CABLE_LABEL || '',
+    pcSound: Boolean(PC_SOUND),
   }));
   ipcMain.handle('keys:main-app', () => mainAppKeys().catch(() => ({ found: false, deepgram: false, anthropic: false })));
   ipcMain.handle('keys:import', () => importMainAppKeys().catch((e) => ({ ok: false, error: e.message })));

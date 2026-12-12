@@ -32,9 +32,17 @@ const SILENT_CALL_MS = 20000;
 const MAP_TIMING = { minLines: 2, minIntervalMs: 8000, maxWaitMs: 10000 };
 
 let info = { platform: '', version: '' };
+// What this computer and its usual virtual cable are called.
+const onMac = () => info.platform === 'darwin';
+const here = () => (onMac() ? 'this Mac' : 'this PC');
+const cableIn = () => (onMac() ? '“BlackHole 2ch”' : '“CABLE Input”'); // the call's speaker
+const cableOut = () => (onMac() ? '“BlackHole 2ch”' : '“CABLE Output”'); // the same cable, as an input here
+// macOS asks before an app may hear what the Mac plays, and keeps the answer there.
+const MAC_SOUND = 'System Settings ▸ Privacy & Security ▸ Screen & System Audio Recording ▸ System Audio Recording Only';
 let settings = null;
 let prefs = { input: '', mic: '', output: '' };
 let preview = null; // a CallSound: the call's sound, open before and during a call (its level)
+let soundBlocked = false; // macOS has not let the app hear the Mac's sound
 let cableId = ''; // the virtual cable's output, when this PC has one
 let previewing = Promise.resolve();
 let pipeline = null;
@@ -198,8 +206,8 @@ async function refreshDevices() {
   const before = $('inputDevice').value;
   const cableBefore = cableId;
   cableId = inputs.find((d) => isCable(d.label))?.deviceId || '';
-  // Windows can give a page what the PC plays: then there is nothing to set up, and that is the choice.
-  const pc = info.platform === 'win32' ? [{ deviceId: THIS_PC, label: 'This PC’s sound (nothing to set up)' }] : [];
+  // Where the computer lets the app hear what it plays, there is nothing to set up, and that is the choice.
+  const pc = info.pcSound ? [{ deviceId: THIS_PC, label: `${here().replace('this', 'This')}’s sound (nothing to set up)` }] : [];
   fill($('inputDevice'), [...pc, ...inputs], prefs.input || pc[0]?.deviceId || cableId || 'default');
   const mics = inputs.filter((d) => !isCable(d.label) || info.testCable);
   fill($('micDevice'), mics, prefs.mic || mics.find((d) => d.deviceId === 'default')?.deviceId || mics[0]?.deviceId || '', [['', 'Don’t write down my microphone']]);
@@ -224,16 +232,16 @@ function renderRouting() {
   $('micRow').classList.toggle('off', !listeningToCall());
   $('outputRow').hidden = asAlways;
   if (asAlways) {
-    hint.textContent = 'Join the call as you always do. The map hears everything this PC plays, so music and other sounds too.';
+    hint.textContent = `Join the call as you always do. The map hears everything ${here()} plays, so music and other sounds too.`;
   } else if (!listeningToCall()) {
-    hint.textContent = `This is a microphone, not the call: the map will hear only this room. ${info.platform === 'win32' ? 'For a call on this PC, choose “This PC’s sound” above.' : 'For Zoom, Teams or Google Meet, choose “CABLE Output” above, and set the call’s speaker to “CABLE Input”.'}`;
+    hint.textContent = `This is a microphone, not the call: the map will hear only this room. ${info.pcSound ? `For a call on ${here()}, choose “${here().replace('this', 'This')}’s sound” above.` : `For Zoom, Teams or Google Meet, choose ${cableOut()} above, and set the call’s speaker to ${cableIn()}.`}`;
     hint.classList.add('warn');
   } else if ($('outputDevice').value === NO_PLAY) {
     hint.textContent = 'The call isn’t played here. Choose your headphones if you hear nothing from the call.';
   } else if (pc) {
-    hint.textContent = 'The call’s speaker is set to “CABLE Input”. That works too: you hear it here, on the device above.';
+    hint.textContent = `The call’s speaker is set to ${cableIn()}. That works too: you hear it here, on the device above.`;
   } else {
-    hint.textContent = 'In Zoom, Teams or Google Meet, set the speaker to “CABLE Input”. You hear the call here, on the device above.';
+    hint.textContent = `In Zoom, Teams or Google Meet, set the speaker to ${cableIn()}. You hear the call here, on the device above.`;
   }
 }
 
@@ -258,7 +266,7 @@ const smileAndWaveOpen = () => sawApp.mainAppRunning?.().catch(() => false) ?? P
 async function warnTwice() {
   if (!call || call.warned || !(await smileAndWaveOpen()) || !call) return;
   call.warned = true;
-  showNotice(`Smile & Wave is open too. If you hear the call twice, ${listeningToPc() ? 'choose “Don’t play it here” under “Hear the call on”' : 'stop it there or quit it (right-click its icon by the clock ▸ Quit)'}.`, 25000);
+  showNotice(`Smile & Wave is open too. If you hear the call twice, ${listeningToPc() ? 'choose “Don’t play it here” under “Hear the call on”' : `stop it there or quit it (${onMac() ? 'its icon in the menu bar' : 'right-click its icon by the clock'} ▸ Quit)`}.`, 25000);
 }
 
 function stopPreview() {
@@ -289,8 +297,13 @@ async function openPreview() {
       },
     });
     preview = await p.open();
+    if (soundBlocked) showError('');
+    soundBlocked = false;
   } catch (e) {
-    showError(`Couldn’t open “${labelOf($('inputDevice'))}”: ${e.message}`);
+    soundBlocked = onMac() && listeningToPc();
+    showError(soundBlocked
+      ? `macOS doesn’t let this app hear the Mac’s sound yet. Turn on Smile & Wave Map in ${MAC_SOUND}, then press Start.`
+      : `Couldn’t open “${labelOf($('inputDevice'))}”: ${e.message}`);
   }
   renderRouting();
 }
@@ -309,8 +322,8 @@ function watchCallSound(level) {
   }
   if (call.silent || call.heardAt || now - call.startedAt < SILENT_CALL_MS) return;
   call.silent = true;
-  if (listeningToPc()) showNotice('No sound from this PC yet. That’s normal until the others speak. If they are speaking, check that the call is on this PC and not muted. What you say is still mapped.', 30000);
-  else showNotice('No sound from the call yet. In Zoom, Teams or Google Meet, set the speaker to “CABLE Input” (Zoom: Settings ▸ Audio ▸ Speaker. Teams: Settings ▸ Devices ▸ Speaker. Google Meet: ⋮ ▸ Settings ▸ Audio ▸ Speaker). What you say is still mapped.', 30000);
+  if (listeningToPc()) showNotice(`No sound from ${here()} yet. That’s normal until the others speak. If they are speaking, check that the call is on ${here()} and not muted${onMac() ? `, and that Smile & Wave Map is on in ${MAC_SOUND}` : ''}. What you say is still mapped.`, 30000);
+  else showNotice(`No sound from the call yet. In Zoom, Teams or Google Meet, set the speaker to ${cableIn()} (Zoom: Settings ▸ Audio ▸ Speaker. Teams: Settings ▸ Devices ▸ Speaker. Google Meet: ⋮ ▸ Settings ▸ Audio ▸ Speaker). What you say is still mapped.`, 30000);
   render();
 }
 
@@ -709,7 +722,7 @@ async function start() {
     if (!settings.anthropicApiKey) throw new Error('Add your Claude key first (above). It draws the map.');
     if (!settings.enterpriseMap) settings = await saveSettings({ enterpriseMap: true });
     if (!preview) await startPreview();
-    if (!preview) throw new Error('No sound input could be opened.');
+    if (!preview) throw new Error(soundBlocked ? $('error').textContent : 'No sound input could be opened.');
     const out = $('outputDevice').value;
     const play = listeningToCable() && out !== NO_PLAY;
     // The engine without the polite parts: no rewriting (no Claude key here), no voice, and the
@@ -731,7 +744,7 @@ async function start() {
       },
     });
     const startedAt = Date.now();
-    call = { startedAt, host: listeningToPc() ? 'This PC' : labelOf($('inputDevice')) || 'desktop app', heardAt: 0, silent: false, status: 'starting' };
+    call = { startedAt, host: listeningToPc() ? here().replace('this', 'This') : labelOf($('inputDevice')) || 'desktop app', heardAt: 0, silent: false, status: 'starting' };
     heard = [];
     recent = [];
     lineCount = 0;
@@ -897,6 +910,10 @@ function wire() {
     playCable();
   });
   navigator.mediaDevices.addEventListener('devicechange', () => refreshDevices().catch(() => {}));
+  // Back from System Settings, where the Mac's sound was allowed meanwhile.
+  window.addEventListener('focus', () => {
+    if (soundBlocked && !pipeline && !busy) startPreview();
+  });
   // The tray's Start / Stop, and Stop when the app quits.
   sawApp.onCommand((cmd) => {
     if (cmd?.type === 'toggle') (pipeline ? stop('user') : start());

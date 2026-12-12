@@ -202,7 +202,8 @@ export const tagOf = (r, tag) => contentOf(r).match(new RegExp(`<${tag}>\\n([\\s
 // ---------------------------------------------------------------------------
 // The stand-ins, and a folder for everything
 
-export async function setUp(prefix) {
+/** `mainApp: false`: no stand-in for the installed Smile & Wave (its sealed keys are a Windows matter). */
+export async function setUp(prefix, { mainApp = true } = {}) {
   const tmp = mkdtempSync(path.join(os.tmpdir(), prefix));
   mkdirSync(path.join(tmp, 'fixtures'), { recursive: true });
   const wav = path.join(tmp, 'fixtures', 'speech.wav');
@@ -219,16 +220,18 @@ export async function setUp(prefix) {
   // The installed Smile & Wave, as this app sees it: its folder, its keys sealed the same way, and a map.
   const mainDir = path.join(tmp, 'Smile & Wave');
   mkdirSync(mainDir, { recursive: true });
-  execFileSync(electronPath, [path.join(root, 'test', 'map-only', 'seal-keys.cjs')], {
-    env: { ...process.env, SEAL_DIR: mainDir, SEAL_VALUES: JSON.stringify({ deepgramApiKey: KEYS.deepgram, anthropicApiKey: KEYS.anthropic }) },
-    stdio: 'ignore',
-    timeout: 60000,
-  });
-  const mainSettingsFile = path.join(mainDir, 'smile-and-wave.json');
-  const mainSettings = JSON.parse(readFileSync(mainSettingsFile, 'utf8'));
-  mainSettings.local.enterpriseMap = SAMPLE;
-  writeFileSync(mainSettingsFile, JSON.stringify(mainSettings, null, 2));
-  console.log('  a stand-in Smile & Wave folder holds sealed test keys and test/map/sample-map.json as its map');
+  if (mainApp) {
+    execFileSync(electronPath, [path.join(root, 'test', 'map-only', 'seal-keys.cjs')], {
+      env: { ...process.env, SEAL_DIR: mainDir, SEAL_VALUES: JSON.stringify({ deepgramApiKey: KEYS.deepgram, anthropicApiKey: KEYS.anthropic }) },
+      stdio: 'ignore',
+      timeout: 60000,
+    });
+    const mainSettingsFile = path.join(mainDir, 'smile-and-wave.json');
+    const mainSettings = JSON.parse(readFileSync(mainSettingsFile, 'utf8'));
+    mainSettings.local.enterpriseMap = SAMPLE;
+    writeFileSync(mainSettingsFile, JSON.stringify(mainSettings, null, 2));
+    console.log('  a stand-in Smile & Wave folder holds sealed test keys and test/map/sample-map.json as its map');
+  }
   const noMainApp = path.join(tmp, 'no-smile-and-wave');
   mkdirSync(noMainApp, { recursive: true });
   return {
@@ -270,14 +273,18 @@ export function watchPage(page, name) {
   page.on('pageerror', (e) => keep(name)(`pageerror: ${e.message}`));
 }
 
-/** The app. `fast`: map updates come quickly (SAW_FAST_MAP); without it, at the pace of a real call. */
-export async function launch(env, { userData, mainDir = env.mainDir, fast = true }) {
+/**
+ * The app. `fast`: map updates come quickly (SAW_FAST_MAP); without it, at the pace of a real call.
+ * `cable`: the name of the fake input that stands in for a virtual cable, '' for a computer without one.
+ */
+export async function launch(env, { userData, mainDir = env.mainDir, fast = true, cable = 'fake' }) {
   const app = await _electron.launch({
     executablePath: packaged || electronPath,
     args: [
       // Not --use-fake-ui-for-media-stream: it refuses “This PC’s sound”. The app grants what it needs itself.
       '--use-fake-device-for-media-stream',
       '--mute-audio',
+      ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []), // a Mac would ask for its keychain
       `--use-file-for-fake-audio-capture=${env.wav}`,
       `--host-resolver-rules=MAP api.anthropic.com 127.0.0.1:${env.ports.anthropic}, MAP api.deepgram.com 127.0.0.1:${env.ports.deepgram}`,
       '--no-proxy-server',
@@ -290,7 +297,7 @@ export async function launch(env, { userData, mainDir = env.mainDir, fast = true
       SAW_USER_DATA: userData,
       SAW_OFFSCREEN: '1',
       SAW_MAIN_APP_DIR: mainDir,
-      SAW_TEST_CABLE_LABEL: 'fake',
+      SAW_TEST_CABLE_LABEL: cable,
       SAW_FAST_MAP: fast ? '1' : '',
     },
     timeout: 60000,

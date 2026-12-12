@@ -1,7 +1,7 @@
 {
   "name": "smile-and-wave-map",
   "productName": "Smile & Wave Map",
-  "version": "1.6.14-map.6",
+  "version": "1.6.14-map.7",
   "private": true,
   "description": "Smile & Wave, map only: listens to a call and draws the enterprise map live, with the questions to ask next. No sign-in, no sharing.",
   "author": "Wild Poppy Club",
@@ -53,6 +53,24 @@
         }
       ],
       "artifactName": "Smile-and-Wave-Map-${version}.${ext}"
+    },
+    "mac": {
+      "category": "public.app-category.productivity",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "artifactName": "Smile-and-Wave-Map-${version}-mac.${ext}",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Smile & Wave Map writes down what you say on the call, as your side of it.",
+        "NSAudioCaptureUsageDescription": "Smile & Wave Map listens to the call this Mac plays, to write it down and draw the map."
+      }
     },
     "publish": null,
     "portable": {

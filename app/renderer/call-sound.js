@@ -1,8 +1,8 @@
 // The call's sound, for the control window (map-only.js): opened, its level read, and played to you
 // when you would not hear it otherwise. Three kinds:
 //
-//   this PC       what the PC plays, whichever app and speaker it comes from: nothing to set up in
-//                 the call. Windows only.
+//   this PC       what the computer plays, whichever app and speaker it comes from: nothing to set
+//                 up in the call. Windows, and a Mac from macOS 14.2 on (it asks the person first).
 //   a cable       VB-CABLE's "CABLE Output" alone; the engine plays it to your headphones
 //   a microphone  this room
 //
@@ -101,6 +101,8 @@ export class CallSound {
   /** What the PC plays, into the mix; opened again when Windows ends it (its sound service restarted). */
   async hearPc() {
     const pc = this.keep(await navigator.mediaDevices.getDisplayMedia({ video: false, audio: PLAIN }));
+    // A Mac that was told no (or not yet told yes) gives a track that has ended already, and no error.
+    if (pc.getAudioTracks()[0]?.readyState !== 'live') throw new Error('it isn’t allowed yet');
     const source = this.ctx.createMediaStreamSource(pc);
     source.connect(this.pcGain);
     source.connect(this.pcAnalyser);

@@ -477,6 +477,10 @@ export function createLibrary({ connect, view, pin, saveMap, toast }) {
   function wire() {
     $('library').hidden = false;
     for (const id of ['newSession', 'renameSession', 'openSwitcher']) $(id).hidden = false;
+    if (window.sawApp?.platform === 'darwin') {
+      $('openSwitcher').title = 'Switch map or session (⌘K)';
+      $('openSwitcher').querySelector('kbd').textContent = '⌘K';
+    }
     $('library').addEventListener('click', async (e) => {
       const t = e.target;
       if (!(t instanceof Element)) return;
@@ -550,7 +554,7 @@ export function createLibrary({ connect, view, pin, saveMap, toast }) {
     });
     // Keyboard: Ctrl+K switches, Ctrl+Shift+N makes a new session.
     document.addEventListener('keydown', (e) => {
-      const mod = e.ctrlKey || e.metaKey;
+      const mod = e.ctrlKey || e.metaKey; // ⌘ on a Mac
       if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         openSwitcher();

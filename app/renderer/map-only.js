@@ -24,8 +24,9 @@ const isCable = (label) => CABLE.test(label || '') || Boolean(info.testCable && 
 const PREFS_KEY = 'mapOnlyDevices';
 const NO_PLAY = 'none'; // "Hear the call on": don't play it here
 const SILENT_CALL_MS = 20000;
-// A first sketch as soon as two lines are in, then an update every 8 seconds while people talk
-// (as in Smile & Wave); a lone line waits at most 10 seconds.
+// A first sketch as soon as two lines are in, or 3 seconds after the first one (firstWaitMs in
+// map-session.js); then an update every 8 seconds while people talk, as in Smile & Wave. Once
+// something is mapped, a lone line waits at most 10 seconds.
 const MAP_TIMING = { minLines: 2, minIntervalMs: 8000, maxWaitMs: 10000 };
 
 let info = { platform: '', version: '' };

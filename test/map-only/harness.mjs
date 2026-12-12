@@ -139,11 +139,12 @@ export const settledOnDisk = (userData, opts = {}) => waitFor(() => libraryOnDis
 // ---------------------------------------------------------------------------
 // Claude, for these tests: map requests answered as test/e2e/mock-server.mjs answers them
 // (mapUpdateFor), streamed in 400-character parts, ctl.delayMs between parts (raise it to keep a
-// reply streaming for a few seconds). log: { body, keyIn, done } per map request.
+// reply streaming for a few seconds; ctl.answer(body) gives another reply, or nothing for the usual
+// one). log: { body, at, keyIn, done } per map request.
 
 export async function startClaude({ cert, key }) {
   const log = [];
-  const ctl = { delayMs: 2 };
+  const ctl = { delayMs: 2, answer: null };
   const server = https.createServer({ cert, key }, (req, res) => {
     let raw = '';
     req.on('data', (c) => {
@@ -176,7 +177,7 @@ export async function startClaude({ cert, key }) {
         res.on('close', () => {
           entry.done = true;
         });
-        return sse(res, messageEvents({ model: body.model, text: JSON.stringify(compactReply(mapUpdateFor(body))), chunk: 400 }), { delayMs: ctl.delayMs });
+        return sse(res, messageEvents({ model: body.model, text: JSON.stringify(ctl.answer?.(body) ?? compactReply(mapUpdateFor(body))), chunk: 400 }), { delayMs: ctl.delayMs });
       }
       res.writeHead(404, { 'content-type': 'text/plain' });
       return res.end(`test Claude: no route for ${req.method} ${url.pathname}`);
@@ -269,7 +270,8 @@ export function watchPage(page, name) {
   page.on('pageerror', (e) => keep(name)(`pageerror: ${e.message}`));
 }
 
-export async function launch(env, { userData, mainDir = env.mainDir }) {
+/** The app. `fast`: map updates come quickly (SAW_FAST_MAP); without it, at the pace of a real call. */
+export async function launch(env, { userData, mainDir = env.mainDir, fast = true }) {
   const app = await _electron.launch({
     executablePath: packaged || electronPath,
     args: [
@@ -288,7 +290,7 @@ export async function launch(env, { userData, mainDir = env.mainDir }) {
       SAW_OFFSCREEN: '1',
       SAW_MAIN_APP_DIR: mainDir,
       SAW_TEST_CABLE_LABEL: 'fake',
-      SAW_FAST_MAP: '1',
+      SAW_FAST_MAP: fast ? '1' : '',
     },
     timeout: 60000,
   });

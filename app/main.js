@@ -17,6 +17,7 @@
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, safeStorage, screen, session, shell, systemPreferences, Tray } from 'electron';
 import { existsSync } from 'node:fs';
 import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { deleteElement, normalizeMap, removeDiscussion, renameDiscussion, renameElement, startDiscussion } from '../extension/lib/enterprise-map.js';
@@ -478,11 +479,14 @@ function createControlWindow() {
  * "This PC's sound" (app/renderer/call-sound.js): the control window may hear what the PC plays, so a
  * call needs no setting up. Sound only: a request for a picture is refused, so the screen is never
  * captured. "loopbackWithoutChrome" is Chromium's name for every app on every speaker but this app
- * itself (Electron documents "loopback", which is the default speaker alone, this app included).
+ * itself. Windows has that from build 20348 on (Windows 11); an older one gives "loopback", the
+ * default speaker alone, this app included (call-sound.js listens to the cable alone while a call
+ * plays into it, so what is played here is not heard again).
  */
+const PC_SOUND = Number(os.release().split('.')[2]) >= 20348 ? 'loopbackWithoutChrome' : 'loopback';
 function hearThisPc(request, give) {
   const ours = controlWin && !controlWin.isDestroyed() && request.frame === controlWin.webContents.mainFrame;
-  give(process.platform === 'win32' && ours && request.audioRequested && !request.videoRequested ? { audio: 'loopbackWithoutChrome' } : null);
+  give(process.platform === 'win32' && ours && request.audioRequested && !request.videoRequested ? { audio: PC_SOUND } : null);
 }
 
 // The enterprise map, its own window (extension/map/map.html in its map-only layout).
